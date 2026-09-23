@@ -1,0 +1,29 @@
+version: 1
+representation: raw_adc
+dtype: float32
+required: true
+max_age_ms: 50
+
+# This file describes only the dataset-facing ROS streams. Serial ports,
+# calibration, and reconnect behavior live in openflex_tactile_driver/config.
+sensors:
+  left_inner:
+    enabled: true
+    topic: /tactile/left_inner/frame
+    rows: 16
+    cols: 32
+  left_outer:
+    enabled: false
+    topic: /tactile/left_outer/frame
+    rows: 16
+    cols: 32
+  right_inner:
+    enabled: false
+    topic: /tactile/right_inner/frame
+    rows: 16
+    cols: 32
+  right_outer:
+    enabled: false
+    topic: /tactile/right_outer/frame
+    rows: 16
+    cols: 32
