@@ -1710,6 +1710,17 @@ package_exists() {
   colcon list --base-paths src --names-only | grep -Fxq "${package_name}"
 }
 
+prepare_ros2_package_manifests() {
+  local livox_dir="${WORKSPACE_DIR}/src/openflex_chassis/hardware_sensor_layer/livox_ros_driver2"
+
+  # livox_ros_driver2 keeps separate ROS1/ROS2 manifests and its own build.sh
+  # materializes package.xml before invoking colcon. The workspace build path
+  # invokes colcon directly, so prepare the ROS2 manifest here as well.
+  if [[ ! -f "${livox_dir}/package.xml" && -f "${livox_dir}/package_ROS2.xml" ]]; then
+    cp -f "${livox_dir}/package_ROS2.xml" "${livox_dir}/package.xml"
+  fi
+}
+
 build_packages() {
   local label="$1"
   shift
@@ -1731,10 +1742,17 @@ build_packages() {
 
   echo
   echo "==> ${label}: ${packages[*]}"
+  local cmake_args=("-DCMAKE_BUILD_TYPE=${BUILD_TYPE}")
+  if [[ -d "/opt/ros/humble/lib/cmake/fastcdr" ]]; then
+    # librealsense2-dev may expose an older /usr/lib/cmake/fastcdr first.
+    # ROS 2 Humble's generated Fast-CDR targets need the Humble include tree.
+    cmake_args+=("-Dfastcdr_DIR=/opt/ros/humble/lib/cmake/fastcdr")
+  fi
+
   run colcon build \
     --packages-select "${packages[@]}" \
     --parallel-workers "${PARALLEL_WORKERS}" \
-    --cmake-args -DCMAKE_BUILD_TYPE="${BUILD_TYPE}"
+    --cmake-args "${cmake_args[@]}"
 
   if [[ "${DRY_RUN}" -eq 0 ]]; then
     source_if_exists "${WORKSPACE_DIR}/install/setup.bash"
@@ -1835,6 +1853,10 @@ build_openflex_workspace() {
     openarmx_head_joint_slider_panel \
     openarmx_head_vision_h264
 
+  build_packages "tactile runtime group" \
+    openflex_tactile_msgs \
+    openflex_tactile_driver
+
   build_one_by_one "single python/tool package" \
     openarmx_teach \
     openarmx_teleop_vr \
@@ -1858,6 +1880,7 @@ build_openflex_workspace() {
     fast_livo
 
   build_optional_one_by_one "single optional VLA package" \
+    openarmx_lerobot \
     lerobot_robot_openflex_follower_ros2 \
     lerobot_teleoperator_openflex_leader_ros2
 
@@ -1884,6 +1907,8 @@ install_openflex() {
   prepare_openflex_sources
   ensure_workspace
   cd "${WORKSPACE_DIR}"
+
+  prepare_ros2_package_manifests
 
   ensure_user_camera_config
   ensure_user_lidar_config
@@ -1938,6 +1963,8 @@ compile_openflex() {
   require_not_root
   ensure_workspace
   cd "${WORKSPACE_DIR}"
+
+  prepare_ros2_package_manifests
 
   if [[ "${DRY_RUN}" -eq 0 ]]; then
     source_required "${ROS_SETUP}"

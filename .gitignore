@@ -1,0 +1,9 @@
+# ROS 2 / colcon generated workspace outputs
+/log/
+/openflex_ws/build/
+/openflex_ws/install/
+/openflex_ws/log/
+
+# Python test and bytecode caches
+__pycache__/
+.pytest_cache/
