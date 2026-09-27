@@ -223,6 +223,93 @@ class MainWindowUiTest(unittest.TestCase):
         self.assertTrue(any("模型训练" in label.text() for label in self.window.findChildren(QLabel)))
         self.assertTrue(any("数据采集" in label.text() for label in self.window.findChildren(QLabel)))
 
+    def test_runtime_mode_switch_persists_and_locks_real_robot_pages_in_simulation(self):
+        self.assertEqual(self.window.runtime_mode, "real")
+        self.assertTrue(self.window.btn_runtime_mode_real.isChecked())
+        self.assertFalse(self.window.btn_runtime_mode_simulation.isChecked())
+
+        self.window.btn_runtime_mode_simulation.click()
+
+        self.assertEqual(self.window.runtime_mode, "simulation")
+        self.assertEqual(self.settings.value("runtime/mode"), "simulation")
+        self.assertTrue(self.window.btn_runtime_mode_simulation.isChecked())
+        self.assertFalse(self.window.page_stack.widget(PAGE_CONTROL).isEnabled())
+        self.assertFalse(self.window.page_stack.widget(PAGE_SENSORS).isEnabled())
+        self.assertFalse(self.window.page_stack.widget(PAGE_DATA_COLLECTION).isEnabled())
+        self.assertFalse(self.window.page_stack.widget(PAGE_MOTOR).isEnabled())
+        self.assertFalse(self.window.page_stack.widget(PAGE_DEPLOYMENT).isEnabled())
+        self.assertTrue(self.window.page_stack.widget(PAGE_TRAINING).isEnabled())
+        self.assertTrue(self.window.page_stack.widget(PAGE_DATA_MANAGEMENT).isEnabled())
+        self.assertIn("Isaac Sim", self.window.runtime_mode_status.toolTip())
+        self.window.btn_bringup_start.click()
+        self.assertIsNone(self.window._proc_bringup)
+
+        self.window.btn_runtime_mode_real.click()
+
+        self.assertEqual(self.window.runtime_mode, "real")
+        self.assertEqual(self.settings.value("runtime/mode"), "real")
+        self.assertTrue(self.window.page_stack.widget(PAGE_CONTROL).isEnabled())
+        self.assertTrue(self.window.page_stack.widget(PAGE_SENSORS).isEnabled())
+
+    def test_runtime_mode_cannot_switch_while_real_robot_process_is_running(self):
+        process = FakeTrainingProcess()
+        process.start("robot-bringup", [])
+        self.window._proc_bringup = process
+
+        with patch("openflex_gui.main_window.QMessageBox.warning") as warning:
+            self.window.btn_runtime_mode_simulation.click()
+
+        self.assertEqual(self.window.runtime_mode, "real")
+        self.assertTrue(self.window.btn_runtime_mode_real.isChecked())
+        self.assertTrue(self.window.page_stack.widget(PAGE_CONTROL).isEnabled())
+        warning.assert_called_once()
+
+    def test_runtime_mode_cannot_switch_during_can_configuration(self):
+        self.window.dot_can.set_state("running")
+        self.window.btn_enable_can.setEnabled(False)
+        self.window.btn_disable_can.setEnabled(False)
+
+        with patch("openflex_gui.main_window.QMessageBox.warning") as warning:
+            self.window.btn_runtime_mode_simulation.click()
+
+        self.assertEqual(self.window.runtime_mode, "real")
+        self.assertTrue(self.window.btn_runtime_mode_real.isChecked())
+        self.assertIn("CAN 配置仍在执行", warning.call_args.args[2])
+
+    def test_saved_simulation_mode_is_restored_on_next_start(self):
+        self.settings.setValue("runtime/mode", "simulation")
+        self.window.close()
+        with patch.object(MainWindow, "_refresh_can_ui_state", lambda _window: None):
+            self.window = MainWindow(
+                settings=self.settings,
+                motor_adapter_factory=lambda manager_dir: FakeMotorManagerAdapter(manager_dir),
+                deployment_runner_factory=lambda builder: FakeDeploymentRunner(builder),
+                training_process_factory=FakeTrainingProcess,
+            )
+
+        self.assertEqual(self.window.runtime_mode, "simulation")
+        self.assertTrue(self.window.btn_runtime_mode_simulation.isChecked())
+        self.assertFalse(self.window.page_stack.widget(PAGE_CONTROL).isEnabled())
+        self.assertFalse(self.window.page_stack.widget(PAGE_SENSORS).isEnabled())
+
+    def test_runtime_mode_switcher_fits_the_minimum_window_width(self):
+        self.window.resize(1024, 700)
+        self.window.show()
+        self.app.processEvents()
+
+        topbar = self.window.findChild(QFrame, "topBar")
+        title = self.window.findChild(QLabel, "appTitle")
+        mode_label = self.window.findChild(QLabel, "runtimeModeLabel")
+        health = self.window.findChild(QLabel, "healthStatus")
+        avatar = self.window.findChild(QLabel, "avatar")
+
+        self.assertLessEqual(title.geometry().right(), mode_label.geometry().left())
+        self.assertLessEqual(
+            self.window.runtime_mode_status.geometry().right(),
+            health.geometry().left(),
+        )
+        self.assertLessEqual(avatar.geometry().right(), topbar.width() - 8)
+
     def test_inference_page_is_top_down_and_does_not_fake_runtime_support(self):
         page = self.window.findChild(QWidget, "inferencePage")
         self.assertIsNotNone(page)

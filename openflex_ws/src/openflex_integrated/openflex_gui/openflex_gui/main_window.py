@@ -29,7 +29,7 @@ from PySide6.QtWidgets import (
     QToolButton, QStyle, QStackedWidget, QScrollArea, QSplitter,
     QGridLayout, QInputDialog, QLineEdit, QSpinBox, QComboBox, QFileDialog, QMessageBox,
     QDialog, QDialogButtonBox, QFormLayout, QListWidget, QListWidgetItem,
-    QProgressBar, QAbstractSpinBox
+    QProgressBar, QAbstractSpinBox, QButtonGroup
 )
 from PySide6.QtCore import Qt, QProcess, QProcessEnvironment, QSettings, Signal, QObject, QTimer
 from PySide6.QtGui import QFont, QColor, QPalette, QTextCursor, QIcon, QImage, QPixmap
@@ -97,6 +97,8 @@ COMBINED_VR_START_DELAY_MS = 4000
 ROS_DOMAIN_ID_SETTING_KEY = 'ros/domain_id'
 ROS_DOMAIN_ID_MIN = 0
 ROS_DOMAIN_ID_MAX = 232
+RUNTIME_MODE_SETTING_KEY = 'runtime/mode'
+RUNTIME_MODES = frozenset({'real', 'simulation'})
 TRAINING_SERVERS_SETTING_KEY = 'training/servers'
 TRAINING_LOCAL_ENV_SETTING_KEY = 'training/local_environment'
 
@@ -166,6 +168,13 @@ PAGE_TRAINING = 4
 PAGE_INFERENCE = 5
 PAGE_MOTOR = 6
 PAGE_DEPLOYMENT = 7
+HARDWARE_BOUND_PAGES = frozenset({
+    PAGE_CONTROL,
+    PAGE_SENSORS,
+    PAGE_DATA_COLLECTION,
+    PAGE_MOTOR,
+    PAGE_DEPLOYMENT,
+})
 
 DATA_COLLECTION_PROFILES = (
     {
@@ -578,6 +587,8 @@ class MainWindow(QMainWindow):
         self._signals.ui.connect(self._run_ui_callback)
         self.settings = settings if settings is not None else QSettings('OpenFlex', 'ControlCenter')
         self.theme_manager = ThemeManager(self.settings)
+        saved_runtime_mode = self.settings.value(RUNTIME_MODE_SETTING_KEY, 'real', type=str)
+        self.runtime_mode = saved_runtime_mode if saved_runtime_mode in RUNTIME_MODES else 'real'
         self.ros_domain_id = self._load_ros_domain_id()
         self._motor_adapter_factory = motor_adapter_factory or MotorManagerAdapter
         self._deployment_runner_factory = deployment_runner_factory or DeploymentRunner
@@ -694,6 +705,29 @@ class MainWindow(QMainWindow):
         health.setObjectName('healthStatus')
         platform = QLabel('ROS 2')
         platform.setObjectName('platformLabel')
+        runtime_mode_label = QLabel('运行模式')
+        runtime_mode_label.setObjectName('runtimeModeLabel')
+        self.btn_runtime_mode_real = QPushButton('真机')
+        self.btn_runtime_mode_real.setObjectName('runtimeModeRealButton')
+        self.btn_runtime_mode_real.setCheckable(True)
+        self.btn_runtime_mode_real.setFixedWidth(56)
+        self.btn_runtime_mode_simulation = QPushButton('仿真')
+        self.btn_runtime_mode_simulation.setObjectName('runtimeModeSimulationButton')
+        self.btn_runtime_mode_simulation.setCheckable(True)
+        self.btn_runtime_mode_simulation.setFixedWidth(56)
+        self.runtime_mode_button_group = QButtonGroup(self)
+        self.runtime_mode_button_group.setExclusive(True)
+        self.runtime_mode_button_group.addButton(self.btn_runtime_mode_real)
+        self.runtime_mode_button_group.addButton(self.btn_runtime_mode_simulation)
+        self.btn_runtime_mode_real.clicked.connect(
+            lambda: self._set_runtime_mode('real')
+        )
+        self.btn_runtime_mode_simulation.clicked.connect(
+            lambda: self._set_runtime_mode('simulation')
+        )
+        self.runtime_mode_status = QLabel()
+        self.runtime_mode_status.setObjectName('runtimeModeStatus')
+        self.runtime_mode_status.setMinimumWidth(230)
         self.btn_ros_domain = QToolButton()
         self.btn_ros_domain.setObjectName('rosDomainButton')
         self.btn_ros_domain.setToolButtonStyle(Qt.ToolButtonTextOnly)
@@ -711,6 +745,11 @@ class MainWindow(QMainWindow):
         avatar.setFixedSize(28, 28)
         topbar_layout.addWidget(brand_icon)
         topbar_layout.addWidget(title)
+        topbar_layout.addSpacing(12)
+        topbar_layout.addWidget(runtime_mode_label)
+        topbar_layout.addWidget(self.btn_runtime_mode_real)
+        topbar_layout.addWidget(self.btn_runtime_mode_simulation)
+        topbar_layout.addWidget(self.runtime_mode_status)
         topbar_layout.addStretch(1)
         topbar_layout.addWidget(health)
         topbar_layout.addSpacing(10)
@@ -788,8 +827,10 @@ class MainWindow(QMainWindow):
         self.page_stack.addWidget(self.motor_page)
         self.page_stack.addWidget(self._scroll_page(self._build_deploy_page()))
         self._set_page(PAGE_CONTROL)
+        self._apply_runtime_mode_state()
 
-        self._refresh_can_ui_state()
+        if self.runtime_mode == 'real':
+            self._refresh_can_ui_state()
 
     def _toggle_sidebar(self):
         self._set_sidebar_collapsed(self.sidebar_expanded)
@@ -817,11 +858,17 @@ class MainWindow(QMainWindow):
             return
         if self.page_stack.currentIndex() == PAGE_MOTOR and index != PAGE_MOTOR:
             self._release_motor_management()
-        if index == PAGE_MOTOR:
+        if index == PAGE_MOTOR and self.runtime_mode == 'real':
             self._activate_motor_management()
         self.page_stack.setCurrentIndex(index)
         for button_index, button in enumerate(self.nav_buttons):
             button.setChecked(button_index == index)
+        if self.runtime_mode == 'simulation':
+            self._sensor_status_timer.stop()
+            self._data_status_timer.stop()
+            self._topic_snapshot_bridge.stop()
+            self._sensor_rate_bridge.stop()
+            return
         if index == PAGE_SENSORS:
             self._sensor_status_timer.start()
             self._refresh_sensor_runtime_statuses(write_log=False)
@@ -843,6 +890,91 @@ class MainWindow(QMainWindow):
         else:
             self._data_status_timer.stop()
             self._sensor_rate_bridge.stop()
+
+    def _set_runtime_mode(self, mode: str) -> bool:
+        """Switch the workspace mode without allowing real-hardware overlap."""
+        if mode not in RUNTIME_MODES:
+            raise ValueError(f'unsupported runtime mode: {mode}')
+        if mode == self.runtime_mode:
+            self._apply_runtime_mode_state()
+            return True
+
+        if mode == 'simulation':
+            active_reason = self._active_real_runtime_reason()
+            if active_reason:
+                self._apply_runtime_mode_state()
+                QMessageBox.warning(
+                    self,
+                    '无法切换运行模式',
+                    f'请先停止真机任务后再切换到仿真模式：{active_reason}',
+                )
+                return False
+
+        self.runtime_mode = mode
+        self.settings.setValue(RUNTIME_MODE_SETTING_KEY, mode)
+        self.settings.sync()
+        self._apply_runtime_mode_state()
+        self._set_page(self.page_stack.currentIndex())
+        if mode == 'real':
+            self._refresh_can_ui_state()
+        self._log(
+            '运行模式已切换：仿真（当前 Isaac Sim 执行器尚未接入）'
+            if mode == 'simulation' else '运行模式已切换：真机'
+        )
+        return True
+
+    def _apply_runtime_mode_state(self):
+        is_simulation = self.runtime_mode == 'simulation'
+        self.btn_runtime_mode_real.setChecked(not is_simulation)
+        self.btn_runtime_mode_simulation.setChecked(is_simulation)
+        for page_index in HARDWARE_BOUND_PAGES:
+            page = self.page_stack.widget(page_index)
+            if page is not None:
+                page.setEnabled(not is_simulation)
+        if is_simulation:
+            self.runtime_mode_status.setText('仿真后端未接入 · 真机已锁定')
+            self.runtime_mode_status.setToolTip(
+                '当前只切换到仿真工作区；连接 Isaac Sim 后才能启用机器人、传感器和采集操作。'
+            )
+            self.runtime_mode_status.setProperty('mode', 'simulation')
+        else:
+            self.runtime_mode_status.setText('机器人控制可用')
+            self.runtime_mode_status.setToolTip('真机模式：控制指令发送到当前 ROS 2 环境。')
+            self.runtime_mode_status.setProperty('mode', 'real')
+        style = self.runtime_mode_status.style()
+        style.unpolish(self.runtime_mode_status)
+        style.polish(self.runtime_mode_status)
+
+    def _active_real_runtime_reason(self) -> str | None:
+        if (
+            getattr(self, 'dot_can', None) is not None
+            and self.dot_can._state == 'running'
+            and not self.btn_enable_can.isEnabled()
+            and not self.btn_disable_can.isEnabled()
+        ):
+            return 'CAN 配置仍在执行'
+        if getattr(self, '_combined_start_active', False):
+            return '整机控制与 VR 启动流程仍在执行'
+        process_labels = (
+            (self._proc_bringup, '整机控制'),
+            (self._proc_battery, '电池监控'),
+            (self._proc_vr, 'VR 遥操作'),
+            (self._proc_video, '视频图传'),
+            (self._proc_camera, '相机预览'),
+            (self._proc_camera_ros, '相机 ROS 节点'),
+            (self._proc_lidar, '雷达节点'),
+            (self._proc_fast_lio, 'FAST-LIO 定位'),
+            (self._proc_tactile, '触觉传感器'),
+            (self._proc_data_collection, '数据采集'),
+        )
+        for process, label in process_labels:
+            if process is not None and process.state() != QProcess.NotRunning:
+                return f'{label}仍在运行'
+        if self.deployment_runner and self.deployment_runner.is_running:
+            return '部署任务仍在运行'
+        if self._motor_maintenance_active():
+            return '电机维护仍连接硬件'
+        return None
 
     def _release_motor_management(self):
         old_adapter = self.motor_manager_adapter
@@ -951,6 +1083,32 @@ class MainWindow(QMainWindow):
                 color: #16836e;
                 font-size: 11px;
                 font-weight: 700;
+            }
+            QLabel#runtimeModeLabel {
+                color: #53647a;
+                font-weight: 700;
+            }
+            QLabel#runtimeModeStatus {
+                color: #16836e;
+                font-size: 10px;
+                font-weight: 700;
+            }
+            QLabel#runtimeModeStatus[mode="simulation"] {
+                color: #a15c00;
+            }
+            QPushButton#runtimeModeRealButton,
+            QPushButton#runtimeModeSimulationButton {
+                background: #f2f5fa;
+                color: #53647a;
+                border-color: #d4deea;
+                padding: 0 8px;
+                min-height: 28px;
+            }
+            QPushButton#runtimeModeRealButton:checked,
+            QPushButton#runtimeModeSimulationButton:checked {
+                background: #1e5bd3;
+                color: #ffffff;
+                border-color: #1e5bd3;
             }
             QLabel#platformLabel, QLabel#sideFooter, QLabel#pageSubtitle,
             QLabel#panelCopy, QLabel#cardCopy, QLabel#controlStepCopy {
@@ -1385,6 +1543,15 @@ class MainWindow(QMainWindow):
                 QLabel#cardTitle, QLabel#controlStepTitle, QLabel#statusText {
                     color: #edf3fa;
                 }
+                QLabel#runtimeModeLabel {
+                    color: #aab7c9;
+                }
+                QLabel#runtimeModeStatus {
+                    color: #70dca5;
+                }
+                QLabel#runtimeModeStatus[mode="simulation"] {
+                    color: #f2bd72;
+                }
                 QLabel#platformLabel, QLabel#sideFooter, QLabel#pageSubtitle,
                 QLabel#panelCopy, QLabel#cardCopy, QLabel#controlStepCopy,
                 QCheckBox, QLabel#deploymentEyebrow, QLabel#deploymentCardFlag,
@@ -1438,6 +1605,18 @@ class MainWindow(QMainWindow):
                     background: #202c40;
                     color: #d9e3ef;
                     border-color: #3a4a61;
+                }
+                QPushButton#runtimeModeRealButton,
+                QPushButton#runtimeModeSimulationButton {
+                    background: #202c40;
+                    color: #d9e3ef;
+                    border-color: #3a4a61;
+                }
+                QPushButton#runtimeModeRealButton:checked,
+                QPushButton#runtimeModeSimulationButton:checked {
+                    background: #3574e8;
+                    color: #ffffff;
+                    border-color: #3574e8;
                 }
                 QPushButton:hover, QToolButton#themeToggleButton:hover, QToolButton#rosDomainButton:hover {
                     background: #29374d;
