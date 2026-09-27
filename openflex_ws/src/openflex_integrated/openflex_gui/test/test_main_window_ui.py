@@ -167,6 +167,41 @@ class FakeTrainingProcess:
         return True
 
 
+class FakeIsaacSimRunner:
+    def __init__(self):
+        self.output = FakeSignal()
+        self.state_changed = FakeSignal()
+        self.preflight_finished = FakeSignal()
+        self.launch_finished = FakeSignal()
+        self.is_running = False
+        self.checks = []
+        self.starts = []
+        self.stop_calls = 0
+        self.cancel_calls = 0
+
+    def check(self, config):
+        self.checks.append(config)
+        self.state_changed.emit("checking")
+
+    def start(self, config):
+        self.starts.append(config)
+        self.is_running = True
+        self.state_changed.emit("running")
+
+    def stop(self):
+        self.stop_calls += 1
+        self.is_running = False
+        self.state_changed.emit("stopping")
+
+    def cancel(self):
+        self.cancel_calls += 1
+        self.stop()
+
+    def wait_for_finished(self, _timeout_ms=8000):
+        self.is_running = False
+        return True
+
+
 class MainWindowUiTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -181,6 +216,7 @@ class MainWindowUiTest(unittest.TestCase):
         self.motor_adapter = None
         self.motor_adapters = []
         self.deployment_runner = None
+        self.isaacsim_runner = None
         self.training_processes = []
 
         def create_motor_adapter(manager_dir):
@@ -197,12 +233,17 @@ class MainWindowUiTest(unittest.TestCase):
             self.training_processes.append(process)
             return process
 
+        def create_isaacsim_runner():
+            self.isaacsim_runner = FakeIsaacSimRunner()
+            return self.isaacsim_runner
+
         with patch.object(MainWindow, "_refresh_can_ui_state", lambda self: None):
             self.window = MainWindow(
                 settings=self.settings,
                 motor_adapter_factory=create_motor_adapter,
                 deployment_runner_factory=create_deployment_runner,
                 training_process_factory=create_training_process,
+                isaacsim_runner_factory=create_isaacsim_runner,
             )
 
     def tearDown(self):
@@ -233,7 +274,7 @@ class MainWindowUiTest(unittest.TestCase):
         self.assertEqual(self.window.runtime_mode, "simulation")
         self.assertEqual(self.settings.value("runtime/mode"), "simulation")
         self.assertTrue(self.window.btn_runtime_mode_simulation.isChecked())
-        self.assertFalse(self.window.page_stack.widget(PAGE_CONTROL).isEnabled())
+        self.assertTrue(self.window.page_stack.widget(PAGE_CONTROL).isEnabled())
         self.assertFalse(self.window.page_stack.widget(PAGE_SENSORS).isEnabled())
         self.assertFalse(self.window.page_stack.widget(PAGE_DATA_COLLECTION).isEnabled())
         self.assertFalse(self.window.page_stack.widget(PAGE_MOTOR).isEnabled())
@@ -243,6 +284,8 @@ class MainWindowUiTest(unittest.TestCase):
         self.assertIn("Isaac Sim", self.window.runtime_mode_status.toolTip())
         self.window.btn_bringup_start.click()
         self.assertIsNone(self.window._proc_bringup)
+        self.assertFalse(self.window.simulation_control_panel.isHidden())
+        self.assertTrue(self.window.control_splitter.isHidden())
 
         self.window.btn_runtime_mode_real.click()
 
@@ -250,6 +293,38 @@ class MainWindowUiTest(unittest.TestCase):
         self.assertEqual(self.settings.value("runtime/mode"), "real")
         self.assertTrue(self.window.page_stack.widget(PAGE_CONTROL).isEnabled())
         self.assertTrue(self.window.page_stack.widget(PAGE_SENSORS).isEnabled())
+
+    def test_simulation_preflight_gates_launch_and_stop_uses_the_simulation_runner(self):
+        self.window.btn_runtime_mode_simulation.click()
+        for field, value in (
+            (self.window.sim_ros_setup_edit, "/opt/ros/humble/setup.bash"),
+            (self.window.sim_underlay_edit, "/home/test/openflex_ws/install/setup.bash"),
+            (self.window.sim_repo_edit, "/home/test/isaacsim_robot"),
+            (self.window.sim_isaac_edit, "/home/test/isaacsim-6.0"),
+        ):
+            field.setText(value)
+
+        self.assertFalse(self.window.btn_simulation_start.isEnabled())
+        self.window.btn_simulation_preflight.click()
+
+        self.assertEqual(len(self.isaacsim_runner.checks), 1)
+        self.isaacsim_runner.preflight_finished.emit(True, 0)
+        self.assertTrue(self.window.btn_simulation_start.isEnabled())
+        self.window.btn_simulation_start.click()
+        self.assertEqual(len(self.isaacsim_runner.starts), 1)
+        self.assertTrue(self.window.btn_simulation_stop.isEnabled())
+        self.window.btn_simulation_stop.click()
+        self.assertEqual(self.isaacsim_runner.stop_calls, 1)
+
+    def test_cannot_switch_to_real_mode_while_simulation_launch_is_running(self):
+        self.window.btn_runtime_mode_simulation.click()
+        self.isaacsim_runner.is_running = True
+
+        with patch("openflex_gui.main_window.QMessageBox.warning") as warning:
+            self.window.btn_runtime_mode_real.click()
+
+        self.assertEqual(self.window.runtime_mode, "simulation")
+        warning.assert_called_once()
 
     def test_runtime_mode_cannot_switch_while_real_robot_process_is_running(self):
         process = FakeTrainingProcess()
@@ -289,7 +364,7 @@ class MainWindowUiTest(unittest.TestCase):
 
         self.assertEqual(self.window.runtime_mode, "simulation")
         self.assertTrue(self.window.btn_runtime_mode_simulation.isChecked())
-        self.assertFalse(self.window.page_stack.widget(PAGE_CONTROL).isEnabled())
+        self.assertTrue(self.window.page_stack.widget(PAGE_CONTROL).isEnabled())
         self.assertFalse(self.window.page_stack.widget(PAGE_SENSORS).isEnabled())
 
     def test_runtime_mode_switcher_fits_the_minimum_window_width(self):

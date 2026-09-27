@@ -38,6 +38,7 @@ from .motor_manager_adapter import MotorManagerAdapter
 from .deployment_runner import DeploymentCommandBuilder, DeploymentRunner, DEPLOYMENT_TASKS
 from .deployment_config_dialog import DeploymentConfigDialog
 from .training_workflow import TrainingCommandBuilder, TrainingConfig
+from .isaacsim_workflow import IsaacSimConfig, IsaacSimRunner, SIMULATION_TARGETS
 from .theme_manager import ThemeManager
 from .workflow_ui import workflow_styles
 from .collection_requirements import schema_dependencies, collection_requirements, tactile_topics
@@ -169,7 +170,6 @@ PAGE_INFERENCE = 5
 PAGE_MOTOR = 6
 PAGE_DEPLOYMENT = 7
 HARDWARE_BOUND_PAGES = frozenset({
-    PAGE_CONTROL,
     PAGE_SENSORS,
     PAGE_DATA_COLLECTION,
     PAGE_MOTOR,
@@ -575,7 +575,8 @@ class TopicSnapshotBridge(QObject):
 # ─── 主窗口 ──────────────────────────────────────────────────────
 class MainWindow(QMainWindow):
     def __init__(self, settings: QSettings | None = None, motor_adapter_factory=None,
-                 deployment_runner_factory=None, training_process_factory=None):
+                 deployment_runner_factory=None, training_process_factory=None,
+                 isaacsim_runner_factory=None):
         super().__init__()
         self.setWindowTitle('MRS_Robot VR 全身控制上位机')
         self.setMinimumSize(1024, 700)
@@ -605,6 +606,15 @@ class MainWindow(QMainWindow):
         self._training_active_action = None
         self._training_process_server: dict | None = None
         self._training_process_factory = training_process_factory or (lambda: QProcess(self))
+        self.isaacsim_runner = isaacsim_runner_factory or IsaacSimRunner
+        self.isaacsim_runner = (
+            self.isaacsim_runner() if callable(self.isaacsim_runner) else self.isaacsim_runner
+        )
+        self._isaacsim_preflight_passed = False
+        self.isaacsim_runner.output.connect(self._on_isaacsim_output)
+        self.isaacsim_runner.state_changed.connect(self._on_isaacsim_state_changed)
+        self.isaacsim_runner.preflight_finished.connect(self._on_isaacsim_preflight_finished)
+        self.isaacsim_runner.launch_finished.connect(self._on_isaacsim_launch_finished)
         self._training_stop_timer = QTimer(self)
         self._training_stop_timer.setSingleShot(True)
         self._training_stop_timer.timeout.connect(self._force_stop_training)
@@ -909,6 +919,14 @@ class MainWindow(QMainWindow):
                     f'请先停止真机任务后再切换到仿真模式：{active_reason}',
                 )
                 return False
+        elif self.isaacsim_runner.is_running:
+            self._apply_runtime_mode_state()
+            QMessageBox.warning(
+                self,
+                '无法切换运行模式',
+                '请先停止 Isaac Sim 仿真进程，再切换回真机模式。',
+            )
+            return False
 
         self.runtime_mode = mode
         self.settings.setValue(RUNTIME_MODE_SETTING_KEY, mode)
@@ -918,7 +936,7 @@ class MainWindow(QMainWindow):
         if mode == 'real':
             self._refresh_can_ui_state()
         self._log(
-            '运行模式已切换：仿真（当前 Isaac Sim 执行器尚未接入）'
+            '运行模式已切换：仿真（仿真控制页可配置并启动 Isaac Sim）'
             if mode == 'simulation' else '运行模式已切换：真机'
         )
         return True
@@ -927,14 +945,23 @@ class MainWindow(QMainWindow):
         is_simulation = self.runtime_mode == 'simulation'
         self.btn_runtime_mode_real.setChecked(not is_simulation)
         self.btn_runtime_mode_simulation.setChecked(is_simulation)
+        self.simulation_control_panel.setVisible(is_simulation)
+        self.control_splitter.setVisible(not is_simulation)
         for page_index in HARDWARE_BOUND_PAGES:
             page = self.page_stack.widget(page_index)
             if page is not None:
                 page.setEnabled(not is_simulation)
         if is_simulation:
-            self.runtime_mode_status.setText('仿真后端未接入 · 真机已锁定')
+            simulation_running = (
+                self.isaacsim_runner.is_running
+                and getattr(self.isaacsim_runner, 'operation', 'launch') == 'launch'
+            )
+            self.runtime_mode_status.setText(
+                '仿真运行中 · 真机已锁定' if simulation_running
+                else '仿真未启动 · 真机已锁定'
+            )
             self.runtime_mode_status.setToolTip(
-                '当前只切换到仿真工作区；连接 Isaac Sim 后才能启用机器人、传感器和采集操作。'
+                '仿真使用独立的 Isaac Sim/ROS 2 进程；真机传感器、数据采集和硬件控制仍保持锁定。'
             )
             self.runtime_mode_status.setProperty('mode', 'simulation')
         else:
@@ -944,6 +971,14 @@ class MainWindow(QMainWindow):
         style = self.runtime_mode_status.style()
         style.unpolish(self.runtime_mode_status)
         style.polish(self.runtime_mode_status)
+
+    @staticmethod
+    def _bounded_int(value, default: int, minimum: int, maximum: int) -> int:
+        try:
+            parsed = int(value)
+        except (TypeError, ValueError):
+            return default
+        return parsed if minimum <= parsed <= maximum else default
 
     def _active_real_runtime_reason(self) -> str | None:
         if (
@@ -1250,6 +1285,7 @@ class MainWindow(QMainWindow):
             QWidget#dataManagementPage QLabel[standardLogTitle="true"],
             QWidget#trainingPage QLabel[standardLogTitle="true"],
             QWidget#inferencePage QLabel[standardLogTitle="true"],
+            QWidget#simulationControlPanel QLabel[standardLogTitle="true"],
             QWidget#deployPage QLabel[standardLogTitle="true"] {
                 color: #f2f6fb;
                 font-size: 16px;
@@ -1750,6 +1786,9 @@ class MainWindow(QMainWindow):
         root.addWidget(title)
         root.addWidget(subtitle)
 
+        self.simulation_control_panel = self._build_simulation_control_panel()
+        root.addWidget(self.simulation_control_panel, 1)
+
         splitter = QSplitter(Qt.Horizontal)
         splitter.setChildrenCollapsible(False)
         self.control_splitter = splitter
@@ -1922,6 +1961,362 @@ class MainWindow(QMainWindow):
         splitter.setStretchFactor(1, 3)
         self._apply_control_layout(False)
         return page
+
+    def _build_simulation_control_panel(self) -> QWidget:
+        panel = QFrame()
+        panel.setObjectName('simulationControlPanel')
+        root = QVBoxLayout(panel)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(12)
+
+        heading = QFrame()
+        heading_layout = QVBoxLayout(heading)
+        heading_layout.setContentsMargins(0, 0, 0, 0)
+        heading_layout.setSpacing(4)
+        title = QLabel('Isaac Sim 仿真控制')
+        title.setObjectName('pageTitle')
+        title.setFont(QFont('Sans', 19, QFont.Bold))
+        hint = QLabel(
+            '仿真独立运行于本机或 GPU 工作站；启动前会检查 ROS 2、工作空间和 Isaac Sim。'
+        )
+        hint.setObjectName('pageSubtitle')
+        hint.setWordWrap(True)
+        heading_layout.addWidget(title)
+        heading_layout.addWidget(hint)
+        root.addWidget(heading)
+
+        connection = QGroupBox('运行目标与 SSH')
+        connection.setObjectName('simulationConnectionCard')
+        connection_form = QFormLayout(connection)
+        self.simulation_target_combo = QComboBox()
+        self.simulation_target_combo.setObjectName('simulationTarget')
+        for target_id, target in SIMULATION_TARGETS.items():
+            self.simulation_target_combo.addItem(target['name'], target_id)
+        saved_target = self.settings.value('simulation/target', 'local', type=str)
+        target_index = self.simulation_target_combo.findData(saved_target)
+        self.simulation_target_combo.setCurrentIndex(max(0, target_index))
+        self._active_simulation_target_id = self.simulation_target_combo.currentData()
+        self.simulation_host_edit = QLineEdit()
+        self.simulation_host_edit.setObjectName('simulationHost')
+        self.simulation_host_edit.setPlaceholderText('例如 100.100.2.20')
+        self.simulation_user_edit = QLineEdit()
+        self.simulation_user_edit.setObjectName('simulationUser')
+        self.simulation_port_spin = QSpinBox()
+        self.simulation_port_spin.setObjectName('simulationPort')
+        self.simulation_port_spin.setRange(1, 65535)
+        self.simulation_port_spin.setValue(22)
+        self.simulation_key_edit = QLineEdit()
+        self.simulation_key_edit.setObjectName('simulationKeyPath')
+        self.simulation_key_edit.setPlaceholderText('可留空，使用本机 ssh-agent')
+        connection_form.addRow('目标', self.simulation_target_combo)
+        connection_form.addRow('主机地址', self.simulation_host_edit)
+        connection_form.addRow('SSH 用户', self.simulation_user_edit)
+        connection_form.addRow('SSH 端口', self.simulation_port_spin)
+        connection_form.addRow('私钥路径（可选）', self.simulation_key_edit)
+        root.addWidget(connection)
+
+        paths = QGroupBox('软件路径（在所选运行目标上）')
+        paths.setObjectName('simulationPathsCard')
+        paths_form = QFormLayout(paths)
+        self.sim_ros_setup_edit = QLineEdit('/opt/ros/humble/setup.bash')
+        self.sim_ros_setup_edit.setObjectName('simulationRosSetup')
+        self.sim_underlay_edit = QLineEdit()
+        self.sim_underlay_edit.setObjectName('simulationUnderlaySetup')
+        self.sim_underlay_edit.setPlaceholderText('/绝对路径/OpenFleX工作空间/install/setup.bash')
+        self.sim_repo_edit = QLineEdit()
+        self.sim_repo_edit.setObjectName('simulationRepoRoot')
+        self.sim_repo_edit.setPlaceholderText('/绝对路径/isaacsim_robot')
+        self.sim_isaac_edit = QLineEdit()
+        self.sim_isaac_edit.setObjectName('simulationIsaacPath')
+        self.sim_isaac_edit.setPlaceholderText('/绝对路径/isaacsim-6.0')
+        paths_form.addRow('ROS 2 环境', self.sim_ros_setup_edit)
+        paths_form.addRow('OpenFleX underlay', self.sim_underlay_edit)
+        paths_form.addRow('仿真仓库', self.sim_repo_edit)
+        paths_form.addRow('Isaac Sim 安装目录', self.sim_isaac_edit)
+        root.addWidget(paths)
+
+        options = QGroupBox('仿真启动参数')
+        options.setObjectName('simulationOptionsCard')
+        options_form = QFormLayout(options)
+        self.sim_domain_spin = QSpinBox()
+        self.sim_domain_spin.setObjectName('simulationDomainId')
+        self.sim_domain_spin.setRange(0, 232)
+        self.sim_domain_spin.setValue(49)
+        self.sim_sensor_profile_combo = QComboBox()
+        self.sim_sensor_profile_combo.setObjectName('simulationSensorProfile')
+        for profile_id, label in (
+            ('none', '控制器（不启动传感器）'),
+            ('minimal', 'RGB-D 相机'),
+            ('lidar', 'MID360 雷达与 IMU'),
+            ('full', '完整传感器（RGB-D + MID360 + IMU）'),
+        ):
+            self.sim_sensor_profile_combo.addItem(label, profile_id)
+        self.sim_sensor_profile_combo.setCurrentIndex(3)
+        self.sim_render_spin = QSpinBox()
+        self.sim_render_spin.setObjectName('simulationRenderHz')
+        self.sim_render_spin.setRange(1, 120)
+        self.sim_render_spin.setValue(30)
+        self.sim_physics_spin = QSpinBox()
+        self.sim_physics_spin.setObjectName('simulationPhysicsHz')
+        self.sim_physics_spin.setRange(1, 500)
+        self.sim_physics_spin.setValue(120)
+        self.sim_headless_check = QCheckBox('无界面运行（适合 SSH/后台工作站）')
+        self.sim_headless_check.setObjectName('simulationHeadless')
+        self.sim_headless_check.setChecked(True)
+        self.sim_display_edit = QLineEdit(':0')
+        self.sim_display_edit.setObjectName('simulationDisplay')
+        self.sim_display_edit.setPlaceholderText(':0')
+        options_form.addRow('ROS Domain ID', self.sim_domain_spin)
+        options_form.addRow('传感器档位', self.sim_sensor_profile_combo)
+        options_form.addRow('渲染频率（Hz）', self.sim_render_spin)
+        options_form.addRow('物理频率（Hz）', self.sim_physics_spin)
+        options_form.addRow('显示模式', self.sim_headless_check)
+        options_form.addRow('DISPLAY（有界面时）', self.sim_display_edit)
+        root.addWidget(options)
+
+        action_row = QHBoxLayout()
+        self.simulation_status_label = QLabel('请填写运行目标路径，然后执行运行前检查。')
+        self.simulation_status_label.setObjectName('simulationStatus')
+        self.simulation_status_label.setWordWrap(True)
+        self.btn_simulation_preflight = self._button('检查仿真环境', 'secondary')
+        self.btn_simulation_preflight.setObjectName('simulationPreflightButton')
+        self.btn_simulation_preflight.clicked.connect(self._on_simulation_preflight)
+        self.btn_simulation_start = self._button('启动 Isaac Sim', 'primary')
+        self.btn_simulation_start.setObjectName('simulationStartButton')
+        self.btn_simulation_start.setEnabled(False)
+        self.btn_simulation_start.clicked.connect(self._on_simulation_start)
+        self.btn_simulation_stop = self._button('停止仿真', 'danger')
+        self.btn_simulation_stop.setObjectName('simulationStopButton')
+        self.btn_simulation_stop.setEnabled(False)
+        self.btn_simulation_stop.clicked.connect(self.isaacsim_runner.stop)
+        action_row.addWidget(self.simulation_status_label, 1)
+        action_row.addWidget(self.btn_simulation_preflight)
+        action_row.addWidget(self.btn_simulation_start)
+        action_row.addWidget(self.btn_simulation_stop)
+        root.addLayout(action_row)
+
+        log_panel, self.simulation_log_view, _ = self._build_log_panel(
+            '仿真运行日志', 'simulationLogCard', 'simulationLog',
+            '环境检查、Isaac Sim 与 ROS 2 启动输出将在这里显示。',
+        )
+        root.addWidget(log_panel, 1)
+
+        self._load_simulation_profile(self.simulation_target_combo.currentData())
+        self.simulation_target_combo.currentIndexChanged.connect(
+            self._on_simulation_target_changed
+        )
+        for edit in (
+            self.simulation_host_edit, self.simulation_user_edit,
+            self.simulation_key_edit, self.sim_ros_setup_edit,
+            self.sim_underlay_edit, self.sim_repo_edit, self.sim_isaac_edit,
+            self.sim_display_edit,
+        ):
+            edit.editingFinished.connect(self._on_simulation_config_changed)
+        for spin in (
+            self.simulation_port_spin, self.sim_domain_spin,
+            self.sim_render_spin, self.sim_physics_spin,
+        ):
+            spin.valueChanged.connect(self._on_simulation_config_changed)
+        self.sim_sensor_profile_combo.currentIndexChanged.connect(
+            self._on_simulation_config_changed
+        )
+        self.sim_headless_check.toggled.connect(self._on_simulation_config_changed)
+        return panel
+
+    def _simulation_profile_key(self, target_id: str) -> str:
+        return f'simulation/profiles/{target_id}'
+
+    def _load_simulation_profile(self, target_id: str):
+        target = SIMULATION_TARGETS.get(target_id, SIMULATION_TARGETS['local'])
+        values = {
+            'host': target['host'],
+            'user': target['user'],
+            'port': 22,
+            'key_path': '',
+            'ros_setup': '/opt/ros/humble/setup.bash',
+            'underlay_setup': '',
+            'repo_root': '',
+            'isaac_path': (
+                os.path.expanduser('~/isaacsim-6.0') if target['local']
+                else '/home/1024201092WYH/isaacsim-6.0'
+            ),
+            'ros_domain_id': 49,
+            'sensor_profile': 'full',
+            'headless': True,
+            'render_hz': 30,
+            'physics_hz': 120,
+            'display': ':0',
+        }
+        saved = self.settings.value(self._simulation_profile_key(target_id), '', type=str)
+        if saved:
+            try:
+                stored = json.loads(saved)
+                if isinstance(stored, dict):
+                    values.update(stored)
+            except (TypeError, json.JSONDecodeError):
+                pass
+        self.simulation_host_edit.setText(str(values['host']))
+        self.simulation_user_edit.setText(str(values['user']))
+        self.simulation_port_spin.setValue(self._bounded_int(values['port'], 22, 1, 65535))
+        self.simulation_key_edit.setText(str(values['key_path']))
+        self.sim_ros_setup_edit.setText(str(values['ros_setup']))
+        self.sim_underlay_edit.setText(str(values['underlay_setup']))
+        self.sim_repo_edit.setText(str(values['repo_root']))
+        self.sim_isaac_edit.setText(str(values['isaac_path']))
+        self.sim_domain_spin.setValue(self._bounded_int(values['ros_domain_id'], 49, 0, 232))
+        profile_index = self.sim_sensor_profile_combo.findData(values['sensor_profile'])
+        self.sim_sensor_profile_combo.setCurrentIndex(max(0, profile_index))
+        self.sim_headless_check.setChecked(bool(values['headless']))
+        self.sim_render_spin.setValue(self._bounded_int(values['render_hz'], 30, 1, 120))
+        self.sim_physics_spin.setValue(self._bounded_int(values['physics_hz'], 120, 1, 500))
+        self.sim_display_edit.setText(str(values['display']))
+        remote = not target['local']
+        for widget in (
+            self.simulation_host_edit, self.simulation_user_edit,
+            self.simulation_port_spin, self.simulation_key_edit,
+        ):
+            widget.setEnabled(remote)
+        self._isaacsim_preflight_passed = False
+        self.btn_simulation_start.setEnabled(False)
+
+    def _save_simulation_profile(self, target_id: str | None = None):
+        target_id = target_id or getattr(
+            self, '_active_simulation_target_id', self.simulation_target_combo.currentData()
+        )
+        if target_id not in SIMULATION_TARGETS:
+            return
+        values = {
+            'host': self.simulation_host_edit.text().strip(),
+            'user': self.simulation_user_edit.text().strip(),
+            'port': self.simulation_port_spin.value(),
+            'key_path': self.simulation_key_edit.text().strip(),
+            'ros_setup': self.sim_ros_setup_edit.text().strip(),
+            'underlay_setup': self.sim_underlay_edit.text().strip(),
+            'repo_root': self.sim_repo_edit.text().strip(),
+            'isaac_path': self.sim_isaac_edit.text().strip(),
+            'ros_domain_id': self.sim_domain_spin.value(),
+            'sensor_profile': self.sim_sensor_profile_combo.currentData(),
+            'headless': self.sim_headless_check.isChecked(),
+            'render_hz': self.sim_render_spin.value(),
+            'physics_hz': self.sim_physics_spin.value(),
+            'display': self.sim_display_edit.text().strip(),
+        }
+        self.settings.setValue(self._simulation_profile_key(target_id), json.dumps(values))
+        self.settings.setValue('simulation/target', target_id)
+        self.settings.sync()
+
+    def _simulation_config(self) -> IsaacSimConfig:
+        return IsaacSimConfig(
+            target_id=self.simulation_target_combo.currentData(),
+            host=self.simulation_host_edit.text().strip(),
+            user=self.simulation_user_edit.text().strip(),
+            port=self.simulation_port_spin.value(),
+            key_path=self.simulation_key_edit.text().strip(),
+            ros_setup=self.sim_ros_setup_edit.text().strip(),
+            underlay_setup=self.sim_underlay_edit.text().strip(),
+            repo_root=self.sim_repo_edit.text().strip(),
+            isaac_path=self.sim_isaac_edit.text().strip(),
+            ros_domain_id=self.sim_domain_spin.value(),
+            sensor_profile=self.sim_sensor_profile_combo.currentData(),
+            headless=self.sim_headless_check.isChecked(),
+            render_hz=self.sim_render_spin.value(),
+            physics_hz=self.sim_physics_spin.value(),
+            display=self.sim_display_edit.text().strip(),
+        )
+
+    def _on_simulation_target_changed(self, _index: int):
+        next_target_id = self.simulation_target_combo.currentData()
+        self._save_simulation_profile(self._active_simulation_target_id)
+        self._active_simulation_target_id = next_target_id
+        self.settings.setValue('simulation/target', next_target_id)
+        self._load_simulation_profile(next_target_id)
+        self.simulation_status_label.setText('目标已切换；请先运行环境检查。')
+
+    def _on_simulation_config_changed(self, *_args):
+        self._isaacsim_preflight_passed = False
+        if hasattr(self, 'btn_simulation_start'):
+            self.btn_simulation_start.setEnabled(False)
+        if hasattr(self, 'simulation_target_combo'):
+            self._save_simulation_profile()
+        if hasattr(self, 'simulation_status_label'):
+            self.simulation_status_label.setText('配置已更改，请重新运行环境检查。')
+
+    def _on_simulation_preflight(self):
+        self._save_simulation_profile()
+        try:
+            self.isaacsim_runner.check(self._simulation_config())
+        except (ValueError, RuntimeError, OSError) as exc:
+            self._append_simulation_log(f'环境检查未启动：{exc}')
+            self.simulation_status_label.setText(f'配置有误：{exc}')
+
+    def _on_simulation_start(self):
+        if not self._isaacsim_preflight_passed:
+            self._append_simulation_log('请先通过运行前环境检查。')
+            return
+        self._save_simulation_profile()
+        try:
+            self.isaacsim_runner.start(self._simulation_config())
+        except (ValueError, RuntimeError, OSError) as exc:
+            self._append_simulation_log(f'仿真未启动：{exc}')
+            self.simulation_status_label.setText(f'启动失败：{exc}')
+
+    def _append_simulation_log(self, text: str):
+        self.simulation_log_view.append(text)
+        self.simulation_log_view.moveCursor(QTextCursor.End)
+
+    def _on_isaacsim_output(self, text: str):
+        for line in text.splitlines():
+            self._append_simulation_log(line)
+
+    def _on_isaacsim_state_changed(self, state: str):
+        status = {
+            'checking': '正在检查 ROS 2、工作空间和 Isaac Sim…',
+            'ready': '环境检查通过，可以启动仿真。',
+            'starting': 'Isaac Sim 与 ROS 2 正在启动…',
+            'running': '仿真运行中；传感器和数据采集页面仍未接入仿真。',
+            'stopping': '正在停止仿真进程…',
+            'idle': '仿真已停止。',
+            'error': '仿真流程异常，请查看运行日志。',
+        }
+        if hasattr(self, 'simulation_status_label'):
+            self.simulation_status_label.setText(status.get(state, state))
+        if hasattr(self, 'btn_simulation_preflight'):
+            running = self.isaacsim_runner.is_running
+            self.btn_simulation_preflight.setEnabled(not running)
+            self.btn_simulation_start.setEnabled(
+                self._isaacsim_preflight_passed and not running
+            )
+            self.btn_simulation_stop.setEnabled(
+                running and getattr(self.isaacsim_runner, 'operation', 'launch') != 'preflight'
+            )
+        if self.runtime_mode == 'simulation' and hasattr(self, 'runtime_mode_status'):
+            mode_status = {
+                'checking': '正在检查仿真 · 真机已锁定',
+                'ready': '仿真环境就绪 · 真机已锁定',
+                'starting': '仿真启动中 · 真机已锁定',
+                'running': '仿真运行中 · 真机已锁定',
+                'stopping': '仿真停止中 · 真机已锁定',
+                'idle': '仿真未启动 · 真机已锁定',
+                'error': '仿真异常 · 真机已锁定',
+            }
+            self.runtime_mode_status.setText(mode_status.get(state, '仿真未启动 · 真机已锁定'))
+
+    def _on_isaacsim_preflight_finished(self, passed: bool, code: int):
+        self._isaacsim_preflight_passed = passed
+        self.btn_simulation_preflight.setEnabled(True)
+        self.btn_simulation_start.setEnabled(passed and not self.isaacsim_runner.is_running)
+        if passed:
+            self._append_simulation_log('环境检查通过。')
+        else:
+            self._append_simulation_log(f'环境检查失败（退出码 {code}），请按日志修正配置。')
+
+    def _on_isaacsim_launch_finished(self, code: int):
+        self.btn_simulation_stop.setEnabled(False)
+        self.btn_simulation_preflight.setEnabled(True)
+        self.btn_simulation_start.setEnabled(self._isaacsim_preflight_passed)
+        self._append_simulation_log(
+            '仿真进程已退出。' if code == 0 else f'仿真进程异常退出（退出码 {code}）。'
+        )
 
     def _apply_control_layout(self, vertical: bool):
         self._control_layout_vertical = vertical
@@ -6620,6 +7015,10 @@ class MainWindow(QMainWindow):
             self.deployment_runner.cancel()
             if hasattr(self.deployment_runner, 'wait_for_finished'):
                 self.deployment_runner.wait_for_finished()
+        if self.isaacsim_runner.is_running:
+            self.isaacsim_runner.cancel()
+            if hasattr(self.isaacsim_runner, 'wait_for_finished'):
+                self.isaacsim_runner.wait_for_finished(10000)
         # 关窗前先同步失能底盘（controller_manager 还活着）
         if self._proc_bringup and self._proc_bringup.state() != QProcess.NotRunning:
             cmd = (
