@@ -73,6 +73,7 @@ btn_stop_monitor: 停止实时监控
 log_monitor_started: 实时监控已启动
 log_monitor_stopped: 实时监控已停止
 label_output: 输出栏
+btn_clear_log: 清空
 log_whole_body_zero: 全身回零
 log_whole_body_zero_start: 开始全身回零...
 log_whole_body_zero_success: '全身回零成功: {total} 个电机'

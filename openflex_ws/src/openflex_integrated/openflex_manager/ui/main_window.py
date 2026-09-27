@@ -2,7 +2,7 @@ from pathlib import Path
 import re
 
 from PySide6.QtCore import QEvent, QEventLoop, QObject, QSize, Qt
-from PySide6.QtGui import QAction, QIcon
+from PySide6.QtGui import QAction, QFont, QIcon
 from PySide6.QtWidgets import (
     QApplication,
     QComboBox,
@@ -1342,19 +1342,39 @@ class MotorManagementPage(QWidget):
         return group
 
     def _build_right_log_panel(self):
-        panel = QWidget(self)
+        panel = QFrame(self)
+        panel.setObjectName("motorManagerLogCard")
+        panel.setProperty("standardLogPanel", True)
+        panel.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         layout = QVBoxLayout(panel)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(0)
+        layout.setContentsMargins(15, 14, 15, 15)
+        layout.setSpacing(8)
 
+        header = QHBoxLayout()
         self.output_label = QLabel()
-        self.output_label.setFixedHeight(self.left_tabs.tabBar().sizeHint().height())
+        self.output_label.setObjectName("motorManagerLogTitle")
+        self.output_label.setProperty("standardLogTitle", True)
+        self.output_label.setMinimumWidth(72)
+        self.output_label.setMinimumHeight(32)
         self.output_label.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
-        layout.addWidget(self.output_label)
+        header.addWidget(self.output_label)
+        header.addStretch(1)
+        self.btn_clear_log = QPushButton()
+        self.btn_clear_log.setObjectName("motorManagerLogClearButton")
+        self.btn_clear_log.setProperty("standardLogClear", True)
+        self.btn_clear_log.setMinimumHeight(36)
+        header.addWidget(self.btn_clear_log)
+        layout.addLayout(header)
 
         self.log_output = QTextEdit()
+        self.log_output.setObjectName("motorManagerLog")
+        self.log_output.setProperty("standardLogView", True)
         self.log_output.setReadOnly(True)
         self.log_output.setMinimumWidth(0)
+        self.log_output.setMinimumHeight(180)
+        self.log_output.setFont(QFont("Monospace", 11))
+        self.log_output.document().setMaximumBlockCount(4000)
+        self.btn_clear_log.clicked.connect(self.log_output.clear)
         layout.addWidget(self.log_output, 1)
         return panel
 
@@ -1548,7 +1568,7 @@ class MotorManagementPage(QWidget):
                 col_monitor.setText(t("btn_start_monitor"))
 
         self.output_label.setText(t("label_output"))
-        self.output_label.setFixedHeight(self.left_tabs.tabBar().sizeHint().height())
+        self.btn_clear_log.setText(t("btn_clear_log"))
         self._update_theme_toggle_tooltip()
 
     def _update_chassis_connect_button_text(self):

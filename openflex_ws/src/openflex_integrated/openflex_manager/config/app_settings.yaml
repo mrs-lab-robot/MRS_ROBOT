@@ -3,7 +3,7 @@ theme: dark
 sudo_password: ff
 can_driver: peak_usb
 log_font_family: Monospace
-log_font_size: 15
+log_font_size: 11
 chassis_enabled: true
 steering_can: can5
 driving_can: can4

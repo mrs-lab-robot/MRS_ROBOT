@@ -8,12 +8,14 @@ import unittest
 import yaml
 from unittest.mock import Mock, patch
 
-from PySide6.QtCore import QMetaMethod, QProcess, QSettings, Qt
+from PySide6.QtCore import QByteArray, QMetaMethod, QProcess, QSettings, Qt
+from PySide6.QtGui import QPalette
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
     QComboBox,
     QFrame,
+    QGroupBox,
     QLabel,
     QLineEdit,
     QTextEdit,
@@ -25,6 +27,7 @@ from PySide6.QtWidgets import (
     QToolButton,
     QWidget,
     QHBoxLayout,
+    QVBoxLayout,
     QMessageBox,
 )
 
@@ -33,6 +36,7 @@ from openflex_gui.main_window import (
     DEACTIVATE_TIMEOUT_SECONDS,
     FORCE_STOP_TIMEOUT_MS,
     MainWindow,
+    TrainingServerDialog,
     DATA_COLLECTION_PROFILES,
     PAGE_CONTROL,
     PAGE_DATA_COLLECTION,
@@ -98,6 +102,71 @@ class FakeDeploymentRunner:
         self.inputs.append(text)
 
 
+class FakeSignal:
+    def __init__(self):
+        self.callbacks = []
+
+    def connect(self, callback):
+        self.callbacks.append(callback)
+
+    def emit(self, *args):
+        for callback in tuple(self.callbacks):
+            callback(*args)
+
+
+class FakeTrainingProcess:
+    def __init__(self):
+        self.readyReadStandardOutput = FakeSignal()
+        self.finished = FakeSignal()
+        self.errorOccurred = FakeSignal()
+        self.program = None
+        self.arguments = None
+        self.started = False
+        self.terminated = False
+        self.killed = False
+        self.writes = []
+
+    def setProcessChannelMode(self, _mode):
+        pass
+
+    def setProcessEnvironment(self, _environment):
+        pass
+
+    def setWorkingDirectory(self, _path):
+        pass
+
+    def start(self, program, arguments):
+        self.program = program
+        self.arguments = list(arguments)
+        self.started = True
+
+    def state(self):
+        return QProcess.Running if self.started and not self.killed else QProcess.NotRunning
+
+    def processId(self):
+        return 0
+
+    def readAllStandardOutput(self):
+        return QByteArray()
+
+    def errorString(self):
+        return "simulated process start failure"
+
+    def terminate(self):
+        self.terminated = True
+
+    def kill(self):
+        self.killed = True
+
+    def write(self, data):
+        self.writes.append(bytes(data))
+        return len(data)
+
+    def waitForFinished(self, _timeout_ms):
+        self.killed = True
+        return True
+
+
 class MainWindowUiTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -112,6 +181,7 @@ class MainWindowUiTest(unittest.TestCase):
         self.motor_adapter = None
         self.motor_adapters = []
         self.deployment_runner = None
+        self.training_processes = []
 
         def create_motor_adapter(manager_dir):
             self.motor_adapter = FakeMotorManagerAdapter(manager_dir)
@@ -122,11 +192,17 @@ class MainWindowUiTest(unittest.TestCase):
             self.deployment_runner = FakeDeploymentRunner(builder)
             return self.deployment_runner
 
+        def create_training_process():
+            process = FakeTrainingProcess()
+            self.training_processes.append(process)
+            return process
+
         with patch.object(MainWindow, "_refresh_can_ui_state", lambda self: None):
             self.window = MainWindow(
                 settings=self.settings,
                 motor_adapter_factory=create_motor_adapter,
                 deployment_runner_factory=create_deployment_runner,
+                training_process_factory=create_training_process,
             )
 
     def tearDown(self):
@@ -147,14 +223,267 @@ class MainWindowUiTest(unittest.TestCase):
         self.assertTrue(any("模型训练" in label.text() for label in self.window.findChildren(QLabel)))
         self.assertTrue(any("数据采集" in label.text() for label in self.window.findChildren(QLabel)))
 
+    def test_inference_page_is_top_down_and_does_not_fake_runtime_support(self):
+        page = self.window.findChild(QWidget, "inferencePage")
+        self.assertIsNotNone(page)
+        self.assertIsInstance(page.layout(), QVBoxLayout)
+        expected_sections = {
+            "inferenceModelCard",
+            "inferenceTopologyCard",
+            "inferenceInputsCard",
+            "inferenceTaskCard",
+            "inferencePreflightCard",
+            "inferenceRuntimeCard",
+            "inferenceLogCard",
+        }
+        section_names = [
+            page.layout().itemAt(index).widget().objectName()
+            for index in range(page.layout().count())
+            if page.layout().itemAt(index).widget()
+            and page.layout().itemAt(index).widget().objectName() in expected_sections
+        ]
+        self.assertEqual(
+            section_names,
+            [
+                "inferenceModelCard",
+                "inferenceTopologyCard",
+                "inferenceInputsCard",
+                "inferenceTaskCard",
+                "inferencePreflightCard",
+                "inferenceRuntimeCard",
+                "inferenceLogCard",
+            ],
+        )
+
+        topology = self.window.findChild(QComboBox, "inferenceTopologyCombo")
+        self.assertIsNotNone(topology)
+        self.assertEqual(
+            [topology.itemData(index) for index in range(topology.count())],
+            ["sync_local", "async_local", "async_remote"],
+        )
+        self.assertIn("本机异步", topology.itemText(1))
+        self.assertIn("远程异步", topology.itemText(2))
+        self.assertIsNotNone(self.window.findChild(QLineEdit, "inferenceModelPath"))
+        self.assertIsNotNone(self.window.findChild(QLabel, "inferenceDetectedModel"))
+
+        host = self.window.findChild(QLineEdit, "inferenceServerHost")
+        topology.setCurrentIndex(1)
+        self.assertFalse(host.isHidden())
+        self.assertEqual(host.text(), "127.0.0.1")
+        topology.setCurrentIndex(2)
+        self.assertIn("A100 或其他兼容主机", host.toolTip())
+
+        self.assertEqual(len(self.window.findChildren(QGroupBox, "inferencePreflightCard")), 1)
+        inference_log_panel = self.window.findChild(QFrame, "inferenceLogCard")
+        inference_log_title = next(
+            label for label in inference_log_panel.findChildren(QLabel)
+            if label.property("standardLogTitle")
+        )
+        self.assertEqual(inference_log_title.text(), "推理日志")
+        for section_name in expected_sections - {"inferenceLogCard"}:
+            section = self.window.findChild(QGroupBox, section_name)
+            self.assertFalse(section.title()[:1].isdigit(), section.title())
+        status = self.window.findChild(QLabel, "inferenceRuntimeStatus")
+        self.assertIn("执行器尚未接入", status.text())
+        for name in ("inferencePreflightButton", "inferenceStartButton", "inferenceStopButton"):
+            button = self.window.findChild(QPushButton, name)
+            self.assertIsNotNone(button)
+            self.assertFalse(button.isEnabled())
+
+    def test_all_page_logs_share_one_panel_style_and_clear_behavior(self):
+        log_panels = (
+            ("runtimeLog", "runtimeLogCard"),
+            ("dataCollectionLog", "dataLogCard"),
+            ("dataManagementLog", "dataManagementLogCard"),
+            ("trainingLog", "trainingLogCard"),
+            ("inferenceLog", "inferenceLogCard"),
+            ("sensorLog", "sensorLogCard"),
+            ("deploymentLog", "deploymentLogCard"),
+        )
+        for log_name, panel_name in log_panels:
+            with self.subTest(log=log_name):
+                log = self.window.findChild(QTextEdit, log_name)
+                panel = self.window.findChild(QFrame, panel_name)
+                self.assertIsNotNone(log)
+                self.assertIsNotNone(panel)
+                self.assertTrue(log.property("standardLogView"))
+                self.assertTrue(panel.property("standardLogPanel"))
+                self.assertTrue(log.isReadOnly())
+                self.assertEqual(log.minimumHeight(), 180)
+                self.assertEqual(log.document().maximumBlockCount(), 4000)
+                self.assertEqual(log.font().pointSize(), 12)
+                self.assertEqual(log.font().family(), "Monospace")
+                self.assertEqual(
+                    log.palette().color(QPalette.ColorRole.Text).name(),
+                    "#e4edf8",
+                )
+                self.assertEqual(
+                    log.palette().color(QPalette.ColorRole.PlaceholderText).name(),
+                    "#a9b8cc",
+                )
+                title = next(
+                    label for label in panel.findChildren(QLabel)
+                    if label.property("standardLogTitle")
+                )
+                self.assertEqual(
+                    title.palette().color(QPalette.ColorRole.WindowText).name(),
+                    "#f2f6fb",
+                )
+                clear_buttons = [
+                    button for button in panel.findChildren(QPushButton)
+                    if button.property("standardLogClear")
+                ]
+                self.assertEqual(len(clear_buttons), 1)
+                log.append("clear behavior check")
+                clear_buttons[0].click()
+                self.assertEqual(log.toPlainText(), "")
+
     def test_training_center_requires_connection_before_actions(self):
         self.window._set_page(PAGE_TRAINING)
         self.assertEqual(self.window.training_server_combo.currentText(), "本机")
         self.assertFalse(self.window.btn_training_start.isEnabled())
         self.window._connect_training_server()
+        process = self.training_processes[-1]
+        self.assertFalse(self.window._training_connected)
+        self.assertEqual(process.program, "/usr/bin/setsid")
+        self.assertEqual(process.arguments[0], "/bin/bash")
+        process.finished.emit(0, QProcess.NormalExit)
         self.assertTrue(self.window._training_connected)
         self.assertTrue(self.window.btn_training_start.isEnabled())
-        self.assertIn("已连接本机", self.window.training_connection_status.text())
+        self.assertIn("环境就绪：本机", self.window.training_connection_status.text())
+
+    def test_training_start_never_reports_placeholder_as_action(self):
+        self.window._training_connected = True
+        self.window._set_training_controls_enabled(True)
+        self.window.btn_training_start.click()
+
+        log = self.window.training_log.toPlainText()
+        self.assertNotIn("具体任务执行器将在下一步接入", log)
+        self.assertIn("数据集", log)
+
+    def test_training_start_launches_lerobot_with_configured_values(self):
+        dataset = Path(self.settings_dir.name) / "lerobot_data"
+        (dataset / "meta").mkdir(parents=True)
+        (dataset / "meta" / "info.json").write_text('{"codebase_version":"v2.1"}', encoding="utf-8")
+        self.window.training_dataset_edit.setText(str(dataset))
+        self.window.training_repo_id_edit.setText("openflex/pick_cube")
+        self.window.training_steps_spin.setValue(1200)
+        self.window.training_batch_spin.setValue(4)
+        self.window._training_connected = True
+
+        self.window._start_training()
+
+        process = self.training_processes[-1]
+        self.assertEqual(process.program, "/usr/bin/setsid")
+        self.assertIn("--policy.type=act", process.arguments[-1])
+        self.assertIn("--steps=1200", process.arguments[-1])
+        self.assertIn("--batch_size=4", process.arguments[-1])
+        self.assertFalse(self.window.training_progress.isHidden())
+        process.finished.emit(0, QProcess.NormalExit)
+        self.assertTrue(self.window.training_progress.isHidden())
+        self.assertIn("[训练] 完成。", self.window.training_log.toPlainText())
+
+    def test_remote_training_pipeline_connects_uploads_stops_and_downloads(self):
+        dataset = Path(self.settings_dir.name) / "pick_cube"
+        (dataset / "meta").mkdir(parents=True)
+        (dataset / "meta" / "info.json").write_text(
+            '{"codebase_version":"v2.1"}', encoding="utf-8"
+        )
+        self.window.training_dataset_edit.setText(str(dataset))
+        self.window.training_repo_id_edit.setText("openflex/pick_cube")
+        self.window._training_servers = [{
+            "name": "gpu", "host": "10.0.0.8", "user": "trainer", "port": 2222,
+            "remote_root": "/srv/lerobot", "environment": "lerobot-act",
+        }]
+        self.window._refresh_training_server_combo()
+        self.window.training_server_combo.setCurrentIndex(1)
+
+        self.window.btn_training_connect.click()
+        check = self.training_processes[-1]
+        self.assertEqual(check.arguments[0], "ssh")
+        check.finished.emit(0, QProcess.NormalExit)
+        self.assertTrue(self.window.btn_training_upload.isEnabled())
+
+        self.window.btn_training_upload.click()
+        upload = self.training_processes[-1]
+        self.assertEqual(upload.arguments[0], "rsync")
+        self.assertIn(
+            "trainer@10.0.0.8:/srv/lerobot/openflex/pick_cube/", upload.arguments
+        )
+        upload.finished.emit(0, QProcess.NormalExit)
+
+        self.window.btn_training_start.click()
+        training = self.training_processes[-1]
+        self.assertEqual(training.arguments[0], "ssh")
+        self.assertIn("/srv/lerobot/openflex/pick_cube/meta/info.json", training.arguments[-1])
+        self.assertIn("--policy.type=act", training.arguments[-1])
+        self.assertTrue(self.window.btn_training_stop.isEnabled())
+        self.window.btn_training_stop.click()
+        self.assertEqual(training.writes, [b"\x03"])
+        training.finished.emit(255, QProcess.NormalExit)
+        self.assertIn("[训练] 已停止。", self.window.training_log.toPlainText())
+
+        with patch(
+            "openflex_gui.main_window.QFileDialog.getExistingDirectory",
+            return_value=self.settings_dir.name,
+        ):
+            self.window.btn_training_download.click()
+        download = self.training_processes[-1]
+        self.assertEqual(download.arguments[0], "rsync")
+        self.assertIn(
+            "trainer@10.0.0.8:/srv/lerobot/outputs/pick_cube_act/",
+            download.arguments,
+        )
+        download.finished.emit(0, QProcess.NormalExit)
+        self.assertIsNone(self.window._training_process)
+
+    def test_stale_server_check_cannot_connect_new_selection(self):
+        self.window._training_servers = [{
+            "name": "gpu", "host": "10.0.0.8", "user": "trainer", "port": 22,
+            "remote_root": "/data/lerobot", "environment": "lerobot-act",
+        }]
+        self.window._refresh_training_server_combo()
+        self.window.training_server_combo.setCurrentIndex(1)
+        self.window._connect_training_server()
+        old_process = self.training_processes[-1]
+
+        self.window.training_server_combo.setCurrentIndex(0)
+        old_process.finished.emit(0, QProcess.NormalExit)
+
+        self.assertFalse(self.window._training_connected)
+        self.assertEqual(self.window.training_connection_status.text(), "未连接")
+        self.assertTrue(old_process.terminated)
+
+    def test_failed_environment_process_start_leaves_controls_recoverable(self):
+        self.window._connect_training_server()
+        process = self.training_processes[-1]
+        process.errorOccurred.emit(QProcess.FailedToStart)
+
+        self.assertIsNone(self.window._training_connection_process)
+        self.assertFalse(self.window._training_connected)
+        self.assertTrue(self.window.btn_training_connect.isEnabled())
+        self.assertIn("simulated process start failure", self.window.training_log.toPlainText())
+
+    def test_changing_local_training_environment_requires_recheck(self):
+        self.window._connect_training_server()
+        self.training_processes[-1].finished.emit(0, QProcess.NormalExit)
+        self.assertTrue(self.window._training_connected)
+
+        self.window.training_local_environment_edit.setText("lerobot-pi0")
+        self.window._save_training_local_environment()
+
+        self.assertFalse(self.window._training_connected)
+        self.assertEqual(self.window.training_connection_status.text(), "环境配置已更改，请重新连接")
+        self.assertFalse(self.window.btn_training_start.isEnabled())
+
+    def test_training_server_dialog_constrains_ssh_port(self):
+        dialog = TrainingServerDialog({
+            "name": "gpu", "host": "10.0.0.8", "user": "trainer", "port": 70000,
+        })
+
+        self.assertEqual(dialog.port_edit.minimum(), 1)
+        self.assertEqual(dialog.port_edit.maximum(), 65535)
+        self.assertEqual(dialog.server()["port"], 65535)
 
     def test_data_collection_rate_updates_use_cached_topics(self):
         self.window._topic_snapshot = {"/cam_head/color/image"}
@@ -950,6 +1279,18 @@ class MainWindowUiTest(unittest.TestCase):
         log_title = self.window.findChild(QLabel, "logTitle")
         self.assertEqual(log_title.text(), "运行诊断")
         self.assertGreaterEqual(log_title.minimumWidth(), 72)
+        self.assertEqual(
+            log_title.palette().color(QPalette.ColorRole.WindowText).name(),
+            "#f2f6fb",
+        )
+        self.assertEqual(
+            self.window.log_view.palette().color(QPalette.ColorRole.Text).name(),
+            "#e4edf8",
+        )
+        self.assertEqual(
+            self.window.log_view.palette().color(QPalette.ColorRole.PlaceholderText).name(),
+            "#a9b8cc",
+        )
 
     def test_sensor_and_deploy_pages_keep_existing_scope(self):
         sensor_buttons = [
@@ -1018,7 +1359,7 @@ class MainWindowUiTest(unittest.TestCase):
         log = self.window.findChild(QTextEdit, "dataCollectionLog")
         self.assertIsNotNone(log_card)
         self.assertIsNone(controls.findChild(QTextEdit, "dataCollectionLog"))
-        self.assertEqual(log.minimumHeight(), 120)
+        self.assertEqual(log.minimumHeight(), 180)
         self.assertEqual(log.sizePolicy().verticalPolicy(), QSizePolicy.Expanding)
 
     def test_data_collection_status_checks_are_the_four_required_conditions(self):
@@ -1331,7 +1672,7 @@ class MainWindowUiTest(unittest.TestCase):
         scroll_areas = self.window.findChildren(QScrollArea, "pageScroll")
         self.assertEqual(len(scroll_areas), 7)
         self.assertTrue(all(scroll.widgetResizable() for scroll in scroll_areas))
-        self.assertEqual(self.window.log_view.document().maximumBlockCount(), 3000)
+        self.assertEqual(self.window.log_view.document().maximumBlockCount(), 4000)
         self.assertIn("#eef2f7", self.window.styleSheet())
         self.assertIn("#1e5bd3", self.window.styleSheet())
         self.assertIn('QPushButton[variant="danger"]:disabled', self.window.styleSheet())

@@ -32,11 +32,12 @@ from PySide6.QtWidgets import (
     QProgressBar, QAbstractSpinBox
 )
 from PySide6.QtCore import Qt, QProcess, QProcessEnvironment, QSettings, Signal, QObject, QTimer
-from PySide6.QtGui import QFont, QColor, QTextCursor, QIcon, QImage, QPixmap
+from PySide6.QtGui import QFont, QColor, QPalette, QTextCursor, QIcon, QImage, QPixmap
 
 from .motor_manager_adapter import MotorManagerAdapter
 from .deployment_runner import DeploymentCommandBuilder, DeploymentRunner, DEPLOYMENT_TASKS
 from .deployment_config_dialog import DeploymentConfigDialog
+from .training_workflow import TrainingCommandBuilder, TrainingConfig
 from .theme_manager import ThemeManager
 from .workflow_ui import workflow_styles
 from .collection_requirements import schema_dependencies, collection_requirements, tactile_topics
@@ -97,6 +98,7 @@ ROS_DOMAIN_ID_SETTING_KEY = 'ros/domain_id'
 ROS_DOMAIN_ID_MIN = 0
 ROS_DOMAIN_ID_MAX = 232
 TRAINING_SERVERS_SETTING_KEY = 'training/servers'
+TRAINING_LOCAL_ENV_SETTING_KEY = 'training/local_environment'
 
 
 class TrainingServerDialog(QDialog):
@@ -111,7 +113,12 @@ class TrainingServerDialog(QDialog):
         form = QFormLayout()
         self.name_edit = QLineEdit(server.get('name', ''))
         self.host_edit = QLineEdit(server.get('host', ''))
-        self.port_edit = QLineEdit(str(server.get('port', 22)))
+        self.port_edit = QSpinBox()
+        self.port_edit.setRange(1, 65535)
+        try:
+            self.port_edit.setValue(int(server.get('port', 22)))
+        except (TypeError, ValueError):
+            self.port_edit.setValue(22)
         self.user_edit = QLineEdit(server.get('user', ''))
         self.key_edit = QLineEdit(server.get('key_path', ''))
         self.remote_root_edit = QLineEdit(server.get('remote_root', ''))
@@ -141,7 +148,7 @@ class TrainingServerDialog(QDialog):
         return {
             'name': self.name_edit.text().strip(),
             'host': self.host_edit.text().strip(),
-            'port': int(self.port_edit.text().strip() or '22'),
+            'port': self.port_edit.value(),
             'user': self.user_edit.text().strip(),
             'key_path': os.path.expanduser(self.key_edit.text().strip()),
             'remote_root': self.remote_root_edit.text().strip(),
@@ -559,7 +566,7 @@ class TopicSnapshotBridge(QObject):
 # ─── 主窗口 ──────────────────────────────────────────────────────
 class MainWindow(QMainWindow):
     def __init__(self, settings: QSettings | None = None, motor_adapter_factory=None,
-                 deployment_runner_factory=None):
+                 deployment_runner_factory=None, training_process_factory=None):
         super().__init__()
         self.setWindowTitle('MRS_Robot VR 全身控制上位机')
         self.setMinimumSize(1024, 700)
@@ -581,6 +588,15 @@ class MainWindow(QMainWindow):
         self._training_servers = self._load_training_servers()
         self._training_connected = False
         self._training_connection_process: QProcess | None = None
+        self._training_connection_server: dict | None = None
+        self._training_connection_token = 0
+        self._training_process: QProcess | None = None
+        self._training_active_action = None
+        self._training_process_server: dict | None = None
+        self._training_process_factory = training_process_factory or (lambda: QProcess(self))
+        self._training_stop_timer = QTimer(self)
+        self._training_stop_timer.setSingleShot(True)
+        self._training_stop_timer.timeout.connect(self._force_stop_training)
 
         # 子进程管理
         self._proc_bringup: QProcess | None = None
@@ -1041,6 +1057,73 @@ class MainWindow(QMainWindow):
                 border: 1px solid #d4deea;
                 border-radius: 7px;
             }
+            QGroupBox#inferenceModelCard, QGroupBox#inferenceTopologyCard,
+            QGroupBox#inferenceInputsCard, QGroupBox#inferenceTaskCard,
+            QGroupBox#inferencePreflightCard, QGroupBox#inferenceRuntimeCard {
+                background: #ffffff;
+                border: 1px solid #d4deea;
+                border-radius: 7px;
+                margin-top: 9px;
+                padding: 12px 14px 12px 14px;
+                color: #33465f;
+                font-weight: 700;
+            }
+            QGroupBox#inferenceModelCard::title, QGroupBox#inferenceTopologyCard::title,
+            QGroupBox#inferenceInputsCard::title, QGroupBox#inferenceTaskCard::title,
+            QGroupBox#inferencePreflightCard::title, QGroupBox#inferenceRuntimeCard::title {
+                subcontrol-origin: margin;
+                left: 12px;
+                padding: 0 4px;
+            }
+            QFrame[standardLogPanel="true"] {
+                background: #172235;
+                border-color: #263750;
+                border: 1px solid #263750;
+                border-radius: 7px;
+            }
+            QLabel[standardLogTitle="true"] {
+                color: #f2f6fb;
+                font-size: 16px;
+                font-weight: 700;
+            }
+            QWidget#controlPage QLabel[standardLogTitle="true"],
+            QWidget#sensorsPage QLabel[standardLogTitle="true"],
+            QWidget#dataCollectionPage QLabel[standardLogTitle="true"],
+            QWidget#dataManagementPage QLabel[standardLogTitle="true"],
+            QWidget#trainingPage QLabel[standardLogTitle="true"],
+            QWidget#inferencePage QLabel[standardLogTitle="true"],
+            QWidget#deployPage QLabel[standardLogTitle="true"] {
+                color: #f2f6fb;
+                font-size: 16px;
+                font-weight: 700;
+            }
+            QTextEdit[standardLogView="true"] {
+                background: #172235;
+                color: #e4edf8;
+                border: none;
+                selection-background-color: #31527e;
+                padding: 8px;
+                font-family: "Monospace";
+                font-size: 12pt;
+            }
+            QPushButton[variant="text"][standardLogClear="true"] {
+                color: #c7d4e5;
+                background: transparent;
+                border: none;
+                min-height: 28px;
+                font-size: 12px;
+            }
+            QPushButton[variant="text"][standardLogClear="true"]:hover {
+                background: #29374d;
+            }
+            QLabel#inferenceHint {
+                color: #708096;
+                font-weight: 400;
+            }
+            QLabel#inferenceRuntimeStatus {
+                color: #a96814;
+                font-weight: 700;
+            }
             QFrame#sensorRadarCard QFrame#sensorLidarCard,
             QFrame#sensorRadarCard QFrame#sensorLocalizationCard {
                 background: transparent;
@@ -1205,43 +1288,6 @@ class MainWindow(QMainWindow):
                 color: #176f60;
                 font-weight: 700;
             }
-            QTextEdit#deploymentLog {
-                background: #172235;
-                color: #b9f3d2;
-                border: 1px solid #263750;
-                border-radius: 7px;
-                padding: 10px;
-                font-family: "JetBrains Mono", "Noto Sans Mono", monospace;
-            }
-            QFrame#runtimeLogCard {
-                background: #172235;
-                border: 1px solid #263750;
-                border-radius: 7px;
-            }
-            QFrame#runtimeLogCard QLabel#logTitle {
-                color: #f2f6fb;
-            }
-            QTextEdit#runtimeLog {
-                background: #172235;
-                color: #70dca5;
-                border: none;
-                selection-background-color: #31527e;
-            }
-            QFrame#sensorLogCard, QFrame#dataLogCard {
-                background: #172235;
-                border: 1px solid #263750;
-                border-radius: 7px;
-            }
-            QFrame#sensorLogCard QLabel#sensorLogTitle,
-            QFrame#dataLogCard QLabel#dataLogTitle {
-                color: #f2f6fb;
-            }
-            QTextEdit#sensorLog, QTextEdit#dataCollectionLog {
-                background: #172235;
-                color: #70dca5;
-                border: none;
-                selection-background-color: #31527e;
-            }
             QSplitter::handle {
                 background: transparent;
                 width: 12px;
@@ -1284,6 +1330,19 @@ class MainWindow(QMainWindow):
                     background: #182235;
                     border-color: #2c3a4f;
                 }
+                QGroupBox#inferenceModelCard, QGroupBox#inferenceTopologyCard,
+                QGroupBox#inferenceInputsCard, QGroupBox#inferenceTaskCard,
+                QGroupBox#inferencePreflightCard, QGroupBox#inferenceRuntimeCard {
+                    background: #182235;
+                    border-color: #2c3a4f;
+                    color: #d9e3ef;
+                }
+                QLabel#inferenceHint {
+                    color: #9eacc0;
+                }
+                QLabel#inferenceRuntimeStatus {
+                    color: #f2bd72;
+                }
                 QFrame#deploymentTaskCard[selected="true"] {
                     background: #1e304d;
                     border-color: #4b79c5;
@@ -1325,9 +1384,6 @@ class MainWindow(QMainWindow):
                 QLabel#appTitle, QLabel#pageTitle, QLabel#panelTitle,
                 QLabel#cardTitle, QLabel#controlStepTitle, QLabel#statusText {
                     color: #edf3fa;
-                }
-                QFrame#runtimeLogCard QLabel#logTitle {
-                    color: #f2f6fb;
                 }
                 QLabel#platformLabel, QLabel#sideFooter, QLabel#pageSubtitle,
                 QLabel#panelCopy, QLabel#cardCopy, QLabel#controlStepCopy,
@@ -1418,6 +1474,12 @@ class MainWindow(QMainWindow):
             """
         stylesheet += workflow_styles(self.theme_manager.current_theme == 'night')
         self.setStyleSheet(stylesheet)
+        placeholder_palette_role = QPalette.ColorRole.PlaceholderText
+        for log_view in self.findChildren(QTextEdit):
+            if log_view.property('standardLogView'):
+                palette = log_view.palette()
+                palette.setColor(placeholder_palette_role, QColor('#a9b8cc'))
+                log_view.setPalette(palette)
         self._update_theme_button()
         if self.motor_manager_adapter is not None:
             self.motor_manager_adapter.set_theme(self.theme_manager.current_theme)
@@ -1664,35 +1726,16 @@ class MainWindow(QMainWindow):
         left_column_layout.addItem(self._control_left_stretch_item)
         self._control_left_stretch_added = True
 
-        log_card = QFrame()
-        log_card.setObjectName('runtimeLogCard')
-        log_card.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
-        log_layout = QVBoxLayout(log_card)
-        log_layout.setContentsMargins(15, 14, 15, 15)
-        log_header = QHBoxLayout()
-        log_title = QLabel('运行诊断')
-        log_title.setObjectName('logTitle')
-        log_title.setMinimumWidth(72)
-        btn_clear = self._button('清空', 'text')
-        log_header.addWidget(log_title)
-        log_header.addStretch(1)
         self.btn_control_layout = QToolButton()
         self.btn_control_layout.setObjectName('controlLayoutToggle')
         self.btn_control_layout.setFixedSize(34, 30)
         self.btn_control_layout.setToolButtonStyle(Qt.ToolButtonIconOnly)
         self.btn_control_layout.clicked.connect(self._toggle_control_layout)
-        log_header.addWidget(self.btn_control_layout)
-        log_header.addWidget(btn_clear)
-        self.log_view = QTextEdit()
-        self.log_view.setObjectName('runtimeLog')
-        self.log_view.setReadOnly(True)
-        self.log_view.document().setMaximumBlockCount(3000)
-        self.log_view.setFont(QFont('Monospace', 13))
-        self.log_view.setTextColor(QColor('#70dca5'))
-        self.log_view.setMinimumHeight(220)
-        btn_clear.clicked.connect(self.log_view.clear)
-        log_layout.addLayout(log_header)
-        log_layout.addWidget(self.log_view, 1)
+        log_card, self.log_view, _ = self._build_log_panel(
+            '运行诊断', 'runtimeLogCard', 'runtimeLog',
+            '整机控制与运行诊断输出将在这里显示。',
+            title_name='logTitle', extra_header_widget=self.btn_control_layout,
+        )
         right_column_layout.addWidget(log_card, 1)
         splitter.addWidget(left_column)
         splitter.addWidget(right_column)
@@ -2136,31 +2179,10 @@ class MainWindow(QMainWindow):
 
         root.addWidget(controls_card)
 
-        data_log_card = QFrame()
-        data_log_card.setObjectName('dataLogCard')
-        data_log_card.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
-        data_log_layout = QVBoxLayout(data_log_card)
-        data_log_layout.setContentsMargins(15, 14, 15, 15)
-        data_log_header = QHBoxLayout()
-        data_log_title = QLabel('运行日志')
-        data_log_title.setObjectName('dataLogTitle')
-        data_log_clear = self._button('清空', 'text')
-        data_log_header.addWidget(data_log_title)
-        data_log_header.addStretch(1)
-        data_log_header.addWidget(data_log_clear)
-        self.data_collection_log = QTextEdit()
-        self.data_collection_log.setObjectName('dataCollectionLog')
-        self.data_collection_log.setReadOnly(True)
-        self.data_collection_log.document().setMaximumBlockCount(3000)
-        self.data_collection_log.setFont(QFont('Monospace', 12))
-        self.data_collection_log.setMinimumHeight(120)
-        self.data_collection_log.setPlaceholderText('采集进程输出将在这里显示。')
-        self.data_collection_log.setSizePolicy(
-            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding
+        data_log_card, self.data_collection_log, _ = self._build_log_panel(
+            '运行日志', 'dataLogCard', 'dataCollectionLog',
+            '采集进程输出将在这里显示。', title_name='dataLogTitle',
         )
-        data_log_clear.clicked.connect(self.data_collection_log.clear)
-        data_log_layout.addLayout(data_log_header)
-        data_log_layout.addWidget(self.data_collection_log, 1)
         root.addWidget(data_log_card, 1)
         root.addStretch(1)
 
@@ -2279,18 +2301,10 @@ class MainWindow(QMainWindow):
         edit_layout.addLayout(buttons, 5, 0, 1, 4)
         root_layout.addWidget(edit_card)
 
-        log_card = QGroupBox('管理日志')
-        log_layout = QVBoxLayout(log_card)
-        self.data_management_log = QTextEdit()
-        self.data_management_log.setObjectName('dataManagementLog')
-        self.data_management_log.setReadOnly(True)
-        self.data_management_log.setFont(QFont('Monospace', 11))
-        self.data_management_log.setMinimumHeight(190)
-        self.data_management_log.document().setMaximumBlockCount(4000)
-        log_layout.addWidget(self.data_management_log, 1)
-        clear = self._button('清空日志', 'text')
-        clear.clicked.connect(self.data_management_log.clear)
-        log_layout.addWidget(clear, 0, Qt.AlignRight)
+        log_card, self.data_management_log, _ = self._build_log_panel(
+            '管理日志', 'dataManagementLogCard', 'dataManagementLog',
+            '数据集检查与整理操作的输出将在这里显示。',
+        )
         root_layout.addWidget(log_card, 1)
         self._update_data_management_defaults()
         return page
@@ -3229,7 +3243,7 @@ class MainWindow(QMainWindow):
         title.setObjectName('pageTitle')
         title.setFont(QFont('Sans', 22, QFont.Bold))
         root.addWidget(title)
-        subtitle = QLabel('先选择运行环境并连接，连接成功后再进行数据上传、环境检查、训练和模型下载。')
+        subtitle = QLabel('选择并检查 LeRobot 运行环境后，可上传数据集、启动训练、停止任务并下载训练产物。')
         subtitle.setObjectName('pageSubtitle')
         subtitle.setWordWrap(True)
         root.addWidget(subtitle)
@@ -3268,45 +3282,66 @@ class MainWindow(QMainWindow):
         choose_dataset = self._button('选择', 'secondary')
         choose_dataset.clicked.connect(self._choose_training_dataset)
         workflow_layout.addWidget(choose_dataset, 0, 4)
-        workflow_layout.addWidget(QLabel('模型类型'), 1, 0)
+        workflow_layout.addWidget(QLabel('数据集 ID'), 1, 0)
+        self.training_repo_id_edit = QLineEdit()
+        self.training_repo_id_edit.setObjectName('trainingDatasetRepoId')
+        self.training_repo_id_edit.setPlaceholderText('例如 your_name/pick_cube')
+        workflow_layout.addWidget(self.training_repo_id_edit, 1, 1)
+        workflow_layout.addWidget(QLabel('模型类型'), 1, 2)
         self.training_model_combo = QComboBox()
         self.training_model_combo.setObjectName('trainingModelCombo')
         self.training_model_combo.addItems(['ACT', 'Pi0', 'Pi0.5', 'XVLA'])
-        workflow_layout.addWidget(self.training_model_combo, 1, 1)
-        workflow_layout.addWidget(QLabel('任务'), 1, 2)
-        self.training_task_combo = QComboBox()
-        self.training_task_combo.setObjectName('trainingTaskCombo')
-        self.training_task_combo.setEditable(True)
-        self.training_task_combo.addItem('从数据集读取任务')
-        workflow_layout.addWidget(self.training_task_combo, 1, 3, 1, 2)
-        workflow_layout.addWidget(QLabel('训练步数'), 2, 0)
+        self.training_model_combo.currentTextChanged.connect(self._on_training_model_changed)
+        workflow_layout.addWidget(self.training_model_combo, 1, 3, 1, 2)
+        self.training_pretrained_label = QLabel('预训练模型路径')
+        workflow_layout.addWidget(self.training_pretrained_label, 2, 0)
+        self.training_pretrained_path_edit = QLineEdit()
+        self.training_pretrained_path_edit.setObjectName('trainingPretrainedPath')
+        self.training_pretrained_path_edit.setPlaceholderText('Pi0 / Pi0.5 / XVLA 必填')
+        workflow_layout.addWidget(self.training_pretrained_path_edit, 2, 1, 1, 4)
+        self.training_tokenizer_label = QLabel('XVLA tokenizer')
+        workflow_layout.addWidget(self.training_tokenizer_label, 3, 0)
+        self.training_tokenizer_path_edit = QLineEdit()
+        self.training_tokenizer_path_edit.setObjectName('trainingTokenizerPath')
+        self.training_tokenizer_path_edit.setPlaceholderText('仅 XVLA 必填')
+        workflow_layout.addWidget(self.training_tokenizer_path_edit, 3, 1, 1, 4)
+        workflow_layout.addWidget(QLabel('训练步数'), 4, 0)
         self.training_steps_spin = QSpinBox()
         self.training_steps_spin.setRange(1, 10_000_000)
         self.training_steps_spin.setValue(50_000)
-        workflow_layout.addWidget(self.training_steps_spin, 2, 1)
-        workflow_layout.addWidget(QLabel('Batch size'), 2, 2)
+        workflow_layout.addWidget(self.training_steps_spin, 4, 1)
+        workflow_layout.addWidget(QLabel('Batch size'), 4, 2)
         self.training_batch_spin = QSpinBox()
         self.training_batch_spin.setRange(1, 4096)
         self.training_batch_spin.setValue(8)
-        workflow_layout.addWidget(self.training_batch_spin, 2, 3)
-        workflow_layout.addWidget(QLabel('输出目录'), 3, 0)
+        workflow_layout.addWidget(self.training_batch_spin, 4, 3)
+        workflow_layout.addWidget(QLabel('本机 Conda 环境'), 5, 0)
+        self.training_local_environment_edit = QLineEdit(
+            str(self.settings.value(TRAINING_LOCAL_ENV_SETTING_KEY, '') or '')
+        )
+        self.training_local_environment_edit.setObjectName('trainingLocalEnvironment')
+        self.training_local_environment_edit.setPlaceholderText('例如 lerobot-act；留空使用当前 PATH')
+        self.training_local_environment_edit.editingFinished.connect(self._save_training_local_environment)
+        workflow_layout.addWidget(self.training_local_environment_edit, 5, 1, 1, 4)
+        workflow_layout.addWidget(QLabel('输出目录'), 6, 0)
         self.training_output_edit = QLineEdit()
+        self.training_output_edit.setObjectName('trainingOutputPath')
         self.training_output_edit.setPlaceholderText('本地或服务器上的训练输出目录')
-        workflow_layout.addWidget(self.training_output_edit, 3, 1, 1, 4)
+        workflow_layout.addWidget(self.training_output_edit, 6, 1, 1, 4)
         root.addWidget(workflow_card)
 
         action_card = QGroupBox('操作')
         action_layout = QHBoxLayout(action_card)
         self.btn_training_upload = self._button('上传数据', 'secondary')
-        self.btn_training_upload.clicked.connect(lambda: self._training_placeholder_action('上传数据'))
+        self.btn_training_upload.clicked.connect(self._upload_training_dataset)
         self.btn_training_env = self._button('检查环境', 'secondary')
-        self.btn_training_env.clicked.connect(lambda: self._training_placeholder_action('检查环境'))
+        self.btn_training_env.clicked.connect(self._check_training_environment)
         self.btn_training_start = self._button('开始训练', 'primary')
-        self.btn_training_start.clicked.connect(lambda: self._training_placeholder_action('开始训练'))
+        self.btn_training_start.clicked.connect(self._start_training)
         self.btn_training_stop = self._button('停止训练', 'danger')
-        self.btn_training_stop.clicked.connect(lambda: self._training_placeholder_action('停止训练'))
+        self.btn_training_stop.clicked.connect(self._stop_training)
         self.btn_training_download = self._button('下载模型', 'secondary')
-        self.btn_training_download.clicked.connect(lambda: self._training_placeholder_action('下载模型'))
+        self.btn_training_download.clicked.connect(self._download_training_model)
         for button in (self.btn_training_upload, self.btn_training_env, self.btn_training_start,
                        self.btn_training_stop, self.btn_training_download):
             action_layout.addWidget(button)
@@ -3316,22 +3351,248 @@ class MainWindow(QMainWindow):
         self.training_progress.setRange(0, 0)
         self.training_progress.setVisible(False)
         root.addWidget(self.training_progress)
-        self.training_log = QTextEdit()
-        self.training_log.setObjectName('trainingLog')
-        self.training_log.setReadOnly(True)
-        self.training_log.setFont(QFont('Monospace', 10))
-        root.addWidget(self.training_log, 1)
+        training_log_card, self.training_log, _ = self._build_log_panel(
+            '训练日志', 'trainingLogCard', 'trainingLog',
+            '训练进程、检查和数据传输输出将在这里显示。',
+        )
+        root.addWidget(training_log_card, 1)
+        self._on_training_model_changed(self.training_model_combo.currentText())
         self._set_training_controls_enabled(False)
         self._refresh_training_server_combo()
         return page
 
     def _build_inference_page(self) -> QWidget:
-        page = self._placeholder_page(
-            '模型推理',
-            '配置模型、设备和任务后，在机器人上启动本地或远程策略推理。',
-        )
+        page = QWidget()
         page.setObjectName('inferencePage')
+        root = QVBoxLayout(page)
+        root.setContentsMargins(28, 24, 28, 28)
+        root.setSpacing(12)
+
+        header = QFrame()
+        header.setObjectName('inferenceHeader')
+        header_layout = QHBoxLayout(header)
+        header_layout.setContentsMargins(0, 0, 0, 2)
+        title_stack = QVBoxLayout()
+        title = QLabel('模型推理')
+        title.setObjectName('pageTitle')
+        title.setFont(QFont('Sans', 22, QFont.Bold))
+        subtitle = QLabel('从模型检查点到机器人输入、任务参数和安全确认，按顺序完成配置。')
+        subtitle.setObjectName('pageSubtitle')
+        subtitle.setWordWrap(True)
+        title_stack.addWidget(title)
+        title_stack.addWidget(subtitle)
+        header_layout.addLayout(title_stack, 1)
+        root.addWidget(header)
+
+        model_card = QGroupBox('模型与检查点')
+        model_card.setObjectName('inferenceModelCard')
+        model_layout = QGridLayout(model_card)
+        model_layout.setHorizontalSpacing(10)
+        model_layout.setVerticalSpacing(8)
+        model_layout.addWidget(QLabel('LeRobot pretrained_model 目录'), 0, 0)
+        self.inference_model_path_edit = QLineEdit()
+        self.inference_model_path_edit.setObjectName('inferenceModelPath')
+        self.inference_model_path_edit.setPlaceholderText('选择包含 config.json 和模型权重的 checkpoint/pretrained_model')
+        model_layout.addWidget(self.inference_model_path_edit, 0, 1)
+        model_browse = self._button('选择目录', 'secondary')
+        model_browse.setObjectName('inferenceModelBrowseButton')
+        model_browse.clicked.connect(self._choose_inference_model)
+        model_layout.addWidget(model_browse, 0, 2)
+        model_type_label = QLabel('模型类型：选择 checkpoint 后由执行器读取 config.json')
+        model_type_label.setObjectName('inferenceDetectedModel')
+        model_type_label.setWordWrap(True)
+        model_layout.addWidget(model_type_label, 1, 0, 1, 3)
+        model_hint = QLabel('至少应包含 config.json 与模型权重；远程异步时，策略主机也必须能访问同一绝对路径。')
+        model_hint.setObjectName('inferenceHint')
+        model_hint.setWordWrap(True)
+        model_layout.addWidget(model_hint, 2, 0, 1, 3)
+        root.addWidget(model_card)
+
+        topology_card = QGroupBox('推理运行位置')
+        topology_card.setObjectName('inferenceTopologyCard')
+        topology_layout = QGridLayout(topology_card)
+        topology_layout.setHorizontalSpacing(10)
+        topology_layout.setVerticalSpacing(8)
+        topology_layout.addWidget(QLabel('拓扑'), 0, 0)
+        self.inference_topology_combo = QComboBox()
+        self.inference_topology_combo.setObjectName('inferenceTopologyCombo')
+        self.inference_topology_combo.addItem('本机同步 · 策略与机器人在同一台机器', 'sync_local')
+        self.inference_topology_combo.addItem('本机异步 · 同机客户端与策略服务', 'async_local')
+        self.inference_topology_combo.addItem('远程异步 · 机器人连接另一台策略主机', 'async_remote')
+        topology_layout.addWidget(self.inference_topology_combo, 0, 1, 1, 3)
+        self.inference_server_host_label = QLabel('策略服务主机')
+        topology_layout.addWidget(self.inference_server_host_label, 1, 0)
+        self.inference_server_host_edit = QLineEdit('127.0.0.1')
+        self.inference_server_host_edit.setObjectName('inferenceServerHost')
+        self.inference_server_host_edit.setToolTip('A100 或其他兼容主机；异步推理不限定 A100。')
+        self.inference_server_host_edit.setPlaceholderText('填写机器人可访问的主机地址；远程模式不能使用 127.0.0.1')
+        topology_layout.addWidget(self.inference_server_host_edit, 1, 1)
+        self.inference_server_port_label = QLabel('服务端口')
+        topology_layout.addWidget(self.inference_server_port_label, 1, 2)
+        self.inference_server_port_spin = QSpinBox()
+        self.inference_server_port_spin.setObjectName('inferenceServerPort')
+        self.inference_server_port_spin.setRange(1, 65535)
+        self.inference_server_port_spin.setValue(8080)
+        topology_layout.addWidget(self.inference_server_port_spin, 1, 3)
+        topology_hint = QLabel(
+            '异步服务核心兼容 Pi0 / Pi0.5 / XVLA（不含 ACT），RTC 仅 Pi0.5；本机异步可走回环地址。'
+            '远程主机不限 A100，但网络须互通，且两端须访问同一模型绝对路径。'
+        )
+        topology_hint.setObjectName('inferenceHint')
+        topology_hint.setWordWrap(True)
+        topology_layout.addWidget(topology_hint, 2, 0, 1, 4)
+        root.addWidget(topology_card)
+        self.inference_topology_combo.currentIndexChanged.connect(self._on_inference_topology_changed)
+        self._on_inference_topology_changed(self.inference_topology_combo.currentIndex())
+
+        inputs_card = QGroupBox('机器人输入与相机')
+        inputs_card.setObjectName('inferenceInputsCard')
+        inputs_layout = QGridLayout(inputs_card)
+        inputs_layout.setHorizontalSpacing(10)
+        inputs_layout.setVerticalSpacing(8)
+        inputs_layout.addWidget(QLabel('Schema 配置'), 0, 0)
+        self.inference_schema_edit = QLineEdit()
+        self.inference_schema_edit.setObjectName('inferenceSchemaPath')
+        self.inference_schema_edit.setPlaceholderText('选择与训练时完全一致的 schema YAML')
+        inputs_layout.addWidget(self.inference_schema_edit, 0, 1)
+        schema_browse = self._button('选择文件', 'secondary')
+        schema_browse.clicked.connect(lambda: self._choose_inference_file(self.inference_schema_edit, '选择 Schema 配置'))
+        inputs_layout.addWidget(schema_browse, 0, 2)
+        inputs_layout.addWidget(QLabel('相机配置'), 1, 0)
+        self.inference_camera_edit = QLineEdit(_CAMERA_CONFIG)
+        self.inference_camera_edit.setObjectName('inferenceCameraConfig')
+        self.inference_camera_edit.setPlaceholderText('包含相机主题、序列号、分辨率与帧率的 YAML')
+        inputs_layout.addWidget(self.inference_camera_edit, 1, 1)
+        camera_browse = self._button('选择文件', 'secondary')
+        camera_browse.clicked.connect(lambda: self._choose_inference_file(self.inference_camera_edit, '选择相机配置'))
+        inputs_layout.addWidget(camera_browse, 1, 2)
+        input_hint = QLabel('启动前必须运行 wholebody_vla_record.launch.py，并确认观测字段、相机和训练配置一致。')
+        input_hint.setObjectName('inferenceHint')
+        input_hint.setWordWrap(True)
+        inputs_layout.addWidget(input_hint, 2, 0, 1, 3)
+        root.addWidget(inputs_card)
+
+        task_card = QGroupBox('任务与评估')
+        task_card.setObjectName('inferenceTaskCard')
+        task_layout = QGridLayout(task_card)
+        task_layout.setHorizontalSpacing(10)
+        task_layout.setVerticalSpacing(8)
+        task_layout.addWidget(QLabel('任务指令'), 0, 0)
+        self.inference_task_edit = QLineEdit()
+        self.inference_task_edit.setObjectName('inferenceTask')
+        self.inference_task_edit.setPlaceholderText('例如：Walk to the table and pick up the cup')
+        task_layout.addWidget(self.inference_task_edit, 0, 1, 1, 5)
+        task_layout.addWidget(QLabel('评估数据集 ID'), 1, 0)
+        self.inference_dataset_edit = QLineEdit('local/eval_openflex_policy')
+        self.inference_dataset_edit.setObjectName('inferenceDatasetRepo')
+        task_layout.addWidget(self.inference_dataset_edit, 1, 1, 1, 5)
+        task_layout.addWidget(QLabel('FPS'), 2, 0)
+        self.inference_fps_spin = QSpinBox()
+        self.inference_fps_spin.setObjectName('inferenceFps')
+        self.inference_fps_spin.setRange(1, 120)
+        self.inference_fps_spin.setValue(15)
+        task_layout.addWidget(self.inference_fps_spin, 2, 1)
+        task_layout.addWidget(QLabel('单段时长（秒）'), 2, 2)
+        self.inference_episode_time_spin = QSpinBox()
+        self.inference_episode_time_spin.setObjectName('inferenceEpisodeTime')
+        self.inference_episode_time_spin.setRange(1, 3600)
+        self.inference_episode_time_spin.setValue(120)
+        task_layout.addWidget(self.inference_episode_time_spin, 2, 3)
+        task_layout.addWidget(QLabel('运行段数'), 2, 4)
+        self.inference_episodes_spin = QSpinBox()
+        self.inference_episodes_spin.setObjectName('inferenceEpisodes')
+        self.inference_episodes_spin.setRange(1, 1000)
+        self.inference_episodes_spin.setValue(1)
+        task_layout.addWidget(self.inference_episodes_spin, 2, 5)
+        task_layout.addWidget(QLabel('策略设备'), 3, 0)
+        self.inference_device_combo = QComboBox()
+        self.inference_device_combo.setObjectName('inferenceDevice')
+        self.inference_device_combo.addItems(['自动选择', 'CPU', 'CUDA'])
+        task_layout.addWidget(self.inference_device_combo, 3, 1)
+        self.inference_push_checkbox = QCheckBox('将评估数据集推送到 Hugging Face Hub')
+        self.inference_push_checkbox.setObjectName('inferencePushToHub')
+        self.inference_push_checkbox.setChecked(False)
+        task_layout.addWidget(self.inference_push_checkbox, 3, 2, 1, 4)
+        root.addWidget(task_card)
+
+        preflight_card = QGroupBox('运行前确认（人工确认项）')
+        preflight_card.setObjectName('inferencePreflightCard')
+        preflight_layout = QVBoxLayout(preflight_card)
+        preflight_note = QLabel('这些是安全与配置确认，不代表系统已自动检测机器人状态。')
+        preflight_note.setObjectName('inferenceHint')
+        preflight_note.setWordWrap(True)
+        preflight_layout.addWidget(preflight_note)
+        self.inference_preflight_checks = []
+        for name, text in (
+            ('inferenceCheckRecord', 'wholebody_vla_record.launch.py 已运行，所需传感器数据可用'),
+            ('inferenceCheckTeleop', 'wholebody_vr_teleop.launch.py 已关闭，控制权不会冲突'),
+            ('inferenceCheckPose', '机器人已处于安全初始姿态，周围区域安全'),
+            ('inferenceCheckSchema', 'Schema、相机和任务定义与训练配置一致'),
+        ):
+            check = QCheckBox(text)
+            check.setObjectName(name)
+            self.inference_preflight_checks.append(check)
+            preflight_layout.addWidget(check)
+        root.addWidget(preflight_card)
+
+        runtime_card = QGroupBox('运行状态')
+        runtime_card.setObjectName('inferenceRuntimeCard')
+        runtime_layout = QVBoxLayout(runtime_card)
+        self.inference_runtime_status = QLabel('推理执行器尚未接入；环境检查、启动和停止目前不可用。')
+        self.inference_runtime_status.setObjectName('inferenceRuntimeStatus')
+        self.inference_runtime_status.setWordWrap(True)
+        runtime_layout.addWidget(self.inference_runtime_status)
+        runtime_actions = QHBoxLayout()
+        self.inference_preflight_button = self._button('运行前检查', 'secondary')
+        self.inference_preflight_button.setObjectName('inferencePreflightButton')
+        self.inference_start_button = self._button('开始推理', 'primary')
+        self.inference_start_button.setObjectName('inferenceStartButton')
+        self.inference_stop_button = self._button('停止推理', 'danger')
+        self.inference_stop_button.setObjectName('inferenceStopButton')
+        for button in (self.inference_preflight_button, self.inference_start_button, self.inference_stop_button):
+            button.setEnabled(False)
+            button.setToolTip('推理执行器尚未接入，当前版本不会启动机器人或模型进程。')
+            runtime_actions.addWidget(button)
+        runtime_actions.addStretch(1)
+        runtime_layout.addLayout(runtime_actions)
+        root.addWidget(runtime_card)
+
+        log_card, self.inference_log, _ = self._build_log_panel(
+            '推理日志', 'inferenceLogCard', 'inferenceLog',
+            '推理执行器接入后，检查结果、策略进程和机器人执行输出会显示在这里。',
+        )
+        self.inference_log.append('[界面] 推理配置页已就绪；执行器未接入，未启动任何任务。')
+        root.addWidget(log_card, 1)
         return page
+
+    def _on_inference_topology_changed(self, index: int):
+        topology = self.inference_topology_combo.itemData(index)
+        asynchronous = topology in ('async_local', 'async_remote')
+        for widget in (
+            self.inference_server_host_label,
+            self.inference_server_host_edit,
+            self.inference_server_port_label,
+            self.inference_server_port_spin,
+        ):
+            widget.setVisible(asynchronous)
+        if topology == 'async_local' and not self.inference_server_host_edit.text().strip():
+            self.inference_server_host_edit.setText('127.0.0.1')
+        elif topology == 'async_remote' and self.inference_server_host_edit.text().strip() == '127.0.0.1':
+            self.inference_server_host_edit.clear()
+
+    def _choose_inference_model(self):
+        path = QFileDialog.getExistingDirectory(
+            self, '选择模型 pretrained_model 目录', self.inference_model_path_edit.text() or _WORKSPACE_DIR
+        )
+        if path:
+            self.inference_model_path_edit.setText(path)
+
+    def _choose_inference_file(self, edit: QLineEdit, title: str):
+        path, _selected_filter = QFileDialog.getOpenFileName(
+            self, title, edit.text() or _WORKSPACE_DIR, 'YAML 配置 (*.yaml *.yml);;所有文件 (*)'
+        )
+        if path:
+            edit.setText(path)
 
     def _load_training_servers(self) -> list[dict]:
         raw = self.settings.value(TRAINING_SERVERS_SETTING_KEY, '[]')
@@ -3358,9 +3619,22 @@ class MainWindow(QMainWindow):
 
     def _selected_training_server(self) -> dict:
         data = self.training_server_combo.currentData()
-        return data if isinstance(data, dict) else {'name': '本机', 'local': True}
+        return dict(data) if isinstance(data, dict) else {'name': '本机', 'local': True}
 
     def _on_training_server_changed(self, _index: int):
+        self._training_connection_token += 1
+        old_process = self._training_connection_process
+        self._training_connection_process = None
+        self._training_connection_server = None
+        if old_process is not None and old_process.state() != QProcess.NotRunning:
+            try:
+                pid = int(old_process.processId())
+                if pid > 0:
+                    os.killpg(pid, signal.SIGTERM)
+                else:
+                    old_process.terminate()
+            except (OSError, AttributeError):
+                old_process.terminate()
         self._training_connected = False
         if hasattr(self, 'training_connection_status'):
             self.training_connection_status.setText('未连接')
@@ -3395,6 +3669,17 @@ class MainWindow(QMainWindow):
         if not server['name'] or not server['host'] or not server['user']:
             QMessageBox.warning(self, '配置不完整', '远程服务器至少需要名称、地址和用户名。')
             return
+        try:
+            TrainingCommandBuilder._port(server)
+            TrainingCommandBuilder._target(server)
+            TrainingCommandBuilder._remote_root(server)
+            if server.get('environment') and server.get('python'):
+                raise ValueError('训练环境请在 Conda 环境名和 Python 路径中二选一。')
+            if server.get('python') and not Path(server['python']).is_absolute():
+                raise ValueError('远程 Python 路径必须填写绝对路径。')
+        except ValueError as exc:
+            QMessageBox.warning(self, '配置无效', str(exc))
+            return
         self._training_servers = [item for item in self._training_servers if item.get('name') != server['name']]
         self._training_servers.append(server)
         self._save_training_servers()
@@ -3402,39 +3687,106 @@ class MainWindow(QMainWindow):
         self.training_server_combo.setCurrentText(server['name'])
 
     def _set_training_controls_enabled(self, enabled: bool):
-        for name in ('btn_training_upload', 'btn_training_env', 'btn_training_start',
-                     'btn_training_stop', 'btn_training_download', 'training_dataset_edit',
-                     'training_model_combo', 'training_task_combo', 'training_steps_spin',
-                     'training_batch_spin', 'training_output_edit'):
+        process_busy = self._training_process is not None
+        connection_busy = self._training_connection_process is not None
+        busy = process_busy or connection_busy
+        for name in (
+            'training_dataset_edit', 'training_repo_id_edit', 'training_model_combo',
+            'training_pretrained_path_edit', 'training_tokenizer_path_edit',
+            'training_steps_spin', 'training_batch_spin', 'training_local_environment_edit',
+            'training_output_edit',
+        ):
             widget = getattr(self, name, None)
             if widget is not None:
-                widget.setEnabled(enabled)
+                widget.setEnabled(not busy)
+        for name in ('btn_training_upload', 'btn_training_env', 'btn_training_start', 'btn_training_download'):
+            widget = getattr(self, name, None)
+            if widget is not None:
+                widget.setEnabled(enabled and self._training_connected and not busy)
+        if hasattr(self, 'btn_training_stop'):
+            self.btn_training_stop.setEnabled(
+                process_busy and self._training_active_action == '训练'
+            )
+        if hasattr(self, 'training_server_combo'):
+            self.training_server_combo.setEnabled(not busy)
+        if hasattr(self, 'btn_training_server_settings'):
+            self.btn_training_server_settings.setEnabled(not busy)
+        if hasattr(self, 'btn_training_connect'):
+            self.btn_training_connect.setEnabled(not busy)
+        if hasattr(self, 'training_local_environment_edit'):
+            self.training_local_environment_edit.setEnabled(
+                not busy and self._selected_training_server().get('local', False)
+            )
+
+    def _on_training_model_changed(self, model: str):
+        if hasattr(self, 'training_pretrained_path_edit'):
+            needs_pretrained = model in {'Pi0', 'Pi0.5', 'XVLA'}
+            needs_tokenizer = model == 'XVLA'
+            self.training_pretrained_label.setVisible(needs_pretrained)
+            self.training_pretrained_path_edit.setVisible(needs_pretrained)
+            self.training_tokenizer_label.setVisible(needs_tokenizer)
+            self.training_tokenizer_path_edit.setVisible(needs_tokenizer)
+
+    def _save_training_local_environment(self):
+        value = self.training_local_environment_edit.text().strip()
+        previous = str(self.settings.value(TRAINING_LOCAL_ENV_SETTING_KEY, '') or '')
+        self.settings.setValue(TRAINING_LOCAL_ENV_SETTING_KEY, value)
+        self.settings.sync()
+        if value != previous and self._training_connected:
+            self._training_connected = False
+            self.training_connection_status.setText('环境配置已更改，请重新连接')
+            self.training_connection_status.setStyleSheet('color: #d69e2e;')
+            self.training_log.append('本机训练环境配置已更改，请重新连接并重新检查。')
+            self._set_training_controls_enabled(False)
 
     def _connect_training_server(self):
-        if self._training_connection_process is not None:
+        if self._training_connection_process is not None or self._training_process is not None:
             return
         server = self._selected_training_server()
-        if server.get('local'):
-            self._training_connected = True
-            self.training_connection_status.setText('已连接本机')
-            self.training_connection_status.setStyleSheet('color: #2f80ed;')
-            self._set_training_controls_enabled(True)
-            self.training_log.append('训练环境已切换到本机。')
+        self._start_training_environment_check(server, action='连接')
+
+    def _check_training_environment(self):
+        if not self._training_connected:
+            self.training_log.append('请先连接训练环境。')
             return
-        target = f"{server['user']}@{server['host']}"
-        args = ['-p', str(server.get('port', 22)), '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=5']
-        key_path = server.get('key_path', '')
-        if key_path:
-            args += ['-i', key_path]
-        args += [target, 'printf connected']
-        proc = QProcess(self)
+        self._start_training_environment_check(self._selected_training_server(), action='环境检查')
+
+    def _start_training_environment_check(self, server: dict, *, action: str):
+        try:
+            spec = TrainingCommandBuilder.build_environment_check(
+                server, self.training_local_environment_edit.text().strip()
+            )
+        except (ValueError, OSError) as exc:
+            self.training_connection_status.setText('配置无效')
+            self.training_connection_status.setStyleSheet('color: #e74c3c;')
+            self.training_log.append(f'[{action}] {exc}')
+            return
+        self._training_connection_token += 1
+        token = self._training_connection_token
+        snapshot = dict(server)
+        proc = self._training_process_factory()
         proc.setProcessChannelMode(QProcess.MergedChannels)
-        proc.readyReadStandardOutput.connect(lambda: self._on_training_connection_output(proc))
-        proc.finished.connect(lambda code, status: self._on_training_connection_finished(code, status, proc))
-        proc.start('ssh', args)
-        self.training_connection_status.setText(f'正在连接 {server["name"]} ...')
-        self.btn_training_connect.setEnabled(False)
+        proc.readyReadStandardOutput.connect(lambda p=proc: self._on_training_connection_output(p))
+        proc.finished.connect(
+            lambda code, status, p=proc, s=snapshot, t=token:
+                self._on_training_connection_finished(code, status, p, s, t, action)
+        )
+        proc.errorOccurred.connect(
+            lambda error, p=proc, s=snapshot, t=token:
+                self._on_training_connection_error(error, p, s, t, action)
+        )
+        if not spec.remote:
+            proc.setProcessEnvironment(QProcessEnvironment.systemEnvironment())
+            proc.setWorkingDirectory(_WORKSPACE_DIR)
+        self._training_connection_server = snapshot
         self._training_connection_process = proc
+        self.training_connection_status.setText(
+            f"正在检查 {server.get('name', '本机')} 的 LeRobot 环境…"
+        )
+        self.training_connection_status.setStyleSheet('color: #d69e2e;')
+        self._set_training_controls_enabled(False)
+        self.training_log.append(f"[{action}] 正在验证 Python、PyTorch、LeRobot 和 torchrun。")
+        proc.start(spec.program, list(spec.arguments))
 
     def _on_training_connection_output(self, proc: QProcess):
         data = proc.readAllStandardOutput().data()
@@ -3442,33 +3794,253 @@ class MainWindow(QMainWindow):
         if text:
             self.training_log.append(text)
 
-    def _on_training_connection_finished(self, code, _status, proc):
+    def _on_training_connection_error(self, error, proc, server, token, action):
+        if error == QProcess.FailedToStart:
+            self._on_training_connection_finished(
+                -1, QProcess.CrashExit, proc, server, token, action,
+                error_message=proc.errorString(),
+            )
+
+    def _on_training_connection_finished(
+        self, code, _status, proc, server, token, action, error_message=''
+    ):
+        if proc is not self._training_connection_process or token != self._training_connection_token:
+            return
         self._on_training_connection_output(proc)
         self._training_connection_process = None
-        self.btn_training_connect.setEnabled(True)
+        self._training_connection_server = None
         if code == 0:
             self._training_connected = True
-            self.training_connection_status.setText(f'已连接：{self._selected_training_server().get("name", "服务器")}')
+            self.training_connection_status.setText(
+                f"环境就绪：{server.get('name', '本机')}"
+            )
             self.training_connection_status.setStyleSheet('color: #2f80ed;')
-            self._set_training_controls_enabled(True)
+            self.training_log.append(f"[{action}] 环境检查通过。")
         else:
             self._training_connected = False
-            self.training_connection_status.setText('连接失败，请检查服务器配置和 SSH 密钥。')
+            self.training_connection_status.setText('连接/环境检查失败')
             self.training_connection_status.setStyleSheet('color: #e74c3c;')
-            self._set_training_controls_enabled(False)
+            if error_message:
+                self.training_log.append(f'[{action}] {error_message}')
+            else:
+                self.training_log.append(
+                    f'[{action}] 失败（退出码 {code}），请检查 SSH、训练环境和日志。'
+                )
+        self._set_training_controls_enabled(self._training_connected)
+
+    def _training_config(self) -> TrainingConfig:
+        return TrainingConfig(
+            dataset_path=self.training_dataset_edit.text().strip(),
+            dataset_repo_id=self.training_repo_id_edit.text().strip(),
+            model=self.training_model_combo.currentText(),
+            steps=self.training_steps_spin.value(),
+            batch_size=self.training_batch_spin.value(),
+            output_dir=self.training_output_edit.text().strip(),
+            pretrained_path=self.training_pretrained_path_edit.text().strip(),
+            tokenizer_path=self.training_tokenizer_path_edit.text().strip(),
+        )
 
     def _choose_training_dataset(self):
         path = QFileDialog.getExistingDirectory(self, '选择训练数据集', self.training_dataset_edit.text() or _WORKSPACE_DIR)
         if path:
             self.training_dataset_edit.setText(path)
-            if not self.training_task_combo.currentText() or self.training_task_combo.currentText() == '从数据集读取任务':
-                self.training_task_combo.setCurrentText('从数据集读取任务')
+            if not self.training_repo_id_edit.text().strip():
+                dataset_name = re.sub(r'[^A-Za-z0-9._-]+', '_', Path(path).name).strip('._-') or 'dataset'
+                namespace = re.sub(r'[^A-Za-z0-9._-]+', '_', os.getenv('USER', 'user')).strip('._-') or 'user'
+                self.training_repo_id_edit.setText(f'{namespace}/{dataset_name}')
 
-    def _training_placeholder_action(self, action: str):
+    def _start_training_command(self, spec, action: str):
+        if self._training_process is not None:
+            self.training_log.append(f'已有训练任务正在运行，无法启动“{action}”。')
+            return
+        proc = self._training_process_factory()
+        proc.setProcessChannelMode(QProcess.MergedChannels)
+        proc.readyReadStandardOutput.connect(lambda p=proc: self._on_training_process_output(p))
+        proc.finished.connect(
+            lambda code, status, p=proc: self._on_training_process_finished(p, code, status)
+        )
+        proc.errorOccurred.connect(
+            lambda error, p=proc: self._on_training_process_error(p, error)
+        )
+        if not spec.remote:
+            proc.setProcessEnvironment(QProcessEnvironment.systemEnvironment())
+            proc.setWorkingDirectory(_WORKSPACE_DIR)
+        self._training_process = proc
+        self._training_active_action = action
+        self._training_process_server = self._selected_training_server()
+        self._training_stop_requested = False
+        self.training_progress.setRange(0, 0)
+        self.training_progress.setVisible(True)
+        self.training_log.append(f'[{action}] 已启动。')
+        self._set_training_controls_enabled(self._training_connected)
+        proc.start(spec.program, list(spec.arguments))
+
+    def _on_training_process_output(self, proc):
+        data = proc.readAllStandardOutput().data()
+        text = data.decode('utf-8', errors='replace')
+        if text:
+            self.training_log.moveCursor(QTextCursor.End)
+            self.training_log.insertPlainText(text)
+            self.training_log.ensureCursorVisible()
+
+    def _on_training_process_error(self, proc, error):
+        if proc is not self._training_process:
+            return
+        if error == QProcess.FailedToStart:
+            self.training_log.append(f'[启动失败] {proc.errorString()}')
+            self._finish_training_process(proc, -1)
+        else:
+            message = proc.errorString()
+            if message:
+                self.training_log.append(f'[进程错误] {message}')
+
+    def _on_training_process_finished(self, proc, code, _status):
+        if proc is self._training_process:
+            self._on_training_process_output(proc)
+            self._finish_training_process(proc, code)
+
+    def _finish_training_process(self, proc, code):
+        if proc is not self._training_process:
+            return
+        self._training_stop_timer.stop()
+        action = self._training_active_action or '任务'
+        cancelled = self._training_stop_requested
+        self._training_process = None
+        self._training_active_action = None
+        self._training_process_server = None
+        self._training_stop_requested = False
+        self.training_progress.setVisible(False)
+        if cancelled:
+            self.training_log.append(f'[{action}] 已停止。')
+        elif code == 0:
+            self.training_log.append(f'[{action}] 完成。')
+        else:
+            self.training_log.append(f'[{action}] 失败（退出码 {code}）。')
+        self._set_training_controls_enabled(self._training_connected)
+
+    def _upload_training_dataset(self):
+        if not self._training_connected:
+            self.training_log.append('请先连接并检查训练环境。')
+            return
+        server = self._selected_training_server()
+        if server.get('local'):
+            try:
+                config = self._training_config()
+                TrainingCommandBuilder.validate_dataset(config.dataset_path, config.dataset_repo_id)
+            except ValueError as exc:
+                self.training_log.append(f'[上传数据] {exc}')
+                return
+            self.training_log.append('[上传数据] 本机训练使用所选数据集，无需上传。')
+            return
+        try:
+            config = self._training_config()
+            spec = TrainingCommandBuilder.build_upload(
+                server, config.dataset_path, config.dataset_repo_id
+            )
+        except (ValueError, OSError) as exc:
+            self.training_log.append(f'[上传数据] {exc}')
+            return
+        self._start_training_command(spec, '上传数据')
+
+    def _start_training(self):
         if not self._training_connected:
             self.training_log.append('请先连接训练环境。')
             return
-        self.training_log.append(f'[{action}] 页面流程已就绪，具体任务执行器将在下一步接入。')
+        server = self._selected_training_server()
+        config = self._training_config()
+        try:
+            spec = TrainingCommandBuilder.build_training(
+                server,
+                self.training_local_environment_edit.text().strip(),
+                config,
+            )
+        except (ValueError, OSError) as exc:
+            self.training_log.append(f'[开始训练] {exc}')
+            return
+        try:
+            output_dir = self._training_output_directory(server, config)
+        except ValueError as exc:
+            self.training_log.append(f'[开始训练] {exc}')
+            return
+        self.training_log.append(f'[训练配置] {config.model}，数据集 {config.dataset_repo_id}，输出目录 {output_dir}')
+        self._start_training_command(spec, '训练')
+
+    def _stop_training(self):
+        proc = self._training_process
+        if proc is None or self._training_active_action != '训练':
+            self.training_log.append('当前没有运行中的训练任务。')
+            return
+        self._training_stop_requested = True
+        self.training_log.append('[训练] 正在请求停止…')
+        server = self._training_process_server or {}
+        try:
+            if server.get('local'):
+                pid = int(proc.processId())
+                if pid > 0:
+                    os.killpg(pid, signal.SIGINT)
+                else:
+                    proc.terminate()
+            else:
+                proc.write(b'\x03')
+        except (OSError, AttributeError):
+            proc.terminate()
+        self._training_stop_timer.start(FORCE_STOP_TIMEOUT_MS)
+        self._set_training_controls_enabled(self._training_connected)
+
+    def _force_stop_training(self):
+        proc = self._training_process
+        if proc is None:
+            return
+        server = self._training_process_server or {}
+        try:
+            if server.get('local'):
+                pid = int(proc.processId())
+                if pid > 0:
+                    os.killpg(pid, signal.SIGKILL)
+            else:
+                pid = int(proc.processId())
+                if pid > 0:
+                    os.killpg(pid, signal.SIGKILL)
+                else:
+                    proc.kill()
+        except (OSError, AttributeError):
+            proc.kill()
+
+    def _training_output_directory(self, server, config):
+        if config.output_dir:
+            return config.output_dir
+        dataset_name = config.dataset_repo_id.rsplit('/', 1)[-1]
+        model_suffix = {'ACT': 'act', 'Pi0': 'pi0', 'Pi0.5': 'pi05', 'XVLA': 'xvla'}.get(config.model, 'model')
+        if server.get('local'):
+            return str(Path.home() / 'outputs' / f'{dataset_name}_{model_suffix}')
+        remote_root = TrainingCommandBuilder._remote_root(server)
+        return str(remote_root / 'outputs' / f'{dataset_name}_{model_suffix}')
+
+    def _download_training_model(self):
+        if not self._training_connected:
+            self.training_log.append('请先连接训练环境。')
+            return
+        server = self._selected_training_server()
+        config = self._training_config()
+        try:
+            output_dir = self._training_output_directory(server, config)
+        except ValueError as exc:
+            self.training_log.append(f'[下载模型] {exc}')
+            return
+        if server.get('local'):
+            self.training_log.append(f'[下载模型] 本机训练产物位于：{output_dir}')
+            return
+        destination = QFileDialog.getExistingDirectory(
+            self, '选择模型下载目录', str(Path.home() / 'models')
+        )
+        if not destination:
+            return
+        try:
+            spec = TrainingCommandBuilder.build_download(server, output_dir, destination)
+        except (ValueError, OSError) as exc:
+            self.training_log.append(f'[下载模型] {exc}')
+            return
+        self._start_training_command(spec, '下载模型')
 
     def _build_sensors_page(self) -> QWidget:
         page = QWidget()
@@ -3867,32 +4439,10 @@ class MainWindow(QMainWindow):
         root.addWidget(radar_card)
         root.addWidget(tactile_card)
 
-        sensor_log_card = QFrame()
-        sensor_log_card.setObjectName('sensorLogCard')
-        sensor_log_layout = QVBoxLayout(sensor_log_card)
-        sensor_log_layout.setContentsMargins(15, 14, 15, 15)
-        sensor_log_header = QHBoxLayout()
-        sensor_log_title = QLabel('传感器日志')
-        sensor_log_title.setObjectName('sensorLogTitle')
-        sensor_log_clear = self._button('清空', 'text')
-        self.sensor_log_view = QTextEdit()
-        self.sensor_log_view.setObjectName('sensorLog')
-        self.sensor_log_view.setReadOnly(True)
-        self.sensor_log_view.document().setMaximumBlockCount(3000)
-        self.sensor_log_view.setFont(QFont('Monospace', 12))
-        self.sensor_log_view.setMinimumHeight(120)
-        self.sensor_log_view.setSizePolicy(
-            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding
+        sensor_log_card, self.sensor_log_view, _ = self._build_log_panel(
+            '传感器日志', 'sensorLogCard', 'sensorLog',
+            '传感器启动与状态检测输出将在这里显示。', title_name='sensorLogTitle',
         )
-        sensor_log_card.setSizePolicy(
-            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding
-        )
-        sensor_log_clear.clicked.connect(self.sensor_log_view.clear)
-        sensor_log_header.addWidget(sensor_log_title)
-        sensor_log_header.addStretch(1)
-        sensor_log_header.addWidget(sensor_log_clear)
-        sensor_log_layout.addLayout(sensor_log_header)
-        sensor_log_layout.addWidget(self.sensor_log_view, 1)
         root.addWidget(sensor_log_card, 1)
         return page
 
@@ -3982,14 +4532,10 @@ class MainWindow(QMainWindow):
 
         root.addWidget(options)
 
-        log_header = QLabel('部署日志')
-        log_header.setObjectName('cardTitle')
-        self.deployment_log = QTextEdit()
-        self.deployment_log.setObjectName('deploymentLog')
-        self.deployment_log.setReadOnly(True)
-        self.deployment_log.document().setMaximumBlockCount(3000)
-        self.deployment_log.setFont(QFont('Monospace', 13))
-        self.deployment_log.setMinimumHeight(220)
+        log_card, self.deployment_log, _ = self._build_log_panel(
+            '部署日志', 'deploymentLogCard', 'deploymentLog',
+            '部署和编译命令的实时输出将在这里显示。',
+        )
 
         self.deployment_command_builder = DeploymentCommandBuilder(
             _DEPLOYMENT_SCRIPT, _WORKSPACE_DIR
@@ -4004,8 +4550,7 @@ class MainWindow(QMainWindow):
         self.deployment_runner.finished.connect(self._on_deployment_finished)
         self.btn_deployment_cancel.clicked.connect(self.deployment_runner.cancel)
 
-        root.addWidget(log_header)
-        root.addWidget(self.deployment_log, 1)
+        root.addWidget(log_card, 1)
         return page
 
     def _select_deployment_task(self, task_id: str):
@@ -4191,6 +4736,55 @@ class MainWindow(QMainWindow):
             self._log_err(f'部署任务运行期间不可{action}')
             return True
         return False
+
+    def _build_log_panel(
+        self,
+        title: str,
+        panel_name: str,
+        log_name: str,
+        placeholder: str,
+        *,
+        title_name: str | None = None,
+        extra_header_widget: QWidget | None = None,
+    ) -> tuple[QFrame, QTextEdit, QPushButton]:
+        """Create a consistent, bounded log panel for every control-center page."""
+        panel = QFrame()
+        panel.setObjectName(panel_name)
+        panel.setProperty('standardLogPanel', True)
+        panel.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
+
+        layout = QVBoxLayout(panel)
+        layout.setContentsMargins(15, 14, 15, 15)
+        layout.setSpacing(8)
+        header = QHBoxLayout()
+        title_label = QLabel(title)
+        title_label.setObjectName(title_name or f'{log_name}Title')
+        title_label.setProperty('standardLogTitle', True)
+        title_label.setMinimumWidth(72)
+        header.addWidget(title_label)
+        header.addStretch(1)
+        if extra_header_widget is not None:
+            header.addWidget(extra_header_widget)
+
+        clear_button = self._button('清空', 'text')
+        clear_button.setObjectName(f'{log_name}ClearButton')
+        clear_button.setProperty('standardLogClear', True)
+        header.addWidget(clear_button)
+
+        log = QTextEdit()
+        log.setObjectName(log_name)
+        log.setProperty('standardLogView', True)
+        log.setReadOnly(True)
+        log.document().setMaximumBlockCount(4000)
+        log.setFont(QFont('Monospace', 12))
+        log.setMinimumHeight(180)
+        log.setPlaceholderText(placeholder)
+        log.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
+        clear_button.clicked.connect(log.clear)
+
+        layout.addLayout(header)
+        layout.addWidget(log, 1)
+        return panel, log, clear_button
 
     @staticmethod
     def _button(text: str, variant: str) -> QPushButton:
@@ -5821,6 +6415,28 @@ class MainWindow(QMainWindow):
         self._sensor_rate_bridge.stop()
         self._topic_snapshot_bridge.stop()
         self._clear_data_runtime_configs()
+        self._training_stop_timer.stop()
+        if self._training_process and self._training_process.state() != QProcess.NotRunning:
+            if self._training_active_action == '训练':
+                self._stop_training()
+            else:
+                pid = self._training_process.processId()
+                if pid:
+                    try:
+                        os.killpg(int(pid), signal.SIGINT)
+                    except (OSError, ValueError):
+                        self._training_process.terminate()
+                else:
+                    self._training_process.terminate()
+        if self._training_connection_process and self._training_connection_process.state() != QProcess.NotRunning:
+            pid = self._training_connection_process.processId()
+            if pid:
+                try:
+                    os.killpg(int(pid), signal.SIGTERM)
+                except (OSError, ValueError):
+                    self._training_connection_process.terminate()
+            else:
+                self._training_connection_process.terminate()
         if self.deployment_runner and self.deployment_runner.is_running:
             self.deployment_runner.cancel()
             if hasattr(self.deployment_runner, 'wait_for_finished'):
@@ -5839,6 +6455,8 @@ class MainWindow(QMainWindow):
                 pass
 
         processes = [
+            self._training_process,
+            self._training_connection_process,
             self._proc_data_management,
             self._proc_data_collection,
             self._proc_battery,

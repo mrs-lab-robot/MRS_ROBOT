@@ -5,12 +5,16 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QApplication,
     QAbstractSpinBox,
+    QFrame,
     QGroupBox,
+    QLabel,
     QMainWindow,
+    QPushButton,
     QScrollArea,
     QSplitter,
     QStyle,
     QStyleOptionSpinBox,
+    QTextEdit,
     QWidget,
 )
 
@@ -40,6 +44,34 @@ class EmbeddedMotorManagementPageTest(unittest.TestCase):
         self.assertTrue(hasattr(page, "btn_start_can"))
         self.assertTrue(hasattr(page, "btn_chassis_estop"))
         self.assertEqual(page.current_theme, "light")
+        page.close()
+
+    def test_motor_log_uses_the_shared_log_panel_contract(self):
+        from ui import MotorManagementPage
+
+        page = MotorManagementPage()
+        log = page.findChild(QTextEdit, "motorManagerLog")
+        panel = page.findChild(QFrame, "motorManagerLogCard")
+        clear = page.findChild(QPushButton, "motorManagerLogClearButton")
+        title = page.findChild(QLabel, "motorManagerLogTitle")
+
+        self.assertIsNotNone(log)
+        self.assertIsNotNone(panel)
+        self.assertIsNotNone(clear)
+        self.assertIsNotNone(title)
+        self.assertTrue(log.property("standardLogView"))
+        self.assertTrue(panel.property("standardLogPanel"))
+        self.assertTrue(clear.property("standardLogClear"))
+        self.assertTrue(title.property("standardLogTitle"))
+        self.assertTrue(log.isReadOnly())
+        self.assertEqual(log.minimumHeight(), 180)
+        self.assertEqual(log.document().maximumBlockCount(), 4000)
+        self.assertEqual(log.font().pointSize(), 11)
+        self.assertEqual(log.font().family(), "Monospace")
+
+        log.append("clear behavior check")
+        clear.click()
+        self.assertEqual(log.toPlainText(), "")
         page.close()
 
     def test_minimum_control_center_width_does_not_overlap_head_panels(self):

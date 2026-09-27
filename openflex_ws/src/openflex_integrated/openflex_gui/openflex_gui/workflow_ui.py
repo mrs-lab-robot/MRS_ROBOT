@@ -455,8 +455,4 @@ def workflow_styles(night=False):
         QWidget#dataCollectionPage QLabel[state="unknown"],
         QWidget#dataCollectionPage QLabel[state="unused"] {{ color: {muted}; }}
         QLabel#dataActionSummary[warning="true"] {{ color: {'#ffc078' if night else '#a95c10'}; }}
-        QTextEdit#sensorLog, QTextEdit#dataCollectionLog, QTextEdit#dataManagementLog {{
-            background: #172235; color: #c7d8eb; border: none;
-            border-radius: 6px; padding: 10px; font-family: monospace; font-size: 12px;
-        }}
     '''

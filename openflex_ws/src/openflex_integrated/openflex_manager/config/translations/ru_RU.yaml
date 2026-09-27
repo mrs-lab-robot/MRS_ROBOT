@@ -73,6 +73,7 @@ btn_stop_monitor: Остановить мониторинг
 log_monitor_started: Мониторинг в реальном времени запущен
 log_monitor_stopped: Мониторинг в реальном времени остановлен
 label_output: Вывод
+btn_clear_log: Очистить
 log_whole_body_zero: Обнуление всего тела
 log_whole_body_zero_start: Начало обнуления всего тела...
 log_whole_body_zero_success: 'Обнуление всего тела успешно: {total} моторов'

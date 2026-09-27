@@ -383,3 +383,38 @@ QGroupBox#headStatePanel {
     padding-top: 12px;
     background-color: {panel_bg};
 }
+
+QFrame#motorManagerLogCard {
+    background-color: #172235;
+    border: 1px solid #263750;
+    border-radius: 7px;
+}
+
+QLabel#motorManagerLogTitle {
+    color: #f2f6fb;
+    font-size: 15px;
+    font-weight: 700;
+}
+
+QTextEdit#motorManagerLog {
+    background-color: #172235;
+    color: #70dca5;
+    border: none;
+    border-radius: 0;
+    padding: 8px;
+    selection-background-color: #31527e;
+    selection-color: #ffffff;
+    font-family: "Monospace";
+    font-size: 11pt;
+}
+
+QPushButton#motorManagerLogClearButton {
+    background: transparent;
+    color: #9eb0c7;
+    border: none;
+    min-height: 28px;
+}
+
+QPushButton#motorManagerLogClearButton:hover {
+    background: #29374d;
+}
