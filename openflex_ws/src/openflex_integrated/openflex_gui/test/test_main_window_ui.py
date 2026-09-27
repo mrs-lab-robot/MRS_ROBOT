@@ -202,6 +202,34 @@ class FakeIsaacSimRunner:
         return True
 
 
+class FakeSimulationTaskRunner:
+    def __init__(self):
+        self.output = FakeSignal()
+        self.state_changed = FakeSignal()
+        self.finished = FakeSignal()
+        self.is_running = False
+        self.process = None
+        self.starts = []
+        self.stop_calls = 0
+
+    def start(self, config, command):
+        self.starts.append((config, command))
+        self.process = object()
+        self.is_running = True
+
+    def stop(self):
+        self.stop_calls += 1
+        self.is_running = False
+
+    def force_stop(self):
+        self.is_running = False
+
+    def finish(self, code):
+        self.is_running = False
+        self.process = None
+        self.finished.emit(code)
+
+
 class MainWindowUiTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -218,6 +246,7 @@ class MainWindowUiTest(unittest.TestCase):
         self.deployment_runner = None
         self.isaacsim_runner = None
         self.training_processes = []
+        self.simulation_task_runners = []
 
         def create_motor_adapter(manager_dir):
             self.motor_adapter = FakeMotorManagerAdapter(manager_dir)
@@ -237,6 +266,11 @@ class MainWindowUiTest(unittest.TestCase):
             self.isaacsim_runner = FakeIsaacSimRunner()
             return self.isaacsim_runner
 
+        def create_simulation_task_runner():
+            runner = FakeSimulationTaskRunner()
+            self.simulation_task_runners.append(runner)
+            return runner
+
         with patch.object(MainWindow, "_refresh_can_ui_state", lambda self: None):
             self.window = MainWindow(
                 settings=self.settings,
@@ -244,6 +278,7 @@ class MainWindowUiTest(unittest.TestCase):
                 deployment_runner_factory=create_deployment_runner,
                 training_process_factory=create_training_process,
                 isaacsim_runner_factory=create_isaacsim_runner,
+                simulation_task_runner_factory=create_simulation_task_runner,
             )
 
     def tearDown(self):
@@ -275,12 +310,12 @@ class MainWindowUiTest(unittest.TestCase):
         self.assertEqual(self.settings.value("runtime/mode"), "simulation")
         self.assertTrue(self.window.btn_runtime_mode_simulation.isChecked())
         self.assertTrue(self.window.page_stack.widget(PAGE_CONTROL).isEnabled())
-        self.assertFalse(self.window.page_stack.widget(PAGE_SENSORS).isEnabled())
-        self.assertFalse(self.window.page_stack.widget(PAGE_DATA_COLLECTION).isEnabled())
+        self.assertTrue(self.window.page_stack.widget(PAGE_SENSORS).isEnabled())
+        self.assertTrue(self.window.page_stack.widget(PAGE_DATA_COLLECTION).isEnabled())
         self.assertFalse(self.window.page_stack.widget(PAGE_MOTOR).isEnabled())
         self.assertFalse(self.window.page_stack.widget(PAGE_DEPLOYMENT).isEnabled())
         self.assertTrue(self.window.page_stack.widget(PAGE_TRAINING).isEnabled())
-        self.assertTrue(self.window.page_stack.widget(PAGE_DATA_MANAGEMENT).isEnabled())
+        self.assertFalse(self.window.page_stack.widget(PAGE_DATA_MANAGEMENT).isEnabled())
         self.assertIn("Isaac Sim", self.window.runtime_mode_status.toolTip())
         self.window.btn_bringup_start.click()
         self.assertIsNone(self.window._proc_bringup)
@@ -293,6 +328,310 @@ class MainWindowUiTest(unittest.TestCase):
         self.assertEqual(self.settings.value("runtime/mode"), "real")
         self.assertTrue(self.window.page_stack.widget(PAGE_CONTROL).isEnabled())
         self.assertTrue(self.window.page_stack.widget(PAGE_SENSORS).isEnabled())
+
+    def test_simulation_sensor_page_creates_and_destroys_sensors_after_core_start(self):
+        self.window.btn_runtime_mode_simulation.click()
+        self.assertIn("左右 Pico 控制器", self.window.data_collection_subtitle.text())
+        self.assertIn("动作流超过 1 秒未更新会中止录制", self.window.data_collection_subtitle.text())
+        self.isaacsim_runner.is_running = True
+        self.window._on_isaacsim_state_changed("running")
+        self.window._set_page(PAGE_SENSORS)
+
+        self.assertFalse(self.window.simulation_sensor_panel.isHidden())
+        self.assertTrue(self.window.real_sensor_container.isHidden())
+        self.assertEqual(len(self.simulation_task_runners[-1].starts), 1)
+        status_command = self.simulation_task_runners[-1].starts[0][1]
+        self.assertIn("/v1/sensors", status_command.arguments[-1])
+
+        self.simulation_task_runners[-1].output.emit(
+            '{"ready":true,"sensors":{"camera_head":{"state":"inactive","active":false,"topic":"/cam_head/color/image"},'
+            '"camera_left":{"state":"inactive","active":false,"topic":"/cam_left/color/image"},'
+            '"camera_right":{"state":"inactive","active":false,"topic":"/cam_right/color/image"},'
+            '"camera_base":{"state":"inactive","active":false,"topic":"/cam_base/color/image"},'
+            '"lidar":{"state":"inactive","active":false,"topic":"/openflex/livox_frame/lidar"},'
+            '"imu":{"state":"inactive","active":false,"topic":"/livox/imu"}}}\n'
+        )
+        self.simulation_task_runners[-1].finish(0)
+        self.assertTrue(self.window.sim_sensor_controls["camera_head"].isEnabled())
+
+        self.window._simulation_record_preflight_passed = True
+        self.window._simulation_inference_preflight_passed = True
+        self.window.sim_sensor_controls["camera_head"].click()
+        self.assertEqual(len(self.simulation_task_runners[-1].starts), 2)
+        self.assertFalse(self.window._simulation_record_preflight_passed)
+        self.assertFalse(self.window._simulation_inference_preflight_passed)
+        create_command = self.simulation_task_runners[-1].starts[-1][1]
+        self.assertIn("camera_head", create_command.arguments[-1])
+        self.assertIn('"action":"create"', create_command.arguments[-1])
+
+        self.simulation_task_runners[-1].output.emit(
+            '{"ready":true,"sensors":{"camera_head":{"state":"active","active":true,"topic":"/cam_head/color/image"},'
+            '"camera_left":{"state":"inactive","active":false,"topic":"/cam_left/color/image"},'
+            '"camera_right":{"state":"inactive","active":false,"topic":"/cam_right/color/image"},'
+            '"camera_base":{"state":"inactive","active":false,"topic":"/cam_base/color/image"},'
+            '"lidar":{"state":"inactive","active":false,"topic":"/openflex/livox_frame/lidar"},'
+            '"imu":{"state":"inactive","active":false,"topic":"/livox/imu"}}}\n'
+        )
+        self.simulation_task_runners[-1].finish(0)
+        self.assertEqual(self.window.sim_sensor_controls["camera_head"].text(), "销毁传感器")
+        self.assertTrue(self.window.sim_sensor_preview_checks["camera_head"].isEnabled())
+
+        self.window.sim_sensor_controls["camera_head"].click()
+        destroy_command = self.simulation_task_runners[-1].starts[-1][1]
+        self.assertIn('"action":"destroy"', destroy_command.arguments[-1])
+
+    def test_simulation_core_launch_does_not_create_sensor_prims(self):
+        self.window.btn_runtime_mode_simulation.click()
+        config = self.window._simulation_config()
+
+        self.assertEqual(config.sensor_profile, "none")
+        self.assertEqual(config.sensor_control_port, 8086)
+        self.assertIsNone(self.window.findChild(QComboBox, "simulationSensorProfile"))
+
+    def test_sensor_cleanup_error_offers_destroy_retry_not_duplicate_create(self):
+        self.window.btn_runtime_mode_simulation.click()
+        self.isaacsim_runner.is_running = True
+        self.window._on_isaacsim_state_changed("running")
+        self.window._simulation_sensor_ready = True
+        self.window._simulation_sensor_states["camera_head"] = "error"
+        self.window._simulation_sensor_cleanup_required.add("camera_head")
+
+        self.window._refresh_simulation_sensor_controls()
+        control = self.window.sim_sensor_controls["camera_head"]
+        self.assertEqual(control.text(), "重试清理")
+        self.assertTrue(control.isEnabled())
+
+        control.click()
+        command = self.simulation_task_runners[-1].starts[-1][1]
+        self.assertIn('"action":"destroy"', command.arguments[-1])
+
+    def test_remote_simulation_explains_localhost_isolated_camera_preview(self):
+        target_index = self.window.simulation_target_combo.findData("workstation-6000ada")
+        self.window.simulation_target_combo.setCurrentIndex(target_index)
+        self.window.btn_runtime_mode_simulation.click()
+        self.isaacsim_runner.is_running = True
+        self.window._on_isaacsim_state_changed("running")
+        self.window._simulation_sensor_ready = True
+        self.window._simulation_sensor_states["camera_head"] = "active"
+
+        self.window._refresh_simulation_sensor_controls()
+        preview = self.window.sim_sensor_preview_checks["camera_head"]
+        self.assertFalse(preview.isEnabled())
+        self.assertIn("ROS_LOCALHOST_ONLY", preview.toolTip())
+
+        self.window._sync_preview_bridge()
+        self.assertIn("远程 DDS 已隔离", self.window.sim_sensor_preview_labels["camera_head"].text())
+
+    def test_simulation_vr_control_is_started_only_after_simulation_is_running(self):
+        target_index = self.window.simulation_target_combo.findData("workstation-6000ada")
+        self.window.simulation_target_combo.setCurrentIndex(target_index)
+        self.window.btn_runtime_mode_simulation.click()
+        self.assertFalse(self.window.btn_simulation_vr_start.isEnabled())
+
+        self.isaacsim_runner.is_running = True
+        self.window._on_isaacsim_state_changed("running")
+        self.assertTrue(self.window.btn_simulation_vr_start.isEnabled())
+        self.window.btn_simulation_vr_start.click()
+
+        runner = self.simulation_task_runners[0]
+        self.assertEqual(len(runner.starts), 1)
+        _config, command = runner.starts[0]
+        self.assertIn("vr_teleop.launch.py", command.arguments[-1])
+        self.assertTrue(self.window.btn_simulation_vr_stop.isEnabled())
+
+    def test_simulation_inference_disables_unimplemented_async_topologies(self):
+        self.window.btn_runtime_mode_simulation.click()
+        model = self.window.inference_topology_combo.model()
+
+        self.assertTrue(model.item(0).isEnabled())
+        self.assertFalse(model.item(1).isEnabled())
+        self.assertFalse(model.item(2).isEnabled())
+        self.assertIn("仿真", self.window.inference_runtime_status.text())
+        self.assertFalse(self.window.inference_start_button.isEnabled())
+
+    def test_inference_preflight_separates_automatic_checks_from_manual_safety(self):
+        card = self.window.findChild(QGroupBox, "inferencePreflightCard")
+
+        self.assertEqual(card.title(), "运行前检查与安全确认")
+        self.assertTrue(self.window.inference_preflight_checks[0].text().endswith("（自动）"))
+        self.assertTrue(self.window.inference_preflight_checks[1].text().endswith("（自动）"))
+        note = card.findChild(QLabel, "inferenceHint")
+        self.assertIn("由操作人员确认", note.text())
+
+    def test_closing_window_stops_simulation_tasks_before_simulator(self):
+        self.isaacsim_runner.is_running = True
+        self.simulation_task_runners[0].is_running = True
+        self.simulation_task_runners[2].is_running = True
+
+        self.window.close()
+
+        self.assertEqual(self.simulation_task_runners[0].stop_calls, 1)
+        self.assertEqual(self.simulation_task_runners[2].stop_calls, 1)
+        self.assertEqual(self.isaacsim_runner.cancel_calls, 1)
+
+    def test_inference_preflight_and_manual_safety_confirmations_gate_execution(self):
+        target_index = self.window.simulation_target_combo.findData("workstation-6000ada")
+        self.window.simulation_target_combo.setCurrentIndex(target_index)
+        self.window.btn_runtime_mode_simulation.click()
+        self.isaacsim_runner.is_running = True
+        self.window._on_isaacsim_state_changed("running")
+        self.window.inference_model_path_edit.setText("/models/policy/pretrained_model")
+        self.window.inference_task_edit.setText("Move to the table")
+
+        self.window.inference_preflight_button.click()
+        preflight_runner = self.simulation_task_runners[3]
+        self.assertEqual(len(preflight_runner.starts), 1)
+        self.assertFalse(self.window.inference_model_path_edit.isEnabled())
+        self.assertFalse(self.window.inference_task_edit.isEnabled())
+        preflight_runner.finish(0)
+        self.assertTrue(self.window.inference_model_path_edit.isEnabled())
+        self.assertTrue(self.window.inference_task_edit.isEnabled())
+        self.assertTrue(self.window.inference_preflight_checks[0].isChecked())
+        self.assertTrue(self.window.inference_preflight_checks[1].isChecked())
+        self.assertFalse(self.window.inference_start_button.isEnabled())
+
+        self.window.inference_preflight_checks[2].setChecked(True)
+        self.window.inference_preflight_checks[3].setChecked(True)
+        self.assertTrue(self.window.inference_start_button.isEnabled())
+        self.window.inference_start_button.click()
+        inference_runner = self.simulation_task_runners[4]
+        self.assertEqual(len(inference_runner.starts), 1)
+        self.assertIn("lerobot-infer-openflex.py", inference_runner.starts[0][1].arguments[-1])
+
+    def test_simulation_recording_dataset_can_be_selected_for_training_on_same_host(self):
+        target_index = self.window.simulation_target_combo.findData("workstation-6000ada")
+        self.window.simulation_target_combo.setCurrentIndex(target_index)
+        self.window.btn_runtime_mode_simulation.click()
+
+        self.window._use_simulation_dataset_for_training()
+
+        selected_server = self.window._selected_training_server()
+        self.assertEqual(selected_server["host"], "100.100.2.30")
+        self.assertTrue(self.window.training_dataset_remote_check.isChecked())
+        self.assertEqual(
+            self.window.training_dataset_edit.text(),
+            "/home/1024201092WYH/openflex_all/datasets/lerobot/pick_TEST01",
+        )
+        self.assertEqual(self.window.training_repo_id_edit.text(), "1024201092WYH/pick_TEST01")
+        self.assertFalse(self.window.btn_training_upload.isEnabled())
+
+    def test_simulation_dataset_can_be_streamed_to_selected_remote_training_server(self):
+        self.window._training_servers = [{
+            "name": "A100", "host": "172.28.62.17", "user": "trainer", "port": 22,
+            "remote_root": "/nvme3/data_wyh/datasets/lerobot",
+            "python": "/home/trainer/.conda/envs/lerobot/bin/python",
+        }]
+        self.window.simulation_target_combo.setCurrentIndex(
+            self.window.simulation_target_combo.findData("workstation-6000ada")
+        )
+        self.window.btn_runtime_mode_simulation.click()
+        self.window._refresh_training_server_combo()
+        self.window.training_server_combo.setCurrentIndex(
+            self.window.training_server_combo.findText("A100")
+        )
+        self.window._training_connected = True
+        self.window._set_training_controls_enabled(True)
+
+        transfer_button = self.window.findChild(
+            QPushButton, "trainingTransferSimulationDatasetButton"
+        )
+        self.assertIsNotNone(transfer_button)
+        self.assertTrue(transfer_button.isEnabled())
+        transfer_button.click()
+
+        self.assertTrue(self.training_processes, self.window.training_log.toPlainText())
+        transfer = self.training_processes[-1]
+        self.assertEqual(transfer.arguments[0], "/bin/bash")
+        self.assertIn("100.100.2.30", transfer.arguments[-1])
+        self.assertIn("172.28.62.17", transfer.arguments[-1])
+        self.assertIn("set -o pipefail", transfer.arguments[-1])
+        transfer.finished.emit(0, QProcess.NormalExit)
+
+        self.assertTrue(self.window.training_dataset_remote_check.isChecked())
+        self.assertEqual(
+            self.window.training_dataset_edit.text(),
+            "/nvme3/data_wyh/datasets/lerobot/1024201092WYH/pick_TEST01",
+        )
+        self.assertEqual(self.window.training_repo_id_edit.text(), "1024201092WYH/pick_TEST01")
+
+    def test_simulation_collection_preflight_starts_remote_recording_and_stops_safely(self):
+        target_index = self.window.simulation_target_combo.findData("workstation-6000ada")
+        self.window.simulation_target_combo.setCurrentIndex(target_index)
+        self.window.btn_runtime_mode_simulation.click()
+        self.isaacsim_runner.is_running = True
+
+        self.window._on_start_data_collection()
+
+        preflight_runner = self.simulation_task_runners[1]
+        self.assertEqual(len(preflight_runner.starts), 1)
+        self.assertIn("/joint_states", preflight_runner.starts[0][1].arguments[-1])
+        self.assertFalse(self.simulation_task_runners[2].starts)
+
+        preflight_runner.finish(0)
+
+        self.assertIn("60 秒", self.window.data_collection_status.text())
+        self.assertIn("左右手柄", self.window.data_collection_status.text())
+
+        record_runner = self.simulation_task_runners[2]
+        self.assertEqual(len(record_runner.starts), 1)
+        self.assertIn(
+            "--dataset.root=/home/1024201092WYH/openflex_all/datasets/lerobot/pick_TEST01",
+            record_runner.starts[0][1].arguments[-1],
+        )
+        self.assertTrue(self.window.btn_data_collection_stop.isEnabled())
+        self.window._on_stop_data_collection()
+        self.assertEqual(record_runner.stop_calls, 1)
+        record_runner.finish(130)
+
+    def test_failed_simulation_preflight_does_not_arm_a_later_unrequested_recording(self):
+        target_index = self.window.simulation_target_combo.findData("workstation-6000ada")
+        self.window.simulation_target_combo.setCurrentIndex(target_index)
+        self.window.btn_runtime_mode_simulation.click()
+
+        self.window._on_start_data_collection()
+        self.assertFalse(self.window._simulation_record_start_pending)
+
+        self.isaacsim_runner.is_running = True
+        self.window._on_data_preflight()
+        self.simulation_task_runners[1].finish(0)
+
+        self.assertFalse(self.simulation_task_runners[2].starts)
+
+    def test_failed_simulation_record_preflight_explains_live_pico_requirement(self):
+        self.window._on_simulation_record_preflight_finished(8)
+
+        status = self.window.data_collection_status.text()
+        self.assertIn("查看下方日志", status)
+        self.assertIn("左右 Pico 位姿", status)
+        self.assertIn("双臂、头部、升降、底盘动作话题", status)
+        self.assertIn("ROS PC IP Address", status)
+        self.assertIn("UDP 5100", status)
+
+    def test_simulation_vr_panel_explains_apk_udp_endpoint_and_not_connected_state(self):
+        self.assertIn("ROS PC IP Address", self.window.simulation_vr_setup_hint.text())
+        self.assertIn("UDP 5100", self.window.simulation_vr_setup_hint.text())
+
+        self.window.btn_runtime_mode_simulation.click()
+        self.isaacsim_runner.is_running = True
+        self.window._refresh_simulation_task_buttons()
+        self.simulation_task_runners[0].is_running = True
+        self.window._refresh_simulation_task_buttons()
+
+        self.assertIn("等待头显 UDP 位姿", self.window.simulation_vr_status.text())
+        self.assertIn("不代表 Pico 已连接", self.window.simulation_vr_status.text())
+
+    def test_vr_log_surfaces_private_lan_ip_and_filters_tailscale_and_container_ips(self):
+        self.window._on_simulation_control_output("  192.168.3.")
+        self.window._on_simulation_control_output("102/24 dev eno1" + chr(10))
+        self.window._on_simulation_control_output("  100.100.2.30/32 dev tailscale0" + chr(10))
+        self.window._on_simulation_control_output("  172.17.0.1/16 dev docker0" + chr(10))
+
+        hint = self.window.simulation_vr_setup_hint.text()
+        self.assertIn("192.168.3.102", hint)
+        self.assertIn("ROS PC IP Address", hint)
+        self.assertIn("UDP 5100", hint)
+        self.assertNotIn("100.100.2.30", hint)
+        self.assertNotIn("172.17.0.1", hint)
 
     def test_simulation_preflight_gates_launch_and_stop_uses_the_simulation_runner(self):
         self.window.btn_runtime_mode_simulation.click()
@@ -315,6 +654,33 @@ class MainWindowUiTest(unittest.TestCase):
         self.assertTrue(self.window.btn_simulation_stop.isEnabled())
         self.window.btn_simulation_stop.click()
         self.assertEqual(self.isaacsim_runner.stop_calls, 1)
+
+    def test_6000_profile_uses_the_split_ros_workspace_and_asset_repository_defaults(self):
+        self.settings.setValue(
+            "simulation/profiles/workstation-6000ada",
+            '{"underlay_setup":"","repo_root":""}',
+        )
+        index = self.window.simulation_target_combo.findData("workstation-6000ada")
+        self.window.simulation_target_combo.setCurrentIndex(index)
+
+        self.assertEqual(
+            self.window.sim_underlay_edit.text(),
+            "/home/1024201092WYH/Robot/openflex_ws/install/setup.bash",
+        )
+        self.assertEqual(
+            self.window.sim_repo_edit.text(),
+            "/home/1024201092WYH/Robot/isaacsim_robot",
+        )
+
+    def test_headless_remote_display_field_explains_its_rtx_rendering_requirement(self):
+        options = self.window.findChild(QGroupBox, "simulationOptionsCard")
+        labels = [label.text() for label in options.findChildren(QLabel)]
+
+        self.assertTrue(any("DISPLAY" in text and "RTX" in text for text in labels))
+        self.assertTrue(any(
+            "无窗口" in label.text() and "DISPLAY" in label.text()
+            for label in self.window.findChildren(QLabel)
+        ))
 
     def test_cannot_switch_to_real_mode_while_simulation_launch_is_running(self):
         self.window.btn_runtime_mode_simulation.click()
@@ -365,7 +731,8 @@ class MainWindowUiTest(unittest.TestCase):
         self.assertEqual(self.window.runtime_mode, "simulation")
         self.assertTrue(self.window.btn_runtime_mode_simulation.isChecked())
         self.assertTrue(self.window.page_stack.widget(PAGE_CONTROL).isEnabled())
-        self.assertFalse(self.window.page_stack.widget(PAGE_SENSORS).isEnabled())
+        self.assertTrue(self.window.page_stack.widget(PAGE_SENSORS).isEnabled())
+        self.assertTrue(self.window.real_sensor_container.isHidden())
 
     def test_runtime_mode_switcher_fits_the_minimum_window_width(self):
         self.window.resize(1024, 700)
@@ -446,7 +813,9 @@ class MainWindowUiTest(unittest.TestCase):
             section = self.window.findChild(QGroupBox, section_name)
             self.assertFalse(section.title()[:1].isdigit(), section.title())
         status = self.window.findChild(QLabel, "inferenceRuntimeStatus")
-        self.assertIn("执行器尚未接入", status.text())
+        self.assertIn("仅接入仿真", status.text())
+        self.assertFalse(self.window.inference_preflight_button.isEnabled())
+        self.assertFalse(self.window.inference_start_button.isEnabled())
         for name in ("inferencePreflightButton", "inferenceStartButton", "inferenceStopButton"):
             button = self.window.findChild(QPushButton, name)
             self.assertIsNotNone(button)
@@ -968,8 +1337,7 @@ class MainWindowUiTest(unittest.TestCase):
         self.assertIn("tactile_4pad.yaml", command)
 
     def test_sensor_cards_follow_dependency_rows(self):
-        page = self.window.findChild(QWidget, "sensorsPage")
-        root = page.layout()
+        root = self.window.real_sensor_container.layout()
 
         content_cards = [
             root.itemAt(index).widget().objectName()

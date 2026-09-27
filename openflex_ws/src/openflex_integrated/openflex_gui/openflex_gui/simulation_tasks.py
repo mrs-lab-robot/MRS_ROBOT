@@ -1,0 +1,509 @@
+"""Build safe commands for LeRobot tasks running beside an Isaac Sim graph."""
+
+from dataclasses import dataclass
+import os
+from pathlib import PurePosixPath
+import re
+import signal
+import shlex
+
+from PySide6.QtCore import QObject, QProcess, QProcessEnvironment, QTimer, Signal
+
+from .isaacsim_workflow import (
+    FORCE_STOP_TIMEOUT_MS,
+    IsaacSimCommand,
+    IsaacSimCommandBuilder,
+    IsaacSimConfig,
+)
+
+
+_REPO_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*$")
+_CAMERA_TOPICS = tuple(
+    f"/cam_{name}/color/image" for name in ("base", "head", "left", "right")
+)
+_RECORD_ACTION_TOPICS = (
+    "/left_forward_position_controller/commands",
+    "/right_forward_position_controller/commands",
+    "/head_forward_position_controller/commands",
+    "/lift_manual_position_controller/action_position",
+    "/cmd_vel",
+)
+_RECORD_TOPICS = (
+    "/joint_states",
+    "/fastlio2/lio_odom",
+    *_CAMERA_TOPICS,
+    *_RECORD_ACTION_TOPICS,
+)
+_VR_POSE_TOPICS = (
+    "/pico_left_controller/pose",
+    "/pico_right_controller/pose",
+)
+_RECORD_LIVE_TOPICS = (
+    "/joint_states",
+    "/fastlio2/lio_odom",
+    *_CAMERA_TOPICS,
+    *_VR_POSE_TOPICS,
+    *_RECORD_ACTION_TOPICS,
+)
+_INFERENCE_TOPICS = ("/joint_states", "/fastlio2/lio_odom", *_CAMERA_TOPICS)
+_LEROBOT_IMPORT_PROBE = 'import torch, lerobot; print("LeRobot dependencies OK")'
+
+
+@dataclass(frozen=True)
+class SimulationTaskConfig:
+    """Paths and SSH target for recording/inference on the active sim host."""
+
+    simulation: IsaacSimConfig
+    vla_workspace: str
+    lerobot_python: str
+    dataset_root: str
+
+
+class SimulationTaskCommandBuilder:
+    """Create remote/local LeRobot commands that share Isaac Sim's ROS domain."""
+
+    @staticmethod
+    def map_vla_workspace_path(path: str, vla_workspace: str) -> str:
+        """Map a local openflex_vla source/config path to its remote checkout."""
+        source_path = PurePosixPath(path.strip())
+        parts = source_path.parts
+        for index in range(len(parts) - 1):
+            if parts[index:index + 2] == ("src", "openflex_vla"):
+                return str(PurePosixPath(vla_workspace).joinpath(*parts[index:]))
+        return str(source_path)
+
+    @classmethod
+    def build_environment_check(cls, config: SimulationTaskConfig) -> IsaacSimCommand:
+        script = cls._runtime_script(config)
+        record_script = cls._record_script(config)
+        inference_script = cls._inference_script(config)
+        probe = 'import torch, lerobot; print("LeRobot:", lerobot.__file__); print("CUDA:", torch.cuda.is_available())'
+        script += "\n" + "\n".join((
+            f"test -f {shlex.quote(record_script)} || {{ echo 'LeRobot 采集脚本不存在' >&2; exit 6; }}",
+            f"test -f {shlex.quote(inference_script)} || {{ echo 'LeRobot 推理脚本不存在' >&2; exit 6; }}",
+            f"{shlex.quote(config.lerobot_python)} -c {shlex.quote(probe)}",
+            'echo "SIMULATION_TASK_PREFLIGHT_OK"',
+        ))
+        return cls._command(config, script, tty=False)
+
+    @classmethod
+    def build_vr_teleop(cls, config: SimulationTaskConfig) -> IsaacSimCommand:
+        script = cls._runtime_script(config)
+        script += "\n" + "\n".join((
+            'PACKAGE_SHARE="$(ros2 pkg prefix --share openflex_isaac_bringup)"',
+            'test -f "$PACKAGE_SHARE/launch/vr_teleop.launch.py" || { echo "仿真 VR 遥操作入口不存在" >&2; exit 6; }',
+            "printf '%s\\n' '[VR] Pico 控制应用设置：ROS PC IP Address 填写下列与头显可互通的局域网 IPv4；数据通过 5100/UDP 接收。'",
+            "if command -v ip >/dev/null 2>&1; then ip -4 -o addr show scope global | awk '{printf \"  %s dev %s\\n\", $4, $2}'; else hostname -I; fi",
+            "exec ros2 launch openflex_isaac_bringup vr_teleop.launch.py",
+        ))
+        return cls._command(config, script, tty=True)
+
+    @classmethod
+    def build_record_preflight(
+        cls,
+        config: SimulationTaskConfig,
+        *,
+        schema_path: str,
+        camera_path: str,
+        dataset_path: str = "",
+    ) -> IsaacSimCommand:
+        schema_path = cls._absolute_target_path(schema_path, "Schema 配置")
+        camera_path = cls._absolute_target_path(camera_path, "相机配置")
+        dataset_check = ()
+        if dataset_path:
+            dataset_path = cls._absolute_target_path(dataset_path, "远程数据集路径")
+            dataset_check = (
+                f"test ! -e {shlex.quote(dataset_path)} || {{ echo '数据集目标已存在，请更换名称或保存路径' >&2; exit 7; }}",
+            )
+        script = cls._runtime_script(config)
+        script += "\n" + "\n".join((
+            f"test -f {shlex.quote(cls._record_script(config))} || {{ echo 'LeRobot 采集脚本不存在' >&2; exit 6; }}",
+            f"test -f {shlex.quote(schema_path)} || {{ echo '仿真端 Schema 配置不存在' >&2; exit 6; }}",
+            f"test -f {shlex.quote(camera_path)} || {{ echo '仿真端相机配置不存在' >&2; exit 6; }}",
+            f"{shlex.quote(config.lerobot_python)} -c {shlex.quote(_LEROBOT_IMPORT_PROBE)}",
+            *cls._sensor_output_checks(config, tuple(f"camera_{name}" for name in ("base", "head", "left", "right"))),
+            *cls._topic_checks(_RECORD_TOPICS),
+            *cls._live_topic_checks(_RECORD_LIVE_TOPICS),
+            f"{shlex.quote(config.lerobot_python)} {shlex.quote(cls._record_script(config))} --help >/dev/null 2>&1 || {{ echo 'LeRobot 遥操作插件初始化失败；请检查仿真工作区安装' >&2; exit 6; }}",
+            *dataset_check,
+            'echo "SIMULATION_RECORD_PREFLIGHT_OK"',
+        ))
+        return cls._command(config, script, tty=False)
+
+    @classmethod
+    def build_record(
+        cls,
+        config: SimulationTaskConfig,
+        *,
+        schema_path: str,
+        camera_path: str,
+        dataset_repo_id: str,
+        dataset_path: str,
+        task: str,
+        episodes: int,
+        fps: int,
+        episode_time_s: int,
+        reset_time_s: int,
+    ) -> IsaacSimCommand:
+        schema_path = cls._absolute_target_path(schema_path, "Schema 配置")
+        camera_path = cls._absolute_target_path(camera_path, "相机配置")
+        dataset_path = cls._absolute_target_path(dataset_path, "远程数据集路径")
+        cls._validate_repo_id(dataset_repo_id)
+        cls._validate_task(task)
+        cls._validate_collection_values(episodes, fps, episode_time_s, reset_time_s)
+
+        script_path = cls._record_script(config)
+        command = [
+            config.lerobot_python,
+            script_path,
+            f"--schema_config={schema_path}",
+            f"--camera_config={camera_path}",
+            "--robot.type=openarmx_follower_ros2",
+            "--robot.skip_send_action=true",
+            "--teleop.type=openarmx_leader_ros2",
+            f"--teleop.schema_config={schema_path}",
+            "--teleop.ros2.command_timeout_s=1.0",
+            "--teleop.ros2.connect_timeout_s=60.0",
+            "--teleop.ros2.require_live_commands=true",
+            "--teleop.ros2.require_non_arm_commands=true",
+            "--teleop.ros2.require_both_arm_commands=true",
+            f"--display_data=false",
+            f"--dataset.repo_id={dataset_repo_id.strip()}",
+            f"--dataset.root={dataset_path}",
+            "--dataset.push_to_hub=false",
+            f"--dataset.num_episodes={int(episodes)}",
+            f"--dataset.fps={int(fps)}",
+            f"--dataset.episode_time_s={int(episode_time_s)}",
+            f"--dataset.reset_time_s={int(reset_time_s)}",
+            f"--dataset.single_task={task.strip()}",
+            "--resume=false",
+        ]
+        parent = str(PurePosixPath(dataset_path).parent)
+        script = cls._runtime_script(config)
+        script += "\n" + "\n".join((
+            f"test -f {shlex.quote(schema_path)} || {{ echo '仿真端 Schema 配置不存在' >&2; exit 6; }}",
+            f"test -f {shlex.quote(camera_path)} || {{ echo '仿真端相机配置不存在' >&2; exit 6; }}",
+            f"if [ -e {shlex.quote(dataset_path)} ]; then echo '数据集目标已存在，请更换数据集名称或保存路径；不会自动删除已有数据。' >&2; exit 7; fi",
+            f"mkdir -p {shlex.quote(parent)}",
+            "exec " + shlex.join(command),
+        ))
+        return cls._command(config, script, tty=True)
+
+    @classmethod
+    def build_inference_preflight(
+        cls,
+        config: SimulationTaskConfig,
+        *,
+        model_path: str,
+        schema_path: str,
+        camera_path: str,
+        device: str = "auto",
+    ) -> IsaacSimCommand:
+        model_path = cls._absolute_target_path(model_path, "模型路径")
+        schema_path = cls._absolute_target_path(schema_path, "Schema 配置")
+        camera_path = cls._absolute_target_path(camera_path, "相机配置")
+        if device not in {"auto", "cpu", "cuda"}:
+            raise ValueError("推理设备必须是 auto、cpu 或 cuda")
+        script = cls._runtime_script(config)
+        lines = [
+            f"test -f {shlex.quote(cls._inference_script(config))} || {{ echo 'LeRobot 推理脚本不存在' >&2; exit 6; }}",
+            f"test -f {shlex.quote(model_path + '/config.json')} || {{ echo '模型目录缺少 config.json' >&2; exit 6; }}",
+            f"test -f {shlex.quote(schema_path)} || {{ echo '仿真端 Schema 配置不存在' >&2; exit 6; }}",
+            f"test -f {shlex.quote(camera_path)} || {{ echo '仿真端相机配置不存在' >&2; exit 6; }}",
+            f"{shlex.quote(config.lerobot_python)} -c {shlex.quote(_LEROBOT_IMPORT_PROBE)}",
+        ]
+        if device == "cuda":
+            lines.append(
+                f"{shlex.quote(config.lerobot_python)} -c {shlex.quote('import torch, sys; sys.exit(0 if torch.cuda.is_available() else 1)')} "
+                "|| { echo 'CUDA_DEVICE_REQUIRED: 当前 LeRobot 环境未检测到 CUDA 设备' >&2; exit 9; }"
+            )
+        lines.extend((
+            *cls._sensor_output_checks(config, tuple(f"camera_{name}" for name in ("base", "head", "left", "right"))),
+            *cls._topic_checks(_INFERENCE_TOPICS),
+            'echo "SIMULATION_INFERENCE_PREFLIGHT_OK"',
+        ))
+        script += "\n" + "\n".join(lines)
+        return cls._command(config, script, tty=False)
+
+    @classmethod
+    def build_inference(
+        cls,
+        config: SimulationTaskConfig,
+        *,
+        model_path: str,
+        schema_path: str,
+        camera_path: str,
+        dataset_repo_id: str,
+        task: str,
+        fps: int,
+        episode_time_s: int,
+        episodes: int,
+        device: str,
+        push_to_hub: bool = False,
+    ) -> IsaacSimCommand:
+        model_path = cls._absolute_target_path(model_path, "模型路径")
+        schema_path = cls._absolute_target_path(schema_path, "Schema 配置")
+        camera_path = cls._absolute_target_path(camera_path, "相机配置")
+        cls._validate_repo_id(dataset_repo_id)
+        cls._validate_task(task)
+        cls._validate_collection_values(episodes, fps, episode_time_s, 0)
+        if device not in {"auto", "cpu", "cuda"}:
+            raise ValueError("推理设备必须是 auto、cpu 或 cuda")
+        arguments = [
+            config.lerobot_python,
+            cls._inference_script(config),
+            f"--model_path={model_path}",
+            f"--schema_config={schema_path}",
+            f"--camera_config={camera_path}",
+            f"--dataset_repo_id={dataset_repo_id.strip()}",
+            f"--task={task.strip()}",
+            f"--fps={int(fps)}",
+            f"--episode_time_s={int(episode_time_s)}",
+            f"--num_episodes={int(episodes)}",
+            f"--push_to_hub={'true' if push_to_hub else 'false'}",
+        ]
+        if device != "auto":
+            arguments.extend(("--", f"--policy.device={device}"))
+        script = cls._runtime_script(config)
+        script += "\n" + "\n".join((
+            f"test -f {shlex.quote(model_path + '/config.json')} || {{ echo '模型目录缺少 config.json' >&2; exit 6; }}",
+            f"test -f {shlex.quote(schema_path)} || {{ echo '仿真端 Schema 配置不存在' >&2; exit 6; }}",
+            f"test -f {shlex.quote(camera_path)} || {{ echo '仿真端相机配置不存在' >&2; exit 6; }}",
+            f"export HF_LEROBOT_HOME={shlex.quote(config.dataset_root)}",
+            "exec " + shlex.join(arguments),
+        ))
+        return cls._command(config, script, tty=True)
+
+    @classmethod
+    def _runtime_script(cls, config: SimulationTaskConfig) -> str:
+        cls._validate_config(config)
+        script = IsaacSimCommandBuilder._runtime_script(config.simulation)
+        workspace_setup = str(PurePosixPath(config.vla_workspace) / "install" / "setup.bash")
+        script += "\n" + "\n".join((
+            f"test -f {shlex.quote(workspace_setup)} || {{ echo 'OpenFlex VLA 工作区 install/setup.bash 不存在' >&2; exit 6; }}",
+            f"source {shlex.quote(workspace_setup)}",
+            f"test -x {shlex.quote(config.lerobot_python)} || {{ echo 'LeRobot Python 不存在或不可执行' >&2; exit 6; }}",
+            f"export LEROBOT_PYTHON={shlex.quote(config.lerobot_python)}",
+            f"export HF_LEROBOT_HOME={shlex.quote(config.dataset_root)}",
+            f"cd {shlex.quote(config.vla_workspace)}",
+        ))
+        return script
+
+    @staticmethod
+    def _sensor_output_checks(
+        config: SimulationTaskConfig, sensor_ids: tuple[str, ...]
+    ) -> tuple[str, ...]:
+        url = f"http://127.0.0.1:{config.simulation.sensor_control_port}/v1/sensors"
+        probe = (
+            "import json,sys; state=json.loads(sys.argv[1]); "
+            "sensors=state.get('sensors',{}); required=sys.argv[2:]; "
+            "inactive=[key for key in required if sensors.get(key,{}).get('state')!='active' "
+            "or not sensors.get(key,{}).get('active',False)]; "
+            "problem=(not state.get('ready')) or bool(inactive); "
+            "print('传感器未创建/未就绪或控制接口未就绪: '+', '.join(inactive or required) "
+            "if problem else 'SIM_SENSOR_STREAMS_OK'); sys.exit(1 if problem else 0)"
+        )
+        return (
+            f"SENSOR_STATE=$(curl --fail --silent --show-error --max-time 5 {shlex.quote(url)}) "
+            "|| { echo '无法读取仿真传感器状态' >&2; exit 8; }",
+            f"python3 -c {shlex.quote(probe)} \"$SENSOR_STATE\" {shlex.join(sensor_ids)}",
+        )
+
+    @staticmethod
+    def _topic_checks(topics: tuple[str, ...]) -> tuple[str, ...]:
+        lines = ['TOPICS="$(ros2 topic list)" || { echo "无法连接仿真 ROS 2 Domain" >&2; exit 8; }']
+        missing_var = "MISSING_TOPICS"
+        lines.append(f'{missing_var}=""')
+        lines.append("for REQUIRED_TOPIC in " + shlex.join(topics) + "; do")
+        lines.extend((
+            '  if ! printf "%s\\n" "$TOPICS" | grep -Fxq -- "$REQUIRED_TOPIC"; then',
+            f'    {missing_var}="${{{missing_var}}} $REQUIRED_TOPIC"',
+            "    continue",
+            "  fi",
+            '  TOPIC_INFO="$(ros2 topic info "$REQUIRED_TOPIC" 2>/dev/null || true)"',
+            '  PUBLISHER_COUNT="$(printf "%s\\n" "$TOPIC_INFO" | sed -n "s/^Publisher count: //p" | head -n 1)"',
+            '  if ! [ "${PUBLISHER_COUNT:-0}" -ge 1 ] 2>/dev/null; then',
+            f'    {missing_var}="${{{missing_var}}} $REQUIRED_TOPIC (无发布者)"',
+            "  fi",
+            "done",
+        ))
+        lines.extend((
+            f'if [ -n "${missing_var}" ]; then echo "仿真话题未就绪：${missing_var}" >&2; exit 8; fi',
+        ))
+        return tuple(lines)
+
+    @staticmethod
+    def _live_topic_checks(topics: tuple[str, ...]) -> tuple[str, ...]:
+        topic_probe = (
+            'timeout 3s ros2 topic echo --once "$0" >/dev/null 2>&1 '
+            '|| printf "%s\\n" "$0"'
+        )
+        missing_streams = (
+            'MISSING_LIVE_STREAMS="$(printf "%s\\n" '
+            + shlex.join(topics)
+            + " | xargs -P 4 -n 1 sh -c "
+            + shlex.quote(topic_probe)
+            + ')"'
+        )
+        lines = [missing_streams]
+        lines.extend((
+            'if [ -n "$MISSING_LIVE_STREAMS" ]; then',
+            '  echo "采集实时消息不完整（关节/定位/相机帧、Pico 位姿和机器人动作命令）；当前 ROS Domain 里没有新消息：$MISSING_LIVE_STREAMS。检查头显目标 IP/5100 UDP、控制节点和追踪状态" >&2',
+            "  exit 8",
+            "fi",
+            'echo "VR_POSE_STREAMS_OK"',
+        ))
+        return tuple(lines)
+
+    @classmethod
+    def _command(cls, config: SimulationTaskConfig, script: str, *, tty: bool) -> IsaacSimCommand:
+        return IsaacSimCommandBuilder._command(config.simulation, script, tty=tty)
+
+    @staticmethod
+    def _validate_config(config: SimulationTaskConfig) -> None:
+        IsaacSimCommandBuilder._validate(config.simulation)
+        for label, value in (
+            ("OpenFlex VLA 工作区", config.vla_workspace),
+            ("LeRobot Python", config.lerobot_python),
+            ("仿真端数据目录", config.dataset_root),
+        ):
+            path = PurePosixPath(value.strip())
+            if not path.is_absolute() or ".." in path.parts:
+                raise ValueError(f"{label}必须填写安全的绝对路径")
+
+    @staticmethod
+    def _absolute_target_path(value: str, label: str) -> str:
+        path = PurePosixPath(value.strip())
+        if not path.is_absolute() or ".." in path.parts:
+            raise ValueError(f"{label}必须填写绝对路径，且不能包含 ..")
+        return str(path)
+
+    @classmethod
+    def _validate_repo_id(cls, repo_id: str) -> None:
+        if not _REPO_ID_RE.fullmatch(repo_id.strip()):
+            raise ValueError("数据集 ID 格式无效，请使用 namespace/dataset_name。")
+
+    @staticmethod
+    def _validate_task(task: str) -> None:
+        if not task.strip() or len(task.strip()) > 2000:
+            raise ValueError("任务描述不能为空，且不能超过 2000 个字符")
+
+    @staticmethod
+    def _validate_collection_values(episodes: int, fps: int, episode_time_s: int, reset_time_s: int) -> None:
+        if isinstance(episodes, bool) or not 1 <= int(episodes) <= 9999:
+            raise ValueError("回合数必须在 1 到 9999 之间")
+        if isinstance(fps, bool) or not 1 <= int(fps) <= 120:
+            raise ValueError("帧率必须在 1 到 120 之间")
+        if isinstance(episode_time_s, bool) or not 1 <= int(episode_time_s) <= 3600:
+            raise ValueError("单回合时长必须在 1 到 3600 秒之间")
+        if isinstance(reset_time_s, bool) or not 0 <= int(reset_time_s) <= 3600:
+            raise ValueError("复位时长必须在 0 到 3600 秒之间")
+
+    @staticmethod
+    def _record_script(config: SimulationTaskConfig) -> str:
+        return str(PurePosixPath(config.vla_workspace) / "src/openflex_vla/lerobot_scripts/lerobot_record_openflex.py")
+
+    @staticmethod
+    def _inference_script(config: SimulationTaskConfig) -> str:
+        return str(PurePosixPath(config.vla_workspace) / "src/openflex_vla/lerobot_scripts/lerobot-infer-openflex.py")
+
+
+class SimulationTaskRunner(QObject):
+    """Manage an SSH/local ROS task without interfering with the sim process."""
+
+    output = Signal(str)
+    state_changed = Signal(str)
+    finished = Signal(int)
+
+    def __init__(self, process_factory=None):
+        super().__init__()
+        self._process_factory = process_factory or (lambda: QProcess(self))
+        self._process = None
+        self._remote = False
+
+    @property
+    def process(self):
+        return self._process
+
+    @property
+    def is_running(self) -> bool:
+        return self._process is not None and self._process.state() != QProcess.NotRunning
+
+    def start(self, config: SimulationTaskConfig, command: IsaacSimCommand) -> None:
+        if self.is_running:
+            raise RuntimeError("仿真任务仍在运行")
+        process = self._process_factory()
+        self._process = process
+        self._remote = not config.simulation.local
+        process.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
+        process.readyReadStandardOutput.connect(self._read_output)
+        process.finished.connect(self._on_finished)
+        process.errorOccurred.connect(self._on_error)
+        if config.simulation.local:
+            process.setWorkingDirectory(config.simulation.repo_root)
+            process.setProcessEnvironment(QProcessEnvironment.systemEnvironment())
+        process.setProgram(command.program)
+        process.setArguments(command.arguments)
+        self.state_changed.emit("running")
+        process.start()
+
+    def stop(self) -> None:
+        process = self._process
+        if process is None or process.state() == QProcess.NotRunning:
+            return
+        self.state_changed.emit("stopping")
+        if self._remote:
+            process.write(b"\x03")
+        else:
+            pid = int(process.processId())
+            if pid:
+                try:
+                    os.killpg(os.getpgid(pid), signal.SIGINT)
+                except (ProcessLookupError, PermissionError, OSError):
+                    process.terminate()
+            else:
+                process.terminate()
+        QTimer.singleShot(FORCE_STOP_TIMEOUT_MS, self.force_stop)
+
+    def force_stop(self) -> None:
+        process = self._process
+        if process is None or process.state() == QProcess.NotRunning:
+            return
+        if self._remote:
+            process.terminate()
+            QTimer.singleShot(FORCE_STOP_TIMEOUT_MS, process.kill)
+            return
+        pid = int(process.processId())
+        if pid:
+            try:
+                os.killpg(os.getpgid(pid), signal.SIGKILL)
+                return
+            except (ProcessLookupError, PermissionError, OSError):
+                pass
+        process.kill()
+
+    def _read_output(self) -> None:
+        if self._process is None:
+            return
+        raw = self._process.readAllStandardOutput()
+        data = bytes(raw).decode("utf-8", errors="replace")
+        if data:
+            self.output.emit(data)
+
+    def _on_finished(self, code: int, _status) -> None:
+        self._read_output()
+        self._process = None
+        self._remote = False
+        self.state_changed.emit("idle" if code == 0 else "error")
+        self.finished.emit(code)
+
+    def _on_error(self, _error) -> None:
+        process = self._process
+        if process is None:
+            return
+        self.output.emit(f"进程启动错误：{process.errorString()}\n")
+        if process.state() == QProcess.NotRunning:
+            self._process = None
+            self._remote = False
+            self.state_changed.emit("error")
+            self.finished.emit(-1)

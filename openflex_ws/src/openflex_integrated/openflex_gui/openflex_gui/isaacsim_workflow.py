@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass
 import ipaddress
+import json
 import os
 from pathlib import PurePosixPath
 import re
@@ -20,10 +21,79 @@ SIMULATION_TARGETS = {
     "workstation-6000ada": {
         "name": "6000 Ada 工作站", "local": False,
         "host": "100.100.2.30", "user": "1024201092WYH",
+        "underlay_setup": "/home/1024201092WYH/Robot/openflex_ws/install/setup.bash",
+        "repo_root": "/home/1024201092WYH/Robot/isaacsim_robot",
+        "vla_workspace": "/home/1024201092WYH/openflex_all/openflex_ws",
+        "lerobot_python": "/home/1024201092WYH/.conda/envs/lerobot/bin/python",
+        "dataset_root": "/home/1024201092WYH/openflex_all/datasets/lerobot",
     },
 }
-VALID_SENSOR_PROFILES = frozenset({"none", "minimal", "lidar", "full"})
+VALID_SENSOR_PROFILES = frozenset({"none"})
 FORCE_STOP_TIMEOUT_MS = 8000
+_VULKAN_NVIDIA_PROBE = r'''import ctypes
+import sys
+
+u32 = ctypes.c_uint32
+ptr = ctypes.c_void_p
+application_info = type("VkApplicationInfo", (ctypes.Structure,), {
+    "_fields_": [("sType", u32), ("pNext", ptr),
+                  ("pApplicationName", ctypes.c_char_p), ("applicationVersion", u32),
+                  ("pEngineName", ctypes.c_char_p), ("engineVersion", u32),
+                  ("apiVersion", u32)]})
+instance_info = type("VkInstanceCreateInfo", (ctypes.Structure,), {
+    "_fields_": [("sType", u32), ("pNext", ptr), ("flags", u32),
+                  ("pApplicationInfo", ctypes.POINTER(application_info)),
+                  ("enabledLayerCount", u32), ("ppEnabledLayerNames", ptr),
+                  ("enabledExtensionCount", u32), ("ppEnabledExtensionNames", ptr)]})
+instance = ptr()
+try:
+    loader = ctypes.CDLL(sys.argv[1])
+    app = application_info(0, None, b"OpenFleX GPU preflight", 1,
+                           b"OpenFleX", 1, 1 << 22)
+    create_info = instance_info(1, None, 0, ctypes.pointer(app), 0, None, 0, None)
+    create_instance = loader.vkCreateInstance
+    create_instance.argtypes = [ctypes.POINTER(instance_info), ptr, ctypes.POINTER(ptr)]
+    create_instance.restype = ctypes.c_int32
+    result = create_instance(ctypes.byref(create_info), None, ctypes.byref(instance))
+    if result != 0:
+        raise RuntimeError(f"vkCreateInstance returned {result}")
+    count = u32()
+    enumerate_devices = loader.vkEnumeratePhysicalDevices
+    enumerate_devices.argtypes = [ptr, ctypes.POINTER(u32), ptr]
+    enumerate_devices.restype = ctypes.c_int32
+    result = enumerate_devices(instance, ctypes.byref(count), None)
+    if result != 0:
+        raise RuntimeError(f"vkEnumeratePhysicalDevices returned {result}")
+    devices = (ptr * count.value)()
+    if count.value:
+        result = enumerate_devices(instance, ctypes.byref(count), devices)
+        if result != 0:
+            raise RuntimeError(f"vkEnumeratePhysicalDevices returned {result}")
+    get_properties = loader.vkGetPhysicalDeviceProperties
+    get_properties.argtypes = [ptr, ptr]
+    nvidia_gpus = []
+    found = []
+    for device in devices:
+        properties = ctypes.create_string_buffer(4096)
+        get_properties(device, properties)
+        vendor_id = (u32 * 5).from_buffer(properties)[2]
+        name = ctypes.string_at(ctypes.addressof(properties) + 20, 256).split(b"\0", 1)[0].decode(errors="replace")
+        found.append(name or f"vendor=0x{vendor_id:04x}")
+        print(f"VULKAN_DEVICE vendor=0x{vendor_id:04x} name={name}", flush=True)
+        if vendor_id == 0x10DE:
+            nvidia_gpus.append(name)
+    if not nvidia_gpus:
+        raise RuntimeError("VULKAN_NO_NVIDIA_DEVICE found=" + (", ".join(found) or "none"))
+    print("VULKAN_NVIDIA_GPU " + ", ".join(nvidia_gpus), flush=True)
+except Exception as error:
+    print(str(error), file=sys.stderr, flush=True)
+    sys.exit(5)
+finally:
+    if instance.value:
+        destroy = loader.vkDestroyInstance
+        destroy.argtypes = [ptr, ptr]
+        destroy(instance, None)
+'''
 
 
 @dataclass(frozen=True)
@@ -38,11 +108,12 @@ class IsaacSimConfig:
     repo_root: str
     isaac_path: str
     ros_domain_id: int = 49
-    sensor_profile: str = "full"
+    sensor_profile: str = "none"
     headless: bool = True
     render_hz: int = 30
     physics_hz: int = 120
     display: str = ":0"
+    sensor_control_port: int = 8086
 
     @property
     def local(self) -> bool:
@@ -62,11 +133,13 @@ class IsaacSimCommandBuilder:
     def build_preflight(cls, config: IsaacSimConfig) -> IsaacSimCommand:
         cls._validate(config)
         script = cls._runtime_script(config) + "\n" + "\n".join((
-            'test -f "$ISAACSIM_ROBOT_ROOT/ros2_pkgs/openflex_isaac_sim/openflex_isaac_bringup/launch/sim.launch.py" || { echo "Isaac Sim ROS launch 文件不存在" >&2; exit 2; }',
+            'test -d "$ISAACSIM_ROBOT_ROOT/isaac_sim_core" || { echo "Isaac Sim 资产目录不存在" >&2; exit 2; }',
             'test -x "$ISAACSIM_PATH/python.sh" || { echo "Isaac Sim python.sh 不存在或不可执行" >&2; exit 2; }',
-            'PACKAGE_PREFIX="$(ros2 pkg prefix openflex_isaac_bringup)" || { echo "找不到 openflex_isaac_bringup；请先构建并 source 仿真工作空间" >&2; exit 3; }',
-            'case "$PACKAGE_PREFIX" in "$ISAACSIM_ROBOT_ROOT/install"|"$ISAACSIM_ROBOT_ROOT/install/"*) ;; *) echo "openflex_isaac_bringup 没有解析到当前 Isaac 仿真仓库的 install" >&2; exit 3 ;; esac',
-            'echo "ISAACSIM_PREFLIGHT_OK $PACKAGE_PREFIX"',
+            'VULKAN_LOADER=""; for candidate in "$ISAACSIM_PATH"/extscache/omni.gpu_foundation-*/bin/deps/libvulkan.so.1; do if [ -f "$candidate" ]; then VULKAN_LOADER="$candidate"; break; fi; done; test -n "$VULKAN_LOADER" || { echo "找不到 Isaac Sim 自带的 Vulkan loader，无法验证 RTX 渲染设备" >&2; exit 5; }',
+            f'"$ISAACSIM_PATH/python.sh" -c {shlex.quote(_VULKAN_NVIDIA_PROBE)} "$VULKAN_LOADER" || {{ echo "Isaac Sim Vulkan 未枚举到 NVIDIA GPU；相机和 RTX 雷达无法输出数据，请检查 NVIDIA 驱动/Vulkan ICD" >&2; exit 5; }}',
+            'PACKAGE_SHARE="$(ros2 pkg prefix --share openflex_isaac_bringup)" || { echo "找不到 openflex_isaac_bringup；请先构建并 source 仿真工作空间" >&2; exit 3; }',
+            'test -f "$PACKAGE_SHARE/launch/sim.launch.py" || { echo "openflex_isaac_bringup 安装中缺少 sim.launch.py" >&2; exit 3; }',
+            'echo "ISAACSIM_PREFLIGHT_OK $PACKAGE_SHARE"',
         ))
         return cls._command(config, script, tty=False)
 
@@ -85,6 +158,7 @@ class IsaacSimCommandBuilder:
             "start_upper_body:=true",
             f"isaac_path:={config.isaac_path}",
             f"ros_domain_id:={config.ros_domain_id}",
+            f"sensor_control_port:={config.sensor_control_port}",
         ]
         script = cls._runtime_script(config) + "\n" + " ".join(
             shlex.quote(argument) for argument in launch_arguments
@@ -92,20 +166,72 @@ class IsaacSimCommandBuilder:
         return cls._command(config, script, tty=not config.local)
 
     @classmethod
+    def build_sensor_status(cls, config: IsaacSimConfig) -> IsaacSimCommand:
+        cls._validate_sensor_api(config)
+        script = (
+            "curl --fail --silent --show-error --max-time 15 "
+            f"{shlex.quote(cls._sensor_url(config))}"
+        )
+        return cls._command(config, script, tty=False)
+
+    @classmethod
+    def build_sensor_lifecycle(
+        cls, config: IsaacSimConfig, sensor_id: str, action: str
+    ) -> IsaacSimCommand:
+        cls._validate_sensor_api(config)
+        if not re.fullmatch(r"[a-z][a-z0-9_]{0,63}", sensor_id):
+            raise ValueError("sensor ID 格式无效")
+        if action not in {"create", "destroy"}:
+            raise ValueError("action 必须是 create 或 destroy")
+        payload = json.dumps({"action": action}, separators=(",", ":"))
+        url = cls._sensor_url(config, sensor_id)
+        script = " ".join((
+            "curl --fail --silent --show-error --max-time 100 -X POST",
+            "-H 'Content-Type: application/json'",
+            f"--data {shlex.quote(payload)}",
+            shlex.quote(url),
+        ))
+        return cls._command(config, script, tty=False)
+
+    @staticmethod
+    def _sensor_url(config: IsaacSimConfig, sensor_id: str | None = None) -> str:
+        suffix = "/v1/sensors"
+        if sensor_id is not None:
+            suffix += "/" + sensor_id
+        return f"http://127.0.0.1:{config.sensor_control_port}{suffix}"
+
+    @classmethod
+    def _validate_sensor_api(cls, config: IsaacSimConfig) -> None:
+        if config.target_id not in SIMULATION_TARGETS:
+            raise ValueError("请选择本机、4090 工作站或 6000 Ada 工作站")
+        if not 1 <= config.port <= 65535 or not 1 <= config.sensor_control_port <= 65535:
+            raise ValueError("SSH 与传感器控制端口必须在 1 到 65535 之间")
+        if config.local:
+            if config.host or config.user:
+                raise ValueError("本机目标不应填写 SSH 主机或用户名")
+            return
+        if not cls._valid_host(config.host):
+            raise ValueError("主机地址格式无效")
+        if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]*\$?", config.user.strip()):
+            raise ValueError("SSH 用户名格式无效")
+        key_path = os.path.expanduser(config.key_path.strip())
+        if key_path and not os.path.isfile(key_path):
+            raise ValueError("SSH 私钥文件不存在；也可以留空使用 ssh-agent")
+
+    @classmethod
     def _runtime_script(cls, config: IsaacSimConfig) -> str:
         ros_setup = shlex.quote(config.ros_setup)
         underlay_setup = shlex.quote(config.underlay_setup)
         repo_root = shlex.quote(config.repo_root)
         isaac_path = shlex.quote(config.isaac_path)
-        install_setup = shlex.quote(config.repo_root + "/install/setup.bash")
         lines = [
             "set -e",
             f'test -f {ros_setup} || {{ echo "ROS setup.bash 不存在" >&2; exit 2; }}',
             f"source {ros_setup}",
             f'test -f {underlay_setup} || {{ echo "OpenFleX underlay setup.bash 不存在" >&2; exit 2; }}',
             f"source {underlay_setup}",
-            f'test -f {install_setup} || {{ echo "Isaac 仿真工作空间尚未构建（缺少 install/setup.bash）" >&2; exit 2; }}',
-            f"source {install_setup}",
+            f'if [ -d {shlex.quote(config.repo_root + "/install")} ]; then test -f {shlex.quote(config.repo_root + "/install/setup.bash")} || {{ echo "Isaac 仿真 install 目录缺少 setup.bash" >&2; exit 2; }}; source {shlex.quote(config.repo_root + "/install/setup.bash")}; fi',
+            'for device in /dev/dri/renderD*; do [ -e "$device" ] || continue; if [ ! -r "$device" ] || [ ! -w "$device" ]; then echo "Isaac RTX 渲染设备无读写权限：$device；请将运行账号加入 render 组并重新登录" >&2; exit 4; fi; done',
             f"export ISAACSIM_ROBOT_ROOT={repo_root}",
             f"export ISAACSIM_PATH={isaac_path}",
             f"export ROS_DOMAIN_ID={config.ros_domain_id}",
@@ -113,8 +239,14 @@ class IsaacSimCommandBuilder:
             "export RMW_IMPLEMENTATION=rmw_fastrtps_cpp",
             "unset ROS_DISCOVERY_SERVER",
             f"cd {repo_root}",
+            'export ISAACSIM_ROBOT_GENERATED_DIR="${ISAACSIM_ROBOT_GENERATED_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/mrs_robot/isaacsim_generated}"',
         ]
-        if not config.headless:
+        if not config.local:
+            lines.extend((
+                f"export DISPLAY={shlex.quote(config.display)}",
+                'export XAUTHORITY="$HOME/.Xauthority"',
+            ))
+        elif not config.headless:
             lines.append(f"export DISPLAY={shlex.quote(config.display)}")
         return "\n".join(lines)
 
@@ -144,6 +276,8 @@ class IsaacSimCommandBuilder:
             raise ValueError("请选择本机、4090 工作站或 6000 Ada 工作站")
         if not 1 <= config.port <= 65535:
             raise ValueError("SSH 端口必须在 1 到 65535 之间")
+        if not 1 <= config.sensor_control_port <= 65535:
+            raise ValueError("传感器控制端口必须在 1 到 65535 之间")
         for name, value in (
             ("ROS setup", config.ros_setup),
             ("OpenFleX underlay", config.underlay_setup),
@@ -166,12 +300,16 @@ class IsaacSimCommandBuilder:
         if not 0 <= config.ros_domain_id <= 232:
             raise ValueError("ROS Domain ID 必须在 0 到 232 之间")
         if config.sensor_profile not in VALID_SENSOR_PROFILES:
-            raise ValueError("sensor_profile 必须是 none、minimal、lidar 或 full")
+            raise ValueError(
+                "sensor_profile 必须为 none；传感器在传感器页动态创建"
+            )
         if not 1 <= config.render_hz <= 120:
             raise ValueError("渲染频率必须在 1 到 120 Hz 之间")
         if not 1 <= config.physics_hz <= 500:
             raise ValueError("物理频率必须在 1 到 500 Hz 之间")
-        if not config.headless and not re.fullmatch(r"[A-Za-z0-9_.:-]+", config.display):
+        if (not config.local or not config.headless) and not re.fullmatch(
+            r"[A-Za-z0-9_.:-]+", config.display
+        ):
             raise ValueError("DISPLAY 格式无效，例如 :0")
 
     @staticmethod

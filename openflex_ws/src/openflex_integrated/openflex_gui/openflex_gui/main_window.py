@@ -9,6 +9,7 @@ MRS_Robot VR 全身控制上位机
 import sys
 import os
 import signal
+import ipaddress
 import subprocess
 import socket
 import struct
@@ -31,14 +32,17 @@ from PySide6.QtWidgets import (
     QDialog, QDialogButtonBox, QFormLayout, QListWidget, QListWidgetItem,
     QProgressBar, QAbstractSpinBox, QButtonGroup
 )
-from PySide6.QtCore import Qt, QProcess, QProcessEnvironment, QSettings, Signal, QObject, QTimer
+from PySide6.QtCore import Qt, QProcess, QProcessEnvironment, QSettings, Signal, QObject, QTimer, QSignalBlocker
 from PySide6.QtGui import QFont, QColor, QPalette, QTextCursor, QIcon, QImage, QPixmap
 
 from .motor_manager_adapter import MotorManagerAdapter
 from .deployment_runner import DeploymentCommandBuilder, DeploymentRunner, DEPLOYMENT_TASKS
 from .deployment_config_dialog import DeploymentConfigDialog
 from .training_workflow import TrainingCommandBuilder, TrainingConfig
-from .isaacsim_workflow import IsaacSimConfig, IsaacSimRunner, SIMULATION_TARGETS
+from .isaacsim_workflow import (
+    IsaacSimCommandBuilder, IsaacSimConfig, IsaacSimRunner, SIMULATION_TARGETS,
+)
+from .simulation_tasks import SimulationTaskCommandBuilder, SimulationTaskConfig, SimulationTaskRunner
 from .theme_manager import ThemeManager
 from .workflow_ui import workflow_styles
 from .collection_requirements import schema_dependencies, collection_requirements, tactile_topics
@@ -82,6 +86,36 @@ _TACTILE_DRIVER_CONFIG = os.path.join(
     _WORKSPACE_DIR, 'src', 'openflex_tactile', 'openflex_tactile_driver',
     'config', 'tactile_4pad.yaml'
 )
+
+
+def _simulation_lan_ipv4_addresses(line: str) -> list[str]:
+    """Keep headset candidates and discard VPN, container and link-local IPs."""
+    addresses = []
+    ignored_interfaces = (
+        'br-', 'cni', 'docker', 'tailscale', 'tun', 'veth', 'virbr', 'wg',
+    )
+    for match in re.finditer(
+        r'(?P<address>(?:\d{1,3}\.){3}\d{1,3}(?:/\d{1,2})?)'
+        r'(?:\s+dev\s+(?P<interface>[A-Za-z0-9_.:-]+))?',
+        line,
+    ):
+        try:
+            address = ipaddress.ip_interface(match.group('address')).ip
+        except ValueError:
+            continue
+        interface = (match.group('interface') or '').lower()
+        if (
+            not address.is_private
+            or address.is_loopback
+            or address.is_link_local
+            or address.is_unspecified
+            or interface.startswith(ignored_interfaces)
+        ):
+            continue
+        candidate = str(address)
+        if candidate not in addresses:
+            addresses.append(candidate)
+    return addresses
 _REALSENSE_VIEWER = '/usr/bin/realsense-viewer'
 _DATA_COLLECTION_SCRIPT = os.path.join(
     _SRC_DIR, 'openflex_vla', 'lerobot_scripts', 'lerobot-record-openflex.sh'
@@ -170,8 +204,7 @@ PAGE_INFERENCE = 5
 PAGE_MOTOR = 6
 PAGE_DEPLOYMENT = 7
 HARDWARE_BOUND_PAGES = frozenset({
-    PAGE_SENSORS,
-    PAGE_DATA_COLLECTION,
+    PAGE_DATA_MANAGEMENT,
     PAGE_MOTOR,
     PAGE_DEPLOYMENT,
 })
@@ -576,7 +609,7 @@ class TopicSnapshotBridge(QObject):
 class MainWindow(QMainWindow):
     def __init__(self, settings: QSettings | None = None, motor_adapter_factory=None,
                  deployment_runner_factory=None, training_process_factory=None,
-                 isaacsim_runner_factory=None):
+                 isaacsim_runner_factory=None, simulation_task_runner_factory=None):
         super().__init__()
         self.setWindowTitle('MRS_Robot VR 全身控制上位机')
         self.setMinimumSize(1024, 700)
@@ -605,6 +638,7 @@ class MainWindow(QMainWindow):
         self._training_process: QProcess | None = None
         self._training_active_action = None
         self._training_process_server: dict | None = None
+        self._pending_simulation_dataset_transfer: tuple[str, str] | None = None
         self._training_process_factory = training_process_factory or (lambda: QProcess(self))
         self.isaacsim_runner = isaacsim_runner_factory or IsaacSimRunner
         self.isaacsim_runner = (
@@ -615,6 +649,37 @@ class MainWindow(QMainWindow):
         self.isaacsim_runner.state_changed.connect(self._on_isaacsim_state_changed)
         self.isaacsim_runner.preflight_finished.connect(self._on_isaacsim_preflight_finished)
         self.isaacsim_runner.launch_finished.connect(self._on_isaacsim_launch_finished)
+        task_runner_factory = simulation_task_runner_factory or SimulationTaskRunner
+        self.simulation_vr_runner = task_runner_factory()
+        self.simulation_record_preflight_runner = task_runner_factory()
+        self.simulation_record_runner = task_runner_factory()
+        self.simulation_inference_preflight_runner = task_runner_factory()
+        self.simulation_inference_runner = task_runner_factory()
+        self.simulation_sensor_runner = task_runner_factory()
+        self._simulation_sensor_operation = None
+        self._simulation_sensor_output = ''
+        self._simulation_sensor_states = {}
+        self._simulation_sensor_cleanup_required = set()
+        self._simulation_sensor_ready = False
+        self._simulation_record_preflight_passed = False
+        self._simulation_record_start_pending = False
+        self._simulation_record_stop_requested = False
+        self._simulation_inference_preflight_passed = False
+        self._simulation_stop_pending = False
+        self._simulation_vr_output_buffer = ''
+        self._simulation_vr_lan_addresses = []
+        self.simulation_vr_runner.output.connect(self._on_simulation_control_output)
+        self.simulation_vr_runner.finished.connect(self._on_simulation_vr_finished)
+        self.simulation_record_preflight_runner.output.connect(self._on_simulation_record_preflight_output)
+        self.simulation_record_preflight_runner.finished.connect(self._on_simulation_record_preflight_finished)
+        self.simulation_record_runner.output.connect(self._on_simulation_record_output)
+        self.simulation_record_runner.finished.connect(self._on_simulation_record_finished)
+        self.simulation_inference_preflight_runner.output.connect(self._on_simulation_inference_preflight_output)
+        self.simulation_inference_preflight_runner.finished.connect(self._on_simulation_inference_preflight_finished)
+        self.simulation_inference_runner.output.connect(self._on_simulation_inference_output)
+        self.simulation_inference_runner.finished.connect(self._on_simulation_inference_finished)
+        self.simulation_sensor_runner.output.connect(self._on_simulation_sensor_output)
+        self.simulation_sensor_runner.finished.connect(self._on_simulation_sensor_finished)
         self._training_stop_timer = QTimer(self)
         self._training_stop_timer.setSingleShot(True)
         self._training_stop_timer.timeout.connect(self._force_stop_training)
@@ -676,6 +741,11 @@ class MainWindow(QMainWindow):
         self._sensor_status_timer.setInterval(3000)
         self._sensor_status_timer.timeout.connect(
             lambda: self._refresh_sensor_runtime_statuses(write_log=False)
+        )
+        self._simulation_sensor_refresh_timer = QTimer(self)
+        self._simulation_sensor_refresh_timer.setInterval(3000)
+        self._simulation_sensor_refresh_timer.timeout.connect(
+            self._refresh_simulation_sensor_status
         )
         self._data_status_timer = QTimer(self)
         self._data_status_timer.setInterval(3000)
@@ -878,7 +948,21 @@ class MainWindow(QMainWindow):
             self._data_status_timer.stop()
             self._topic_snapshot_bridge.stop()
             self._sensor_rate_bridge.stop()
+            if index == PAGE_SENSORS:
+                self._simulation_sensor_refresh_timer.start()
+                self._refresh_simulation_sensor_status()
+            else:
+                self._simulation_sensor_refresh_timer.stop()
+            self._sync_preview_bridge()
+            if (
+                index == PAGE_DATA_COLLECTION
+                and self._isaacsim_launch_is_active()
+                and not self._simulation_record_preflight_passed
+                and not self.simulation_record_preflight_runner.is_running
+            ):
+                self._on_data_preflight(prepare_runtime=False)
             return
+        self._simulation_sensor_refresh_timer.stop()
         if index == PAGE_SENSORS:
             self._sensor_status_timer.start()
             self._refresh_sensor_runtime_statuses(write_log=False)
@@ -919,12 +1003,14 @@ class MainWindow(QMainWindow):
                     f'请先停止真机任务后再切换到仿真模式：{active_reason}',
                 )
                 return False
-        elif self.isaacsim_runner.is_running:
+        elif self.isaacsim_runner.is_running or any(
+            runner.is_running for runner in self._simulation_task_runners()
+        ):
             self._apply_runtime_mode_state()
             QMessageBox.warning(
                 self,
                 '无法切换运行模式',
-                '请先停止 Isaac Sim 仿真进程，再切换回真机模式。',
+                '请先停止 Isaac Sim 和所有仿真遥操作、采集、推理任务，再切换回真机模式。',
             )
             return False
 
@@ -947,10 +1033,48 @@ class MainWindow(QMainWindow):
         self.btn_runtime_mode_simulation.setChecked(is_simulation)
         self.simulation_control_panel.setVisible(is_simulation)
         self.control_splitter.setVisible(not is_simulation)
+        if hasattr(self, 'simulation_sensor_panel'):
+            self.simulation_sensor_panel.setVisible(is_simulation)
+            self.real_sensor_container.setVisible(not is_simulation)
+            self.sensors_subtitle.setText(
+                '仿真核心与机器人启动后，在此动态创建或销毁传感器，并查看实时 ROS 2 画面。'
+                if is_simulation else
+                '启动真机相机、雷达、触觉，并查看实时状态。'
+            )
         for page_index in HARDWARE_BOUND_PAGES:
             page = self.page_stack.widget(page_index)
             if page is not None:
                 page.setEnabled(not is_simulation)
+        if hasattr(self, 'btn_shutdown_all'):
+            self.btn_shutdown_all.setVisible(not is_simulation)
+        if hasattr(self, 'data_collection_subtitle'):
+            self.data_collection_subtitle.setText(
+                '仿真采集顺序：启动仿真核心 → 在传感器页启用四路相机/所需传感器 → 启动 VR 并确认左右 Pico 控制器位姿实时 → 检查采集条件 → 开始录制。任务和数据均在仿真主机。'
+                '动作流超过 1 秒未更新会中止录制，避免写入过期动作。'
+                if is_simulation else
+                '配置要保存的数据，系统自动检查状态后开始录制。'
+            )
+        if hasattr(self, 'data_simulation_preflight_button'):
+            self.data_simulation_preflight_button.setVisible(is_simulation)
+        if hasattr(self, 'btn_training_transfer_sim_dataset'):
+            self.btn_training_transfer_sim_dataset.setVisible(is_simulation)
+        if hasattr(self, 'data_output_label'):
+            self.data_output_label.setVisible(not is_simulation)
+            self.data_output_browse_button.setVisible(not is_simulation)
+            self.edit_data_output_dir.setVisible(not is_simulation)
+            self.data_output_preview.setVisible(is_simulation)
+        if hasattr(self, 'data_source_controls'):
+            for key, control in self.data_source_controls.items():
+                control['checkbox'].setEnabled(
+                    not is_simulation and control['supported'] and key != 'robot_state'
+                )
+        if hasattr(self, 'inference_topology_combo'):
+            self._configure_inference_runtime_mode(is_simulation)
+        if hasattr(self, 'training_server_combo'):
+            self._refresh_training_server_combo()
+            self._set_training_controls_enabled(self._training_connected)
+        self._update_data_output_preview()
+        self._refresh_simulation_task_buttons()
         if is_simulation:
             simulation_running = (
                 self.isaacsim_runner.is_running
@@ -1977,7 +2101,8 @@ class MainWindow(QMainWindow):
         title.setObjectName('pageTitle')
         title.setFont(QFont('Sans', 19, QFont.Bold))
         hint = QLabel(
-            '仿真独立运行于本机或 GPU 工作站；启动前会检查 ROS 2、工作空间和 Isaac Sim。'
+            '仿真独立运行于本机或 GPU 工作站；SSH 无窗口运行时也需要可访问的 '
+            'DISPLAY/Xauthority 来启用 RTX 传感器。'
         )
         hint.setObjectName('pageSubtitle')
         hint.setWordWrap(True)
@@ -1985,7 +2110,7 @@ class MainWindow(QMainWindow):
         heading_layout.addWidget(hint)
         root.addWidget(heading)
 
-        connection = QGroupBox('运行目标与 SSH')
+        connection = QGroupBox('1 · 运行目标与 SSH')
         connection.setObjectName('simulationConnectionCard')
         connection_form = QFormLayout(connection)
         self.simulation_target_combo = QComboBox()
@@ -2015,7 +2140,7 @@ class MainWindow(QMainWindow):
         connection_form.addRow('私钥路径（可选）', self.simulation_key_edit)
         root.addWidget(connection)
 
-        paths = QGroupBox('软件路径（在所选运行目标上）')
+        paths = QGroupBox('2 · 软件路径（在所选运行目标上）')
         paths.setObjectName('simulationPathsCard')
         paths_form = QFormLayout(paths)
         self.sim_ros_setup_edit = QLineEdit('/opt/ros/humble/setup.bash')
@@ -2029,29 +2154,31 @@ class MainWindow(QMainWindow):
         self.sim_isaac_edit = QLineEdit()
         self.sim_isaac_edit.setObjectName('simulationIsaacPath')
         self.sim_isaac_edit.setPlaceholderText('/绝对路径/isaacsim-6.0')
+        self.sim_vla_workspace_edit = QLineEdit()
+        self.sim_vla_workspace_edit.setObjectName('simulationVlaWorkspace')
+        self.sim_vla_workspace_edit.setPlaceholderText('/绝对路径/openflex_all/openflex_ws')
+        self.sim_lerobot_python_edit = QLineEdit()
+        self.sim_lerobot_python_edit.setObjectName('simulationLeRobotPython')
+        self.sim_lerobot_python_edit.setPlaceholderText('/绝对路径/conda/envs/lerobot/bin/python')
+        self.sim_dataset_root_edit = QLineEdit()
+        self.sim_dataset_root_edit.setObjectName('simulationDatasetRoot')
+        self.sim_dataset_root_edit.setPlaceholderText('/绝对路径/可用空间充足的数据目录')
         paths_form.addRow('ROS 2 环境', self.sim_ros_setup_edit)
         paths_form.addRow('OpenFleX underlay', self.sim_underlay_edit)
         paths_form.addRow('仿真仓库', self.sim_repo_edit)
         paths_form.addRow('Isaac Sim 安装目录', self.sim_isaac_edit)
+        paths_form.addRow('VLA / LeRobot 工作区', self.sim_vla_workspace_edit)
+        paths_form.addRow('LeRobot Python', self.sim_lerobot_python_edit)
+        paths_form.addRow('仿真数据保存目录', self.sim_dataset_root_edit)
         root.addWidget(paths)
 
-        options = QGroupBox('仿真启动参数')
+        options = QGroupBox('仿真核心参数')
         options.setObjectName('simulationOptionsCard')
         options_form = QFormLayout(options)
         self.sim_domain_spin = QSpinBox()
         self.sim_domain_spin.setObjectName('simulationDomainId')
         self.sim_domain_spin.setRange(0, 232)
         self.sim_domain_spin.setValue(49)
-        self.sim_sensor_profile_combo = QComboBox()
-        self.sim_sensor_profile_combo.setObjectName('simulationSensorProfile')
-        for profile_id, label in (
-            ('none', '控制器（不启动传感器）'),
-            ('minimal', 'RGB-D 相机'),
-            ('lidar', 'MID360 雷达与 IMU'),
-            ('full', '完整传感器（RGB-D + MID360 + IMU）'),
-        ):
-            self.sim_sensor_profile_combo.addItem(label, profile_id)
-        self.sim_sensor_profile_combo.setCurrentIndex(3)
         self.sim_render_spin = QSpinBox()
         self.sim_render_spin.setObjectName('simulationRenderHz')
         self.sim_render_spin.setRange(1, 120)
@@ -2067,13 +2194,15 @@ class MainWindow(QMainWindow):
         self.sim_display_edit.setObjectName('simulationDisplay')
         self.sim_display_edit.setPlaceholderText(':0')
         options_form.addRow('ROS Domain ID', self.sim_domain_spin)
-        options_form.addRow('传感器档位', self.sim_sensor_profile_combo)
         options_form.addRow('渲染频率（Hz）', self.sim_render_spin)
         options_form.addRow('物理频率（Hz）', self.sim_physics_spin)
         options_form.addRow('显示模式', self.sim_headless_check)
-        options_form.addRow('DISPLAY（有界面时）', self.sim_display_edit)
+        options_form.addRow('DISPLAY（远程 RTX/有窗口时）', self.sim_display_edit)
         root.addWidget(options)
 
+        launch_card = QGroupBox('3 · 启动仿真核心与机器人')
+        launch_card.setObjectName('simulationLaunchCard')
+        launch_layout = QVBoxLayout(launch_card)
         action_row = QHBoxLayout()
         self.simulation_status_label = QLabel('请填写运行目标路径，然后执行运行前检查。')
         self.simulation_status_label.setObjectName('simulationStatus')
@@ -2088,12 +2217,43 @@ class MainWindow(QMainWindow):
         self.btn_simulation_stop = self._button('停止仿真', 'danger')
         self.btn_simulation_stop.setObjectName('simulationStopButton')
         self.btn_simulation_stop.setEnabled(False)
-        self.btn_simulation_stop.clicked.connect(self.isaacsim_runner.stop)
+        self.btn_simulation_stop.clicked.connect(self._on_simulation_stop)
         action_row.addWidget(self.simulation_status_label, 1)
         action_row.addWidget(self.btn_simulation_preflight)
         action_row.addWidget(self.btn_simulation_start)
         action_row.addWidget(self.btn_simulation_stop)
-        root.addLayout(action_row)
+        launch_layout.addLayout(action_row)
+        root.addWidget(launch_card)
+
+        control_card = QGroupBox('仿真机器人控制')
+        control_card.setObjectName('simulationRobotControlCard')
+        control_layout = QVBoxLayout(control_card)
+        control_layout.setSpacing(8)
+        control_actions = QHBoxLayout()
+        self.simulation_vr_status = QLabel('启动仿真后可连接 VR 遥操作。')
+        self.simulation_vr_status.setObjectName('simulationVrStatus')
+        self.simulation_vr_status.setWordWrap(True)
+        control_actions.addWidget(self.simulation_vr_status, 1)
+        self.btn_simulation_vr_start = self._button('启动仿真 VR 遥操作', 'primary')
+        self.btn_simulation_vr_start.setObjectName('simulationVrStartButton')
+        self.btn_simulation_vr_start.setEnabled(False)
+        self.btn_simulation_vr_start.clicked.connect(self._on_simulation_vr_start)
+        control_actions.addWidget(self.btn_simulation_vr_start)
+        self.btn_simulation_vr_stop = self._button('停止 VR 遥操作', 'danger')
+        self.btn_simulation_vr_stop.setObjectName('simulationVrStopButton')
+        self.btn_simulation_vr_stop.setEnabled(False)
+        self.btn_simulation_vr_stop.clicked.connect(self._on_simulation_vr_stop)
+        control_actions.addWidget(self.btn_simulation_vr_stop)
+        control_layout.addLayout(control_actions)
+        self.simulation_vr_setup_hint = QLabel(
+            '头显端：打开 Pico 控制应用，将“ROS PC IP Address”设置为启动日志中与 Pico 同一局域网、可互通的 IPv4；'
+            '遥操作桥接使用 UDP 5100。仅 SSH/Tailscale 可达的地址不一定能被头显访问。'
+        )
+        self.simulation_vr_setup_hint.setObjectName('simulationVrSetupHint')
+        self.simulation_vr_setup_hint.setWordWrap(True)
+        self.simulation_vr_setup_hint.setStyleSheet('color: #708096;')
+        control_layout.addWidget(self.simulation_vr_setup_hint)
+        root.addWidget(control_card)
 
         log_panel, self.simulation_log_view, _ = self._build_log_panel(
             '仿真运行日志', 'simulationLogCard', 'simulationLog',
@@ -2109,7 +2269,8 @@ class MainWindow(QMainWindow):
             self.simulation_host_edit, self.simulation_user_edit,
             self.simulation_key_edit, self.sim_ros_setup_edit,
             self.sim_underlay_edit, self.sim_repo_edit, self.sim_isaac_edit,
-            self.sim_display_edit,
+            self.sim_vla_workspace_edit, self.sim_lerobot_python_edit,
+            self.sim_dataset_root_edit, self.sim_display_edit,
         ):
             edit.editingFinished.connect(self._on_simulation_config_changed)
         for spin in (
@@ -2117,9 +2278,6 @@ class MainWindow(QMainWindow):
             self.sim_render_spin, self.sim_physics_spin,
         ):
             spin.valueChanged.connect(self._on_simulation_config_changed)
-        self.sim_sensor_profile_combo.currentIndexChanged.connect(
-            self._on_simulation_config_changed
-        )
         self.sim_headless_check.toggled.connect(self._on_simulation_config_changed)
         return panel
 
@@ -2128,20 +2286,30 @@ class MainWindow(QMainWindow):
 
     def _load_simulation_profile(self, target_id: str):
         target = SIMULATION_TARGETS.get(target_id, SIMULATION_TARGETS['local'])
+        if target['local']:
+            vla_workspace_default = _WORKSPACE_DIR
+            lerobot_python_default = os.path.expanduser('~/miniconda3/envs/lerobot/bin/python')
+            dataset_root_default = os.path.join(_WORKSPACE_DIR, 'datasets', 'lerobot')
+        else:
+            vla_workspace_default = target.get('vla_workspace', '')
+            lerobot_python_default = target.get('lerobot_python', '')
+            dataset_root_default = target.get('dataset_root', '')
         values = {
             'host': target['host'],
             'user': target['user'],
             'port': 22,
             'key_path': '',
             'ros_setup': '/opt/ros/humble/setup.bash',
-            'underlay_setup': '',
-            'repo_root': '',
+            'underlay_setup': target.get('underlay_setup', ''),
+            'repo_root': target.get('repo_root', ''),
             'isaac_path': (
                 os.path.expanduser('~/isaacsim-6.0') if target['local']
                 else '/home/1024201092WYH/isaacsim-6.0'
             ),
+            'vla_workspace': vla_workspace_default,
+            'lerobot_python': lerobot_python_default,
+            'dataset_root': dataset_root_default,
             'ros_domain_id': 49,
-            'sensor_profile': 'full',
             'headless': True,
             'render_hz': 30,
             'physics_hz': 120,
@@ -2155,6 +2323,18 @@ class MainWindow(QMainWindow):
                     values.update(stored)
             except (TypeError, json.JSONDecodeError):
                 pass
+        for path_key in (
+            'underlay_setup', 'repo_root', 'vla_workspace',
+            'lerobot_python', 'dataset_root',
+        ):
+            if not str(values[path_key]).strip():
+                values[path_key] = {
+                    'underlay_setup': target.get('underlay_setup', ''),
+                    'repo_root': target.get('repo_root', ''),
+                    'vla_workspace': vla_workspace_default,
+                    'lerobot_python': lerobot_python_default,
+                    'dataset_root': dataset_root_default,
+                }[path_key]
         self.simulation_host_edit.setText(str(values['host']))
         self.simulation_user_edit.setText(str(values['user']))
         self.simulation_port_spin.setValue(self._bounded_int(values['port'], 22, 1, 65535))
@@ -2163,9 +2343,10 @@ class MainWindow(QMainWindow):
         self.sim_underlay_edit.setText(str(values['underlay_setup']))
         self.sim_repo_edit.setText(str(values['repo_root']))
         self.sim_isaac_edit.setText(str(values['isaac_path']))
+        self.sim_vla_workspace_edit.setText(str(values['vla_workspace']))
+        self.sim_lerobot_python_edit.setText(str(values['lerobot_python']))
+        self.sim_dataset_root_edit.setText(str(values['dataset_root']))
         self.sim_domain_spin.setValue(self._bounded_int(values['ros_domain_id'], 49, 0, 232))
-        profile_index = self.sim_sensor_profile_combo.findData(values['sensor_profile'])
-        self.sim_sensor_profile_combo.setCurrentIndex(max(0, profile_index))
         self.sim_headless_check.setChecked(bool(values['headless']))
         self.sim_render_spin.setValue(self._bounded_int(values['render_hz'], 30, 1, 120))
         self.sim_physics_spin.setValue(self._bounded_int(values['physics_hz'], 120, 1, 500))
@@ -2194,8 +2375,10 @@ class MainWindow(QMainWindow):
             'underlay_setup': self.sim_underlay_edit.text().strip(),
             'repo_root': self.sim_repo_edit.text().strip(),
             'isaac_path': self.sim_isaac_edit.text().strip(),
+            'vla_workspace': self.sim_vla_workspace_edit.text().strip(),
+            'lerobot_python': self.sim_lerobot_python_edit.text().strip(),
+            'dataset_root': self.sim_dataset_root_edit.text().strip(),
             'ros_domain_id': self.sim_domain_spin.value(),
-            'sensor_profile': self.sim_sensor_profile_combo.currentData(),
             'headless': self.sim_headless_check.isChecked(),
             'render_hz': self.sim_render_spin.value(),
             'physics_hz': self.sim_physics_spin.value(),
@@ -2217,11 +2400,22 @@ class MainWindow(QMainWindow):
             repo_root=self.sim_repo_edit.text().strip(),
             isaac_path=self.sim_isaac_edit.text().strip(),
             ros_domain_id=self.sim_domain_spin.value(),
-            sensor_profile=self.sim_sensor_profile_combo.currentData(),
+            # Keep the core launch sensor-free. Sensor prims, render products,
+            # and ROS graphs are created later from the Sensors page.
+            sensor_profile='none',
             headless=self.sim_headless_check.isChecked(),
             render_hz=self.sim_render_spin.value(),
             physics_hz=self.sim_physics_spin.value(),
             display=self.sim_display_edit.text().strip(),
+            sensor_control_port=8086,
+        )
+
+    def _simulation_task_config(self) -> SimulationTaskConfig:
+        return SimulationTaskConfig(
+            simulation=self._simulation_config(),
+            vla_workspace=self.sim_vla_workspace_edit.text().strip(),
+            lerobot_python=self.sim_lerobot_python_edit.text().strip(),
+            dataset_root=self.sim_dataset_root_edit.text().strip(),
         )
 
     def _on_simulation_target_changed(self, _index: int):
@@ -2230,7 +2424,11 @@ class MainWindow(QMainWindow):
         self._active_simulation_target_id = next_target_id
         self.settings.setValue('simulation/target', next_target_id)
         self._load_simulation_profile(next_target_id)
+        self._refresh_training_server_combo()
+        self._update_data_output_preview()
         self.simulation_status_label.setText('目标已切换；请先运行环境检查。')
+        self._refresh_simulation_sensor_controls()
+        self._sync_preview_bridge()
 
     def _on_simulation_config_changed(self, *_args):
         self._isaacsim_preflight_passed = False
@@ -2238,6 +2436,14 @@ class MainWindow(QMainWindow):
             self.btn_simulation_start.setEnabled(False)
         if hasattr(self, 'simulation_target_combo'):
             self._save_simulation_profile()
+        self._simulation_record_preflight_passed = False
+        self._simulation_inference_preflight_passed = False
+        if hasattr(self, 'training_server_combo'):
+            self._refresh_training_server_combo()
+        if hasattr(self, 'data_output_preview'):
+            self._update_data_output_preview()
+        if hasattr(self, 'btn_inference_start'):
+            self._refresh_simulation_task_buttons()
         if hasattr(self, 'simulation_status_label'):
             self.simulation_status_label.setText('配置已更改，请重新运行环境检查。')
 
@@ -2273,7 +2479,7 @@ class MainWindow(QMainWindow):
             'checking': '正在检查 ROS 2、工作空间和 Isaac Sim…',
             'ready': '环境检查通过，可以启动仿真。',
             'starting': 'Isaac Sim 与 ROS 2 正在启动…',
-            'running': '仿真运行中；传感器和数据采集页面仍未接入仿真。',
+            'running': '仿真核心运行中；可按需创建传感器，再启动遥操作、采集或推理。',
             'stopping': '正在停止仿真进程…',
             'idle': '仿真已停止。',
             'error': '仿真流程异常，请查看运行日志。',
@@ -2300,6 +2506,32 @@ class MainWindow(QMainWindow):
                 'error': '仿真异常 · 真机已锁定',
             }
             self.runtime_mode_status.setText(mode_status.get(state, '仿真未启动 · 真机已锁定'))
+        if hasattr(self, 'sim_sensor_core_status'):
+            if state in {'idle', 'error'}:
+                self._simulation_sensor_ready = False
+                self._simulation_sensor_states.clear()
+                self._simulation_sensor_cleanup_required.clear()
+                for preview in getattr(self, 'sim_sensor_preview_checks', {}).values():
+                    blocker = QSignalBlocker(preview)
+                    preview.setChecked(False)
+                    del blocker
+                self.sim_sensor_core_status.setText(
+                    '仿真已停止。启动核心后，可在此动态创建传感器。'
+                    if state == 'idle' else '仿真核心异常；请先查看仿真运行日志。'
+                )
+            elif state == 'starting':
+                self.sim_sensor_core_status.setText('仿真核心启动中，等待机器人和传感器控制接口…')
+            elif state == 'running' and not self._simulation_sensor_ready:
+                self.sim_sensor_core_status.setText('仿真进程运行中；正在等待机器人传感器控制接口就绪…')
+            self._refresh_simulation_sensor_controls()
+            if state in {'idle', 'error'}:
+                self._sync_preview_bridge()
+            if (
+                state == 'running' and self.runtime_mode == 'simulation'
+                and self.page_stack.currentIndex() == PAGE_SENSORS
+            ):
+                self._refresh_simulation_sensor_status()
+        self._refresh_simulation_task_buttons()
 
     def _on_isaacsim_preflight_finished(self, passed: bool, code: int):
         self._isaacsim_preflight_passed = passed
@@ -2314,9 +2546,362 @@ class MainWindow(QMainWindow):
         self.btn_simulation_stop.setEnabled(False)
         self.btn_simulation_preflight.setEnabled(True)
         self.btn_simulation_start.setEnabled(self._isaacsim_preflight_passed)
+        self._simulation_record_preflight_passed = False
+        self._simulation_inference_preflight_passed = False
+        self._simulation_sensor_refresh_timer.stop()
+        self._simulation_sensor_ready = False
+        self._simulation_sensor_states.clear()
+        self._simulation_sensor_cleanup_required.clear()
+        for preview in getattr(self, 'sim_sensor_preview_checks', {}).values():
+            blocker = QSignalBlocker(preview)
+            preview.setChecked(False)
+            del blocker
+        self._sync_preview_bridge()
+        self._refresh_simulation_sensor_controls()
         self._append_simulation_log(
             '仿真进程已退出。' if code == 0 else f'仿真进程异常退出（退出码 {code}）。'
         )
+        for runner in self._simulation_task_runners():
+            if runner.is_running:
+                runner.stop()
+        self._continue_simulation_shutdown()
+        self._refresh_simulation_task_buttons()
+
+    def _simulation_task_runners(self):
+        return (
+            self.simulation_vr_runner,
+            self.simulation_record_preflight_runner,
+            self.simulation_record_runner,
+            self.simulation_inference_preflight_runner,
+            self.simulation_inference_runner,
+            self.simulation_sensor_runner,
+        )
+
+    def _refresh_simulation_sensor_controls(self):
+        if not hasattr(self, 'sim_sensor_controls'):
+            return
+        active = self.runtime_mode == 'simulation' and self._isaacsim_launch_is_active()
+        task_busy = any(runner.is_running for runner in (
+            self.simulation_record_preflight_runner,
+            self.simulation_record_runner,
+            self.simulation_inference_preflight_runner,
+            self.simulation_inference_runner,
+        ))
+        available = active and self._simulation_sensor_ready and not task_busy
+        request_busy = self.simulation_sensor_runner.is_running
+        local_preview = self.simulation_target_combo.currentData() == 'local'
+        for sensor_id, control in self.sim_sensor_controls.items():
+            state = self._simulation_sensor_states.get(sensor_id, 'inactive')
+            cleanup_required = sensor_id in self._simulation_sensor_cleanup_required
+            control.setEnabled(
+                available and not request_busy and state != 'unavailable'
+            )
+            control.setText(
+                '销毁传感器' if state == 'active' else
+                '重试清理' if cleanup_required else '创建传感器'
+            )
+            preview = self.sim_sensor_preview_checks.get(sensor_id)
+            if preview is not None:
+                if not local_preview and preview.isChecked():
+                    blocker = QSignalBlocker(preview)
+                    preview.setChecked(False)
+                    del blocker
+                preview.setEnabled(
+                    available and not request_busy and state == 'active' and local_preview
+                )
+                preview.setToolTip(
+                    '' if local_preview else
+                    '远程仿真使用 ROS_LOCALHOST_ONLY 隔离；暂不支持跨主机实时预览。'
+                )
+        self.btn_simulation_sensor_refresh.setEnabled(active and not request_busy)
+
+    def _refresh_simulation_sensor_status(self):
+        if (
+            self.runtime_mode != 'simulation'
+            or not self._isaacsim_launch_is_active()
+            or self.simulation_sensor_runner.is_running
+        ):
+            self._refresh_simulation_sensor_controls()
+            return
+        try:
+            config = self._simulation_config()
+            command = IsaacSimCommandBuilder.build_sensor_status(config)
+            self._start_simulation_sensor_request('status', command)
+        except (ValueError, RuntimeError, OSError) as exc:
+            self.sim_sensor_core_status.setText(f'传感器状态检查失败：{exc}')
+            self._append_simulation_log(f'传感器状态检查失败：{exc}')
+        self._refresh_simulation_sensor_controls()
+
+    def _on_simulation_sensor_action(self, sensor_id: str):
+        state = self._simulation_sensor_states.get(sensor_id, 'inactive')
+        action = (
+            'destroy'
+            if state == 'active' or sensor_id in self._simulation_sensor_cleanup_required
+            else 'create'
+        )
+        if (
+            not self._simulation_sensor_ready
+            or not self._isaacsim_launch_is_active()
+            or any(runner.is_running for runner in (
+                self.simulation_record_preflight_runner,
+                self.simulation_record_runner,
+                self.simulation_inference_preflight_runner,
+                self.simulation_inference_runner,
+            ))
+        ):
+            self._refresh_simulation_sensor_controls()
+            return
+        # Sensor topology is part of the recording/inference preflight. Any
+        # lifecycle mutation invalidates a previously passed topology check.
+        self._simulation_record_preflight_passed = False
+        self._simulation_inference_preflight_passed = False
+        self._invalidate_data_preflight()
+        try:
+            command = IsaacSimCommandBuilder.build_sensor_lifecycle(
+                self._simulation_config(), sensor_id, action
+            )
+            self._start_simulation_sensor_request(
+                {'kind': 'lifecycle', 'sensor_id': sensor_id, 'action': action}, command
+            )
+        except (ValueError, RuntimeError, OSError) as exc:
+            self._append_simulation_log(f'传感器 {sensor_id} {action} 失败：{exc}')
+        self._refresh_simulation_sensor_controls()
+
+    def _start_simulation_sensor_request(self, operation, command):
+        if self.simulation_sensor_runner.is_running:
+            return
+        self._simulation_sensor_operation = operation
+        self._simulation_sensor_output = ''
+        self.simulation_sensor_runner.start(self._simulation_task_config(), command)
+        self._refresh_simulation_sensor_controls()
+        self._refresh_simulation_task_buttons()
+
+    def _on_simulation_sensor_output(self, text: str):
+        self._simulation_sensor_output += text
+
+    def _on_simulation_sensor_finished(self, code: int):
+        operation = self._simulation_sensor_operation
+        output = self._simulation_sensor_output.strip()
+        self._simulation_sensor_operation = None
+        self._simulation_sensor_output = ''
+        if code != 0:
+            if isinstance(operation, dict) and operation.get('kind') == 'lifecycle':
+                self._append_simulation_log(
+                    f"传感器 {operation['sensor_id']} {operation['action']} 失败（退出码 {code}）："
+                    f"{output or '控制接口暂不可用'}"
+                )
+            elif not self._simulation_sensor_ready:
+                self.sim_sensor_core_status.setText(
+                    '等待机器人与传感器控制接口就绪…'
+                )
+            self._refresh_simulation_sensor_controls()
+            return
+        try:
+            response = json.loads(output)
+            if not isinstance(response, dict):
+                raise ValueError('控制接口返回格式无效')
+        except (json.JSONDecodeError, ValueError) as exc:
+            self._append_simulation_log(f'传感器控制接口返回无效数据：{exc}')
+            self._refresh_simulation_sensor_controls()
+            return
+
+        catalog_error = str(response.get('error', '')).strip()
+        self._simulation_sensor_ready = bool(response.get('ready')) and not catalog_error
+        if self._simulation_sensor_ready:
+            self.sim_sensor_core_status.setText('仿真核心与传感器生命周期接口就绪 · 可动态创建或销毁传感器')
+            sensors = response.get('sensors', {})
+            for sensor_id, control in self.sim_sensor_controls.items():
+                sensor = sensors.get(sensor_id)
+                if not isinstance(sensor, dict):
+                    self._simulation_sensor_states[sensor_id] = 'unavailable'
+                    self._simulation_sensor_cleanup_required.discard(sensor_id)
+                    self.sim_sensor_status_labels[sensor_id].setText('● 此仿真未提供')
+                    control.setToolTip('当前仿真配置未注册此传感器')
+                    continue
+                state = str(sensor.get('state', 'inactive'))
+                self._simulation_sensor_states[sensor_id] = state
+                if sensor.get('resource_present'):
+                    self._simulation_sensor_cleanup_required.add(sensor_id)
+                else:
+                    self._simulation_sensor_cleanup_required.discard(sensor_id)
+                state_labels = {
+                    'inactive': '● 未创建',
+                    'creating': '● 创建中…',
+                    'active': '● 已创建 · ROS 2 输出中',
+                    'destroying': '● 销毁中…',
+                    'error': (
+                        '● 清理失败 · 可重试销毁'
+                        if sensor.get('resource_present') else '● 创建失败 · 可重试'
+                    ),
+                }
+                error = str(sensor.get('error', '')).strip()
+                self.sim_sensor_status_labels[sensor_id].setText(
+                    state_labels.get(state, f'● {state}')
+                    + (f'：{error}' if error else '')
+                )
+                control.setToolTip(error or '')
+                if state != 'active' and sensor_id in self.sim_sensor_preview_checks:
+                    preview = self.sim_sensor_preview_checks[sensor_id]
+                    blocker = QSignalBlocker(preview)
+                    preview.setChecked(False)
+                    del blocker
+        elif catalog_error:
+            self.sim_sensor_core_status.setText(f'传感器配置不可用：{catalog_error}')
+            for sensor_id, control in self.sim_sensor_controls.items():
+                self._simulation_sensor_states[sensor_id] = 'unavailable'
+                self.sim_sensor_status_labels[sensor_id].setText('● 传感器配置不可用')
+                control.setToolTip(catalog_error)
+        else:
+            self.sim_sensor_core_status.setText(
+                'Isaac Sim 正在运行，等待机器人与传感器生命周期接口就绪。'
+            )
+        self._refresh_simulation_sensor_controls()
+        self._sync_preview_bridge()
+
+    def _simulation_tasks_busy(self) -> bool:
+        return any(runner.is_running for runner in self._simulation_task_runners())
+
+    def _refresh_simulation_task_buttons(self):
+        if not hasattr(self, 'btn_simulation_vr_start'):
+            return
+        simulation_mode = self.runtime_mode == 'simulation'
+        simulation_active = simulation_mode and self._isaacsim_launch_is_active()
+        vr_running = self.simulation_vr_runner.is_running
+        record_running = self.simulation_record_runner.is_running
+        record_checking = self.simulation_record_preflight_runner.is_running
+        inference_running = self.simulation_inference_runner.is_running
+        inference_checking = self.simulation_inference_preflight_runner.is_running
+        sensor_control_busy = self.simulation_sensor_runner.is_running
+        task_busy = (
+            record_running or record_checking or inference_running
+            or inference_checking or sensor_control_busy
+        )
+
+        self.btn_simulation_vr_start.setEnabled(
+            simulation_active and not vr_running and not task_busy
+        )
+        self.btn_simulation_vr_stop.setEnabled(vr_running and not record_running)
+        if hasattr(self, 'btn_data_collection_start'):
+            self.btn_data_collection_start.setEnabled(
+                simulation_active and not record_running and not record_checking
+                and not inference_running and not inference_checking
+            )
+        if hasattr(self, 'data_simulation_preflight_button'):
+            self.data_simulation_preflight_button.setEnabled(
+                simulation_active and not task_busy
+            )
+        if hasattr(self, 'inference_preflight_button'):
+            inference_allowed = (
+                simulation_active and not vr_running and not record_running
+                and not record_checking and not inference_running and not inference_checking
+            )
+            self.inference_preflight_button.setEnabled(inference_allowed)
+            manual_confirmed = all(
+                check.isChecked() for check in self.inference_preflight_checks[2:]
+            ) if hasattr(self, 'inference_preflight_checks') else False
+            self.inference_start_button.setEnabled(
+                inference_allowed and self._simulation_inference_preflight_passed
+                and manual_confirmed
+            )
+            self.inference_stop_button.setEnabled(inference_running)
+        if hasattr(self, 'simulation_vr_status'):
+            if not simulation_mode:
+                status = '仅在仿真模式可启动；不会向真机发送控制指令。'
+            elif not simulation_active:
+                status = '请先启动 Isaac Sim，再启动仿真 VR 遥操作。'
+            elif vr_running:
+                status = 'VR ROS 接收端运行中，等待头显 UDP 位姿；进程运行不代表 Pico 已连接。'
+            else:
+                status = 'Isaac Sim 已运行；可连接 VR 并控制仿真机器人。'
+            self.simulation_vr_status.setText(status)
+        self._refresh_simulation_sensor_controls()
+
+    def _on_simulation_stop(self):
+        if self.runtime_mode != 'simulation':
+            return
+        if not self.isaacsim_runner.is_running:
+            self._append_simulation_log('Isaac Sim 当前没有运行。')
+            return
+        self._simulation_stop_pending = True
+        self._append_simulation_log('正在按安全顺序停止仿真子任务，然后停止 Isaac Sim…')
+        for runner in self._simulation_task_runners():
+            if runner.is_running:
+                runner.stop()
+        self._continue_simulation_shutdown()
+
+    def _continue_simulation_shutdown(self):
+        if not self._simulation_stop_pending:
+            return
+        if self._simulation_tasks_busy():
+            return
+        self._simulation_stop_pending = False
+        if self.isaacsim_runner.is_running:
+            self.isaacsim_runner.stop()
+
+    def _on_simulation_vr_start(self):
+        if self.runtime_mode != 'simulation' or not self._isaacsim_launch_is_active():
+            self._append_simulation_log('请先启动 Isaac Sim，再启动仿真 VR 遥操作。')
+            return
+        if any((
+            self.simulation_record_preflight_runner.is_running,
+            self.simulation_record_runner.is_running,
+            self.simulation_inference_preflight_runner.is_running,
+            self.simulation_inference_runner.is_running,
+        )):
+            self._append_simulation_log('采集或推理任务运行期间不能启动 VR 遥操作。')
+            return
+        try:
+            config = self._simulation_task_config()
+            command = SimulationTaskCommandBuilder.build_vr_teleop(config)
+            self._simulation_vr_output_buffer = ''
+            self._simulation_vr_lan_addresses = []
+            self.simulation_vr_runner.start(config, command)
+        except (ValueError, RuntimeError, OSError) as exc:
+            self._append_simulation_log(f'仿真 VR 遥操作启动失败：{exc}')
+            return
+        self._append_simulation_log(
+            'VR 接收端已启动：请在 Pico 控制应用的“ROS PC IP Address”填写日志列出的同一局域网 IPv4；'
+            'UDP 端口 5100。随后确认左右控制器位姿实时发布，再执行采集检查。'
+        )
+        self._refresh_simulation_task_buttons()
+
+    def _on_simulation_vr_stop(self):
+        if self.simulation_record_runner.is_running:
+            self._append_simulation_log('数据采集中不能停止 VR 控制；请先停止数据采集。')
+            return
+        if self.simulation_vr_runner.is_running:
+            self.simulation_vr_runner.stop()
+            self._append_simulation_log('正在停止仿真 VR 遥操作…')
+        self._refresh_simulation_task_buttons()
+
+    def _on_simulation_control_output(self, text: str):
+        self._simulation_vr_output_buffer += text
+        output_lines = self._simulation_vr_output_buffer.splitlines(keepends=True)
+        self._simulation_vr_output_buffer = ''
+        for output_line in output_lines:
+            if output_line.endswith(('\n', '\r')):
+                for address in _simulation_lan_ipv4_addresses(output_line):
+                    if address not in self._simulation_vr_lan_addresses:
+                        self._simulation_vr_lan_addresses.append(address)
+            else:
+                self._simulation_vr_output_buffer = output_line[-512:]
+        if self._simulation_vr_lan_addresses:
+            candidates = ', '.join(self._simulation_vr_lan_addresses)
+            self.simulation_vr_setup_hint.setText(
+                f'仿真主机局域网 IPv4 候选：{candidates}。请确认 Pico 与该网段可互通，'
+                '并在 Pico 控制应用“ROS PC IP Address”中填写对应地址；遥操作使用 UDP 5100。'
+                '不要填写仅 SSH/Tailscale 可达的地址。'
+            )
+        for line in text.splitlines():
+            self._append_simulation_log(line)
+
+    def _on_simulation_vr_finished(self, code: int):
+        self._append_simulation_log(
+            '仿真 VR 遥操作已停止。' if code in (0, 130, -2)
+            else f'仿真 VR 遥操作退出（退出码 {code}）。'
+        )
+        self._continue_simulation_shutdown()
+        self._refresh_simulation_task_buttons()
 
     def _apply_control_layout(self, vertical: bool):
         self._control_layout_vertical = vertical
@@ -2373,6 +2958,7 @@ class MainWindow(QMainWindow):
         subtitle = QLabel('配置要保存的数据，系统自动检查状态后开始录制。')
         subtitle.setObjectName('pageSubtitle')
         subtitle.setWordWrap(True)
+        self.data_collection_subtitle = subtitle
         root.addWidget(title)
         root.addWidget(subtitle)
 
@@ -2554,10 +3140,12 @@ class MainWindow(QMainWindow):
         form.addWidget(self.edit_data_task, 3, 1, 1, 3)
 
         output_label = QLabel('数据保存父目录')
+        self.data_output_label = output_label
         self.edit_data_output_dir = QLineEdit(os.path.join(_WORKSPACE_DIR, 'datasets'))
         self.edit_data_output_dir.setObjectName('dataOutputDirectory')
         self.edit_data_output_dir.textChanged.connect(self._update_data_output_preview)
         output_button = self._button('…', 'secondary')
+        self.data_output_browse_button = output_button
         output_button.setFixedWidth(36)
         output_button.setToolTip('选择数据保存父目录')
         output_button.setObjectName('dataOutputBrowseButton')
@@ -2737,6 +3325,12 @@ class MainWindow(QMainWindow):
         self.btn_data_collection_start.setEnabled(False)
         self.btn_data_collection_start.setToolTip('满足最低可采集条件或所选传感数据均可读取时启用')
         self.btn_data_collection_start.clicked.connect(self._on_start_data_collection)
+        self.data_simulation_preflight_button = self._button('检查仿真采集', 'secondary')
+        self.data_simulation_preflight_button.setObjectName('simulationDataPreflightButton')
+        self.data_simulation_preflight_button.setVisible(False)
+        self.data_simulation_preflight_button.clicked.connect(
+            lambda: self._on_data_preflight(prepare_runtime=False)
+        )
         self.btn_data_collection_stop = self._button('停止采集', 'danger')
         self.btn_data_collection_stop.setObjectName('dataCollectionStopButton')
         self.btn_data_collection_stop.setEnabled(False)
@@ -2745,6 +3339,7 @@ class MainWindow(QMainWindow):
         self.btn_shutdown_all.setObjectName('shutdownAllButton')
         self.btn_shutdown_all.setToolTip('停止采集、VR、图传、定位、雷达和相机，最后安全停止整机控制')
         self.btn_shutdown_all.clicked.connect(self._on_shutdown_all)
+        actions.addWidget(self.data_simulation_preflight_button)
         actions.addWidget(self.btn_data_collection_start)
         actions.addWidget(self.btn_data_collection_stop)
         actions.addStretch(1)
@@ -3042,6 +3637,8 @@ class MainWindow(QMainWindow):
     def _invalidate_data_preflight(self, *_args):
         if self._process_running(self._proc_data_collection):
             return
+        if self.runtime_mode == 'simulation':
+            self._simulation_record_preflight_passed = False
         self._clear_data_runtime_configs()
         self._reset_data_condition_status()
         self.data_collection_status.setText('设置已更改，等待自动检查')
@@ -3374,7 +3971,11 @@ class MainWindow(QMainWindow):
 
     def _data_collection_dataset_root(self) -> str:
         """Return the final dataset directory selected by the GUI."""
-        parent_dir = os.path.expanduser(self.edit_data_output_dir.text().strip())
+        parent_dir = (
+            self.sim_dataset_root_edit.text().strip()
+            if self.runtime_mode == 'simulation'
+            else os.path.expanduser(self.edit_data_output_dir.text().strip())
+        )
         dataset_name = self._dataset_directory_name(self.edit_data_repo.text())
         return os.path.join(parent_dir, dataset_name) if dataset_name else parent_dir
 
@@ -3383,9 +3984,8 @@ class MainWindow(QMainWindow):
             return
         dataset_name = self._dataset_directory_name(self.edit_data_repo.text())
         if dataset_name:
-            self.data_output_preview.setText(
-                f'最终保存目录：{self._data_collection_dataset_root()}'
-            )
+            prefix = '仿真主机保存目录：' if self.runtime_mode == 'simulation' else '最终保存目录：'
+            self.data_output_preview.setText(f'{prefix}{self._data_collection_dataset_root()}')
         else:
             self.data_output_preview.setText('请输入数据集名称以确定最终保存目录。')
 
@@ -3421,7 +4021,88 @@ class MainWindow(QMainWindow):
         total = self.spin_data_episodes.value() if hasattr(self, 'spin_data_episodes') else 0
         self._set_data_collection_progress(saved=0, current=0, total=total)
 
+    def _isaacsim_launch_is_active(self) -> bool:
+        return (
+            self.isaacsim_runner.is_running
+            and getattr(self.isaacsim_runner, 'operation', 'launch') == 'launch'
+        )
+
+    def _simulation_vla_path(self, path: str) -> str:
+        return SimulationTaskCommandBuilder.map_vla_workspace_path(
+            path,
+            self.sim_vla_workspace_edit.text().strip(),
+        )
+
+    def _on_simulation_data_preflight(self) -> bool:
+        self._simulation_record_preflight_passed = False
+        if not self._isaacsim_launch_is_active():
+            self._simulation_record_start_pending = False
+            self.data_collection_status.setText('请先在仿真控制页启动 Isaac Sim。')
+            self.btn_data_collection_start.setEnabled(False)
+            return False
+        if self.simulation_record_preflight_runner.is_running:
+            return False
+        try:
+            config = self._simulation_task_config()
+            command = SimulationTaskCommandBuilder.build_record_preflight(
+                config,
+                schema_path=self._simulation_vla_path(self.edit_data_schema.text()),
+                camera_path=self._simulation_vla_path(self.edit_data_camera.text()),
+                dataset_path=self._data_collection_dataset_root(),
+            )
+        except (ValueError, OSError) as exc:
+            self._simulation_record_start_pending = False
+            self.data_collection_status.setText(f'仿真采集配置无效：{exc}')
+            self._append_data_collection_log(f'[仿真检查] {exc}')
+            self.btn_data_collection_start.setEnabled(False)
+            return False
+        self.data_config_card.setEnabled(False)
+        self.data_collection_status.setText('正在检查仿真传感器、关节/定位数据，以及左右 Pico 控制器的实时位姿…')
+        self.data_simulation_preflight_button.setEnabled(False)
+        self.btn_data_collection_start.setEnabled(False)
+        self._append_data_collection_log('[仿真检查] 正在远程检查 LeRobot、配置文件和 ROS 话题…')
+        try:
+            self.simulation_record_preflight_runner.start(config, command)
+        except (RuntimeError, OSError) as exc:
+            self._simulation_record_start_pending = False
+            self.data_config_card.setEnabled(True)
+            self.data_simulation_preflight_button.setEnabled(True)
+            self.data_collection_status.setText(f'仿真采集检查未启动：{exc}')
+            self._append_data_collection_log(f'[仿真检查] 未启动：{exc}')
+        return False
+
+    def _on_simulation_record_preflight_output(self, text: str):
+        self._append_data_collection_log(text.rstrip())
+
+    def _on_simulation_record_preflight_finished(self, code: int):
+        self.data_config_card.setEnabled(True)
+        self.data_simulation_preflight_button.setEnabled(True)
+        passed = code == 0
+        self._simulation_record_preflight_passed = passed
+        self._set_data_condition_state('schema', passed)
+        self._set_data_condition_state('wholebody', passed)
+        self._set_data_condition_state('camera', passed)
+        self._set_data_condition_state('tactile', None)
+        self.data_collection_status.setText(
+            '仿真采集检查通过。开始后 60 秒连接窗口内请抓握左右手柄，并确认头部、升降和底盘控制流已启动。' if passed
+            else f'仿真采集检查失败（退出码 {code}）；请查看下方日志，确认左右 Pico 位姿以及双臂、头部、升降、底盘动作话题均有实时数据。若缺 Pico 位姿，请在 Pico 控制应用的“ROS PC IP Address”填入仿真日志显示的同一局域网 IPv4（UDP 5100）。'
+        )
+        self._append_data_collection_log(
+            '仿真采集检查通过。' if passed else f'仿真采集检查未通过（退出码 {code}）。'
+        )
+        self.btn_data_collection_start.setEnabled(
+            passed and not self._process_running(self._proc_data_collection)
+        )
+        if self._simulation_record_start_pending:
+            self._simulation_record_start_pending = False
+            if passed:
+                self._begin_simulation_data_collection()
+        self._continue_simulation_shutdown()
+        self._refresh_simulation_task_buttons()
+
     def _on_data_preflight(self, prepare_runtime: bool = True, topics: set[str] | None = None):
+        if self.runtime_mode == 'simulation':
+            return self._on_simulation_data_preflight()
         errors = []
         schema_path = self.edit_data_schema.text().strip()
         camera_path = self.edit_data_camera.text().strip()
@@ -3656,6 +4337,16 @@ class MainWindow(QMainWindow):
         if self._process_running(self._proc_data_collection):
             self.data_collection_status.setText('数据采集已在运行中。')
             return
+        if self.runtime_mode == 'simulation':
+            if self.simulation_inference_runner.is_running:
+                self.data_collection_status.setText('请先停止当前仿真推理任务。')
+                return
+            if self._simulation_record_preflight_passed:
+                self._begin_simulation_data_collection()
+            else:
+                self._simulation_record_start_pending = True
+                self._on_simulation_data_preflight()
+            return
         if not self._on_data_preflight():
             return
         if not self._confirm_and_prepare_data_collection_target():
@@ -3691,7 +4382,83 @@ class MainWindow(QMainWindow):
             f'数据采集已启动 (PID: {proc.processId()})。'
         )
 
+    def _begin_simulation_data_collection(self):
+        if self._process_running(self._proc_data_collection):
+            return
+        try:
+            config = self._simulation_task_config()
+            command = SimulationTaskCommandBuilder.build_record(
+                config,
+                schema_path=self._simulation_vla_path(self.edit_data_schema.text()),
+                camera_path=self._simulation_vla_path(self.edit_data_camera.text()),
+                dataset_repo_id=self.edit_data_repo.text().strip(),
+                dataset_path=self._data_collection_dataset_root(),
+                task=self.edit_data_task.text(),
+                episodes=self.spin_data_episodes.value(),
+                fps=self.spin_data_fps.value(),
+                episode_time_s=self.spin_data_episode_time.value(),
+                reset_time_s=self.spin_data_reset_time.value(),
+            )
+        except (ValueError, OSError) as exc:
+            self.data_collection_status.setText(f'仿真采集配置无效：{exc}')
+            self._append_data_collection_log(f'[仿真采集] {exc}')
+            return
+        self.data_collection_log.clear()
+        self._set_data_collection_progress(
+            saved=0, current=1, total=self.spin_data_episodes.value(), phase='正在启动'
+        )
+        self._simulation_record_stop_requested = False
+        self._append_data_collection_log(
+            f'[仿真采集] 目标：{self.simulation_target_combo.currentText()}；'
+            f'数据目录：{self._data_collection_dataset_root()}'
+        )
+        self._append_data_collection_log(
+            '确认使用仿真 VR 控制；采集进程只记录动作，不向真机发送指令。'
+        )
+        try:
+            self.simulation_record_runner.start(config, command)
+        except (RuntimeError, OSError) as exc:
+            self.data_collection_status.setText(f'仿真采集未启动：{exc}')
+            self._append_data_collection_log(f'[仿真采集] 启动失败：{exc}')
+            return
+        self._proc_data_collection = self.simulation_record_runner.process
+        self._set_data_collection_running_ui(True)
+        self.data_collection_status.setText(
+            '正在等待 VLA 遥操作动作流（最长 60 秒）· 抓握左右手柄，并确认头部、升降和底盘控制已启动。'
+        )
+        self._append_data_collection_log('[仿真采集] LeRobot 录制进程已启动。')
+
+    def _on_simulation_record_output(self, text: str):
+        for line in text.splitlines():
+            self._append_data_collection_log(line)
+            self._append_log(line)
+            self._update_data_collection_progress_from_output(line)
+
+    def _on_simulation_record_finished(self, code: int):
+        stopped = self._simulation_record_stop_requested or code in (130, -2)
+        message = (
+            '仿真数据采集已停止；已保存回合保留。' if stopped
+            else '仿真数据采集已完成。' if code == 0
+            else f'仿真数据采集失败（退出码 {code}），请检查采集日志。'
+        )
+        self._simulation_record_stop_requested = False
+        self._proc_data_collection = None
+        self.data_collection_status.setText(message)
+        self._set_data_collection_progress(phase='已结束')
+        self._append_data_collection_log(message)
+        self._set_data_collection_running_ui(False, start_enabled=self._simulation_record_preflight_passed)
+        self._continue_simulation_shutdown()
+        self._refresh_simulation_task_buttons()
+        if self._shutdown_all_pending:
+            QTimer.singleShot(0, self._continue_shutdown_all)
+
     def _on_stop_data_collection(self):
+        if self.runtime_mode == 'simulation' and self.simulation_record_runner.is_running:
+            self._simulation_record_stop_requested = True
+            self.data_collection_status.setText('正在停止仿真数据采集…')
+            self.btn_data_collection_stop.setEnabled(False)
+            self.simulation_record_runner.stop()
+            return
         if not self._process_running(self._proc_data_collection):
             self.data_collection_status.setText('数据采集未在运行。')
             self.btn_data_collection_stop.setEnabled(False)
@@ -3709,6 +4476,10 @@ class MainWindow(QMainWindow):
         QTimer.singleShot(FORCE_STOP_TIMEOUT_MS, self._force_kill_data_collection)
 
     def _force_kill_data_collection(self):
+        if self.runtime_mode == 'simulation' and self.simulation_record_runner.is_running:
+            self._append_data_collection_log('仿真采集进程未响应中断，正在请求强制停止。')
+            self.simulation_record_runner.force_stop()
+            return
         if self._process_running(self._proc_data_collection):
             self._append_data_collection_log('采集进程未响应 SIGINT，正在强制终止。')
             pid = self._proc_data_collection.processId()
@@ -3817,7 +4588,7 @@ class MainWindow(QMainWindow):
         title.setObjectName('pageTitle')
         title.setFont(QFont('Sans', 22, QFont.Bold))
         root.addWidget(title)
-        subtitle = QLabel('选择并检查 LeRobot 运行环境后，可上传数据集、启动训练、停止任务并下载训练产物。')
+        subtitle = QLabel('检查目标训练环境后，可上传本机数据，也可从仿真主机流式复制数据集到当前训练机，再启动训练并取回模型。')
         subtitle.setObjectName('pageSubtitle')
         subtitle.setWordWrap(True)
         root.addWidget(subtitle)
@@ -3854,8 +4625,18 @@ class MainWindow(QMainWindow):
         self.training_dataset_edit.setPlaceholderText('选择已整理好的 LeRobot 数据集目录')
         workflow_layout.addWidget(self.training_dataset_edit, 0, 1, 1, 3)
         choose_dataset = self._button('选择', 'secondary')
+        self.training_dataset_browse_button = choose_dataset
         choose_dataset.clicked.connect(self._choose_training_dataset)
         workflow_layout.addWidget(choose_dataset, 0, 4)
+        self.training_dataset_remote_check = QCheckBox('数据已在训练服务器')
+        self.training_dataset_remote_check.setObjectName('trainingDatasetRemote')
+        self.training_dataset_remote_check.setToolTip(
+            '勾选后将直接使用训练服务器上的路径，不再上传或校验本机目录。'
+        )
+        self.training_dataset_remote_check.toggled.connect(
+            self._on_training_dataset_location_changed
+        )
+        workflow_layout.addWidget(self.training_dataset_remote_check, 0, 5)
         workflow_layout.addWidget(QLabel('数据集 ID'), 1, 0)
         self.training_repo_id_edit = QLineEdit()
         self.training_repo_id_edit.setObjectName('trainingDatasetRepoId')
@@ -3902,12 +4683,28 @@ class MainWindow(QMainWindow):
         self.training_output_edit.setObjectName('trainingOutputPath')
         self.training_output_edit.setPlaceholderText('本地或服务器上的训练输出目录')
         workflow_layout.addWidget(self.training_output_edit, 6, 1, 1, 4)
+        self.btn_training_use_sim_dataset = self._button('使用仿真采集数据', 'secondary')
+        self.btn_training_use_sim_dataset.setObjectName('trainingUseSimulationDatasetButton')
+        self.btn_training_use_sim_dataset.setToolTip(
+            '切换到当前仿真主机作为训练环境，并直接读取刚采集的数据集。'
+        )
+        self.btn_training_use_sim_dataset.clicked.connect(self._use_simulation_dataset_for_training)
+        workflow_layout.addWidget(self.btn_training_use_sim_dataset, 6, 5)
         root.addWidget(workflow_card)
 
         action_card = QGroupBox('操作')
         action_layout = QHBoxLayout(action_card)
         self.btn_training_upload = self._button('上传数据', 'secondary')
         self.btn_training_upload.clicked.connect(self._upload_training_dataset)
+        self.btn_training_transfer_sim_dataset = self._button('复制仿真数据到训练机', 'secondary')
+        self.btn_training_transfer_sim_dataset.setObjectName('trainingTransferSimulationDatasetButton')
+        self.btn_training_transfer_sim_dataset.setVisible(False)
+        self.btn_training_transfer_sim_dataset.setToolTip(
+            '将仿真主机上的完整 LeRobot 数据集通过本机 SSH 管道复制到当前远程训练机；不占用本机磁盘，目标已存在时拒绝覆盖。'
+        )
+        self.btn_training_transfer_sim_dataset.clicked.connect(
+            self._transfer_simulation_dataset_to_training_server
+        )
         self.btn_training_env = self._button('检查环境', 'secondary')
         self.btn_training_env.clicked.connect(self._check_training_environment)
         self.btn_training_start = self._button('开始训练', 'primary')
@@ -3916,7 +4713,8 @@ class MainWindow(QMainWindow):
         self.btn_training_stop.clicked.connect(self._stop_training)
         self.btn_training_download = self._button('下载模型', 'secondary')
         self.btn_training_download.clicked.connect(self._download_training_model)
-        for button in (self.btn_training_upload, self.btn_training_env, self.btn_training_start,
+        for button in (self.btn_training_upload, self.btn_training_transfer_sim_dataset,
+                       self.btn_training_env, self.btn_training_start,
                        self.btn_training_stop, self.btn_training_download):
             action_layout.addWidget(button)
         root.addWidget(action_card)
@@ -3931,6 +4729,7 @@ class MainWindow(QMainWindow):
         )
         root.addWidget(training_log_card, 1)
         self._on_training_model_changed(self.training_model_combo.currentText())
+        self._on_training_dataset_location_changed(self.training_dataset_remote_check.isChecked())
         self._set_training_controls_enabled(False)
         self._refresh_training_server_combo()
         return page
@@ -3959,6 +4758,7 @@ class MainWindow(QMainWindow):
         root.addWidget(header)
 
         model_card = QGroupBox('模型与检查点')
+        self.inference_model_card = model_card
         model_card.setObjectName('inferenceModelCard')
         model_layout = QGridLayout(model_card)
         model_layout.setHorizontalSpacing(10)
@@ -3966,9 +4766,12 @@ class MainWindow(QMainWindow):
         model_layout.addWidget(QLabel('LeRobot pretrained_model 目录'), 0, 0)
         self.inference_model_path_edit = QLineEdit()
         self.inference_model_path_edit.setObjectName('inferenceModelPath')
-        self.inference_model_path_edit.setPlaceholderText('选择包含 config.json 和模型权重的 checkpoint/pretrained_model')
+        self.inference_model_path_edit.setPlaceholderText(
+            '仿真模式填写仿真主机上的绝对 checkpoint/pretrained_model 路径'
+        )
         model_layout.addWidget(self.inference_model_path_edit, 0, 1)
         model_browse = self._button('选择目录', 'secondary')
+        self.inference_model_browse_button = model_browse
         model_browse.setObjectName('inferenceModelBrowseButton')
         model_browse.clicked.connect(self._choose_inference_model)
         model_layout.addWidget(model_browse, 0, 2)
@@ -3976,13 +4779,14 @@ class MainWindow(QMainWindow):
         model_type_label.setObjectName('inferenceDetectedModel')
         model_type_label.setWordWrap(True)
         model_layout.addWidget(model_type_label, 1, 0, 1, 3)
-        model_hint = QLabel('至少应包含 config.json 与模型权重；远程异步时，策略主机也必须能访问同一绝对路径。')
+        model_hint = QLabel('检查点必须位于当前仿真目标上，并至少包含 config.json 与模型权重。')
         model_hint.setObjectName('inferenceHint')
         model_hint.setWordWrap(True)
         model_layout.addWidget(model_hint, 2, 0, 1, 3)
         root.addWidget(model_card)
 
         topology_card = QGroupBox('推理运行位置')
+        self.inference_topology_card = topology_card
         topology_card.setObjectName('inferenceTopologyCard')
         topology_layout = QGridLayout(topology_card)
         topology_layout.setHorizontalSpacing(10)
@@ -4020,12 +4824,16 @@ class MainWindow(QMainWindow):
         self._on_inference_topology_changed(self.inference_topology_combo.currentIndex())
 
         inputs_card = QGroupBox('机器人输入与相机')
+        self.inference_inputs_card = inputs_card
         inputs_card.setObjectName('inferenceInputsCard')
         inputs_layout = QGridLayout(inputs_card)
         inputs_layout.setHorizontalSpacing(10)
         inputs_layout.setVerticalSpacing(8)
         inputs_layout.addWidget(QLabel('Schema 配置'), 0, 0)
-        self.inference_schema_edit = QLineEdit()
+        self.inference_schema_edit = QLineEdit(os.path.join(
+            _WORKSPACE_DIR, 'src', 'openflex_vla', 'config', 'schemas',
+            'chassis_lio_act_vel_base.yaml',
+        ))
         self.inference_schema_edit.setObjectName('inferenceSchemaPath')
         self.inference_schema_edit.setPlaceholderText('选择与训练时完全一致的 schema YAML')
         inputs_layout.addWidget(self.inference_schema_edit, 0, 1)
@@ -4047,6 +4855,7 @@ class MainWindow(QMainWindow):
         root.addWidget(inputs_card)
 
         task_card = QGroupBox('任务与评估')
+        self.inference_task_card = task_card
         task_card.setObjectName('inferenceTaskCard')
         task_layout = QGridLayout(task_card)
         task_layout.setHorizontalSpacing(10)
@@ -4089,19 +4898,21 @@ class MainWindow(QMainWindow):
         task_layout.addWidget(self.inference_push_checkbox, 3, 2, 1, 4)
         root.addWidget(task_card)
 
-        preflight_card = QGroupBox('运行前确认（人工确认项）')
+        preflight_card = QGroupBox('运行前检查与安全确认')
         preflight_card.setObjectName('inferencePreflightCard')
         preflight_layout = QVBoxLayout(preflight_card)
-        preflight_note = QLabel('这些是安全与配置确认，不代表系统已自动检测机器人状态。')
+        preflight_note = QLabel(
+            '系统会自动检查模型文件、运行依赖和仿真观测话题；机器人姿态与模型/任务匹配由操作人员确认。'
+        )
         preflight_note.setObjectName('inferenceHint')
         preflight_note.setWordWrap(True)
         preflight_layout.addWidget(preflight_note)
         self.inference_preflight_checks = []
         for name, text in (
-            ('inferenceCheckRecord', 'wholebody_vla_record.launch.py 已运行，所需传感器数据可用'),
-            ('inferenceCheckTeleop', 'wholebody_vr_teleop.launch.py 已关闭，控制权不会冲突'),
-            ('inferenceCheckPose', '机器人已处于安全初始姿态，周围区域安全'),
-            ('inferenceCheckSchema', 'Schema、相机和任务定义与训练配置一致'),
+            ('inferenceCheckRecord', '已检查：仿真观测话题可用（自动）'),
+            ('inferenceCheckTeleop', '已检查：仿真遥操作与采集未运行（自动）'),
+            ('inferenceCheckPose', '已确认：机器人处于安全初始姿态，仿真场景周围安全'),
+            ('inferenceCheckSchema', '已确认：模型、任务指令、Schema 与数据集 ID 相匹配'),
         ):
             check = QCheckBox(text)
             check.setObjectName(name)
@@ -4112,7 +4923,9 @@ class MainWindow(QMainWindow):
         runtime_card = QGroupBox('运行状态')
         runtime_card.setObjectName('inferenceRuntimeCard')
         runtime_layout = QVBoxLayout(runtime_card)
-        self.inference_runtime_status = QLabel('推理执行器尚未接入；环境检查、启动和停止目前不可用。')
+        self.inference_runtime_status = QLabel(
+            '仿真模式提供同步推理：策略与机器人在当前 Isaac Sim 目标上运行。'
+        )
         self.inference_runtime_status.setObjectName('inferenceRuntimeStatus')
         self.inference_runtime_status.setWordWrap(True)
         runtime_layout.addWidget(self.inference_runtime_status)
@@ -4125,19 +4938,230 @@ class MainWindow(QMainWindow):
         self.inference_stop_button.setObjectName('inferenceStopButton')
         for button in (self.inference_preflight_button, self.inference_start_button, self.inference_stop_button):
             button.setEnabled(False)
-            button.setToolTip('推理执行器尚未接入，当前版本不会启动机器人或模型进程。')
             runtime_actions.addWidget(button)
+        self.inference_preflight_button.clicked.connect(self._on_simulation_inference_preflight)
+        self.inference_start_button.clicked.connect(self._on_start_simulation_inference)
+        self.inference_stop_button.clicked.connect(self._on_stop_simulation_inference)
+        for check in self.inference_preflight_checks:
+            check.toggled.connect(self._on_inference_confirmation_changed)
         runtime_actions.addStretch(1)
         runtime_layout.addLayout(runtime_actions)
         root.addWidget(runtime_card)
 
         log_card, self.inference_log, _ = self._build_log_panel(
             '推理日志', 'inferenceLogCard', 'inferenceLog',
-            '推理执行器接入后，检查结果、策略进程和机器人执行输出会显示在这里。',
+            '仿真环境检查、策略进程与评估数据集输出会显示在这里。',
         )
-        self.inference_log.append('[界面] 推理配置页已就绪；执行器未接入，未启动任何任务。')
+        self.inference_log.append('[界面] 推理页已就绪；真机模式下不会启动推理。')
         root.addWidget(log_card, 1)
+        for widget in (
+            self.inference_model_path_edit, self.inference_schema_edit,
+            self.inference_camera_edit, self.inference_task_edit,
+            self.inference_dataset_edit,
+        ):
+            widget.textChanged.connect(self._invalidate_simulation_inference_preflight)
+        for widget in (
+            self.inference_fps_spin, self.inference_episode_time_spin,
+            self.inference_episodes_spin, self.inference_device_combo,
+            self.inference_push_checkbox,
+        ):
+            signal = getattr(widget, 'valueChanged', None) or getattr(widget, 'currentIndexChanged', None) or getattr(widget, 'toggled', None)
+            if signal is not None:
+                signal.connect(self._invalidate_simulation_inference_preflight)
+        self._configure_inference_runtime_mode(self.runtime_mode == 'simulation')
         return page
+
+    def _configure_inference_runtime_mode(self, simulation: bool):
+        topology = self.inference_topology_combo
+        topology.blockSignals(True)
+        model = topology.model()
+        for index in range(topology.count()):
+            item = model.item(index)
+            if item is None:
+                continue
+            topology_id = topology.itemData(index)
+            if simulation and topology_id == 'sync_local':
+                item.setText('仿真端同步 · 策略与机器人同机')
+                item.setEnabled(True)
+            elif simulation:
+                item.setText(
+                    '本机异步（尚未接入仿真执行器）'
+                    if topology_id == 'async_local'
+                    else '远程异步（尚未接入仿真执行器）'
+                )
+                item.setEnabled(False)
+            else:
+                item.setText({
+                    'sync_local': '本机同步 · 策略与机器人在同一台机器',
+                    'async_local': '本机异步 · 同机客户端与策略服务',
+                    'async_remote': '远程异步 · 机器人连接另一台策略主机',
+                }.get(topology_id, topology.itemText(index)))
+                item.setEnabled(False)
+        topology.setCurrentIndex(0)
+        topology.blockSignals(False)
+        self.inference_model_browse_button.setVisible(not simulation)
+        self.inference_server_host_edit.setVisible(not simulation and topology.currentData() != 'sync_local')
+        self.inference_server_host_label.setVisible(not simulation and topology.currentData() != 'sync_local')
+        self.inference_server_port_spin.setVisible(not simulation and topology.currentData() != 'sync_local')
+        self.inference_server_port_label.setVisible(not simulation and topology.currentData() != 'sync_local')
+        self.inference_runtime_status.setText(
+            '仿真模式：仅开放仿真主机上的同步推理；策略与 Isaac Sim 共用 ROS Domain。'
+            if simulation else
+            '当前推理执行器仅接入仿真；切换到仿真模式并启动 Isaac Sim 后可运行。'
+        )
+        for index, check in enumerate(self.inference_preflight_checks):
+            check.setChecked(False)
+            check.setEnabled(simulation and index >= 2)
+        self._simulation_inference_preflight_passed = False
+        self._refresh_simulation_task_buttons()
+
+    def _invalidate_simulation_inference_preflight(self, *_args):
+        if not hasattr(self, 'inference_preflight_checks'):
+            return
+        self._simulation_inference_preflight_passed = False
+        simulation = self.runtime_mode == 'simulation'
+        for index, check in enumerate(self.inference_preflight_checks):
+            check.blockSignals(True)
+            check.setChecked(False)
+            check.setEnabled(simulation and index >= 2)
+            check.blockSignals(False)
+        self._refresh_simulation_task_buttons()
+
+    def _on_inference_confirmation_changed(self, _checked: bool):
+        self._refresh_simulation_task_buttons()
+
+    def _set_simulation_inference_config_enabled(self, enabled: bool):
+        for card_name in (
+            'inference_model_card', 'inference_topology_card',
+            'inference_inputs_card', 'inference_task_card',
+        ):
+            card = getattr(self, card_name, None)
+            if card is not None:
+                card.setEnabled(enabled)
+
+    def _on_simulation_inference_preflight(self):
+        if self.runtime_mode != 'simulation' or not self._isaacsim_launch_is_active():
+            self.inference_runtime_status.setText('请先在仿真控制页启动 Isaac Sim。')
+            return
+        if self.simulation_vr_runner.is_running or self.simulation_record_runner.is_running:
+            self.inference_runtime_status.setText('请先停止仿真 VR 遥操作和数据采集，再检查推理。')
+            return
+        self._simulation_inference_preflight_passed = False
+        try:
+            config = self._simulation_task_config()
+            command = SimulationTaskCommandBuilder.build_inference_preflight(
+                config,
+                model_path=self.inference_model_path_edit.text(),
+                schema_path=self._simulation_vla_path(self.inference_schema_edit.text()),
+                camera_path=self._simulation_vla_path(self.inference_camera_edit.text()),
+                device={0: 'auto', 1: 'cpu', 2: 'cuda'}.get(
+                    self.inference_device_combo.currentIndex(), 'auto'
+                ),
+            )
+        except (ValueError, OSError) as exc:
+            self.inference_runtime_status.setText(f'推理检查配置无效：{exc}')
+            self.inference_log.append(f'[仿真检查] {exc}')
+            self._refresh_simulation_task_buttons()
+            return
+        self._invalidate_simulation_inference_preflight()
+        self._set_simulation_inference_config_enabled(False)
+        self.inference_runtime_status.setText('正在仿真主机检查模型、观测话题与 LeRobot 环境…')
+        self.inference_log.append('[仿真检查] 正在检查 checkpoint、配置、依赖和 ROS 话题…')
+        try:
+            self.simulation_inference_preflight_runner.start(config, command)
+        except (RuntimeError, OSError) as exc:
+            self._set_simulation_inference_config_enabled(True)
+            self.inference_runtime_status.setText(f'推理检查未启动：{exc}')
+            self.inference_log.append(f'[仿真检查] 未启动：{exc}')
+        self._refresh_simulation_task_buttons()
+
+    def _on_simulation_inference_preflight_output(self, text: str):
+        for line in text.splitlines():
+            self.inference_log.append(line)
+
+    def _on_simulation_inference_preflight_finished(self, code: int):
+        self._set_simulation_inference_config_enabled(True)
+        passed = code == 0 and self.runtime_mode == 'simulation' and self._isaacsim_launch_is_active()
+        self._simulation_inference_preflight_passed = passed
+        for index, check in enumerate(self.inference_preflight_checks[:2]):
+            check.blockSignals(True)
+            check.setChecked(passed)
+            check.setEnabled(False)
+            check.blockSignals(False)
+        self.inference_runtime_status.setText(
+            '仿真推理检查通过；确认安全姿态与模型/任务匹配后即可开始。'
+            if passed else f'仿真推理检查失败（退出码 {code}），请检查日志并修正配置。'
+        )
+        self.inference_log.append(
+            '仿真推理检查通过。' if passed else f'仿真推理检查未通过（退出码 {code}）。'
+        )
+        self._continue_simulation_shutdown()
+        self._refresh_simulation_task_buttons()
+
+    def _on_start_simulation_inference(self):
+        if self.runtime_mode != 'simulation' or not self._isaacsim_launch_is_active():
+            self.inference_runtime_status.setText('请先在仿真控制页启动 Isaac Sim。')
+            return
+        if not self._simulation_inference_preflight_passed or not all(
+            check.isChecked() for check in self.inference_preflight_checks
+        ):
+            self.inference_runtime_status.setText('请先通过运行前检查并完成安全确认。')
+            return
+        if self.simulation_vr_runner.is_running or self.simulation_record_runner.is_running:
+            self.inference_runtime_status.setText('请停止 VR 遥操作和数据采集后再开始推理。')
+            return
+        try:
+            config = self._simulation_task_config()
+            device = {0: 'auto', 1: 'cpu', 2: 'cuda'}.get(
+                self.inference_device_combo.currentIndex(), 'auto'
+            )
+            command = SimulationTaskCommandBuilder.build_inference(
+                config,
+                model_path=self.inference_model_path_edit.text(),
+                schema_path=self._simulation_vla_path(self.inference_schema_edit.text()),
+                camera_path=self._simulation_vla_path(self.inference_camera_edit.text()),
+                dataset_repo_id=self.inference_dataset_edit.text(),
+                task=self.inference_task_edit.text(),
+                fps=self.inference_fps_spin.value(),
+                episode_time_s=self.inference_episode_time_spin.value(),
+                episodes=self.inference_episodes_spin.value(),
+                device=device,
+                push_to_hub=self.inference_push_checkbox.isChecked(),
+            )
+            self._set_simulation_inference_config_enabled(False)
+            self.simulation_inference_runner.start(config, command)
+        except (ValueError, RuntimeError, OSError) as exc:
+            self._set_simulation_inference_config_enabled(True)
+            self.inference_runtime_status.setText(f'推理未启动：{exc}')
+            self.inference_log.append(f'[仿真推理] 启动失败：{exc}')
+            return
+        self.inference_runtime_status.setText('仿真同步推理运行中；可使用停止按钮安全结束。')
+        self.inference_log.append(
+            f'[仿真推理] 已启动；评估数据集将写入 {self.sim_dataset_root_edit.text().strip()}'
+        )
+        self._refresh_simulation_task_buttons()
+
+    def _on_simulation_inference_output(self, text: str):
+        self.inference_log.moveCursor(QTextCursor.End)
+        self.inference_log.insertPlainText(text)
+        self.inference_log.ensureCursorVisible()
+
+    def _on_simulation_inference_finished(self, code: int):
+        self._set_simulation_inference_config_enabled(True)
+        self.inference_runtime_status.setText(
+            '仿真推理已停止。' if code in (0, 130, -2)
+            else f'仿真推理失败或退出（退出码 {code}）；请检查日志。'
+        )
+        self.inference_log.append(self.inference_runtime_status.text())
+        self._continue_simulation_shutdown()
+        self._refresh_simulation_task_buttons()
+
+    def _on_stop_simulation_inference(self):
+        if not self.simulation_inference_runner.is_running:
+            return
+        self.inference_runtime_status.setText('正在停止仿真推理…')
+        self.simulation_inference_runner.stop()
+        self._refresh_simulation_task_buttons()
 
     def _on_inference_topology_changed(self, index: int):
         topology = self.inference_topology_combo.itemData(index)
@@ -4188,8 +5212,105 @@ class MainWindow(QMainWindow):
         self.training_server_combo.addItem('本机', {'name': '本机', 'local': True})
         for server in self._training_servers:
             self.training_server_combo.addItem(server['name'], server)
+        simulation_index = -1
+        if self.runtime_mode == 'simulation':
+            simulation_server = self._simulation_training_server()
+            if simulation_server and not simulation_server.get('local'):
+                self.training_server_combo.addItem(simulation_server['name'], simulation_server)
+                simulation_index = self.training_server_combo.count() - 1
+        self.training_server_combo.setCurrentIndex(
+            simulation_index if simulation_index >= 0 else 0
+        )
         self.training_server_combo.blockSignals(False)
         self._on_training_server_changed(self.training_server_combo.currentIndex())
+
+    def _simulation_training_server(self) -> dict:
+        config = self._simulation_config()
+        if config.local:
+            return {'name': '本机', 'local': True}
+        return {
+            'name': f'仿真目标 · {self.simulation_target_combo.currentText()}',
+            'host': config.host,
+            'port': config.port,
+            'user': config.user,
+            'key_path': config.key_path,
+            'remote_root': self.sim_dataset_root_edit.text().strip(),
+            'python': self.sim_lerobot_python_edit.text().strip(),
+            'environment': '',
+        }
+
+    def _on_training_dataset_location_changed(self, remote: bool):
+        if not hasattr(self, 'training_dataset_edit'):
+            return
+        self.training_dataset_edit.setPlaceholderText(
+            '填写训练服务器上的 LeRobot 数据集绝对路径'
+            if remote else '选择已整理好的 LeRobot 数据集目录'
+        )
+        if hasattr(self, 'training_dataset_browse_button'):
+            self.training_dataset_browse_button.setEnabled(
+                not remote and self._training_process is None
+            )
+        if hasattr(self, 'btn_training_upload'):
+            self.btn_training_upload.setEnabled(
+                not remote and self._training_connected and self._training_process is None
+            )
+
+    def _use_simulation_dataset_for_training(self):
+        if self.runtime_mode != 'simulation':
+            self.training_log.append('请先切换到仿真模式，再导入仿真采集数据。')
+            return
+        try:
+            server = self._simulation_training_server()
+            dataset_path = self._data_collection_dataset_root()
+        except (ValueError, OSError) as exc:
+            self.training_log.append(f'[仿真数据集] {exc}')
+            return
+        if not dataset_path or not self._dataset_directory_name(self.edit_data_repo.text()):
+            self.training_log.append('[仿真数据集] 请先在数据采集页设置数据集 ID。')
+            return
+        server_index = self.training_server_combo.findData(server)
+        if server_index < 0:
+            self.training_server_combo.addItem(server['name'], server)
+            server_index = self.training_server_combo.count() - 1
+        self.training_server_combo.setCurrentIndex(server_index)
+        remote = not bool(server.get('local'))
+        self.training_dataset_remote_check.setChecked(remote)
+        self.training_dataset_edit.setText(dataset_path)
+        self.training_repo_id_edit.setText(self.edit_data_repo.text().strip())
+        self.training_log.append(
+            f'[仿真数据集] 已选择 {server["name"]}，训练数据：{dataset_path}'
+        )
+
+    def _transfer_simulation_dataset_to_training_server(self):
+        if self.runtime_mode != 'simulation':
+            self.training_log.append('[仿真数据集] 请先切换到仿真模式。')
+            return
+        if not self._training_connected:
+            self.training_log.append('[仿真数据集] 请先连接并检查目标训练服务器。')
+            return
+        if self._training_process is not None:
+            self.training_log.append('[仿真数据集] 当前训练操作尚未结束。')
+            return
+        source_server = self._simulation_training_server()
+        destination_server = self._selected_training_server()
+        repo_id = self.edit_data_repo.text().strip()
+        source_path = self._data_collection_dataset_root()
+        try:
+            destination_path = str(
+                TrainingCommandBuilder._remote_root(destination_server) / repo_id
+            )
+            command = TrainingCommandBuilder.build_remote_transfer(
+                source_server, destination_server, source_path, repo_id
+            )
+        except (ValueError, OSError) as exc:
+            self.training_log.append(f'[仿真数据集] {exc}')
+            return
+        self._pending_simulation_dataset_transfer = (destination_path, repo_id)
+        self.training_log.append(
+            f'[仿真数据集] 正在将 {source_path} 流式复制到 '
+            f'{destination_server.get("name", "训练机")}:{destination_path}；本机不落盘。'
+        )
+        self._start_training_command(command, '复制仿真数据到训练机')
 
     def _selected_training_server(self) -> dict:
         data = self.training_server_combo.currentData()
@@ -4283,6 +5404,37 @@ class MainWindow(QMainWindow):
             )
         if hasattr(self, 'training_server_combo'):
             self.training_server_combo.setEnabled(not busy)
+        if hasattr(self, 'training_dataset_remote_check'):
+            self.training_dataset_remote_check.setEnabled(not busy)
+        if hasattr(self, 'training_dataset_browse_button'):
+            self.training_dataset_browse_button.setEnabled(
+                not busy and not self.training_dataset_remote_check.isChecked()
+            )
+        if hasattr(self, 'btn_training_use_sim_dataset'):
+            self.btn_training_use_sim_dataset.setEnabled(
+                not busy and self.runtime_mode == 'simulation'
+            )
+        if hasattr(self, 'btn_training_transfer_sim_dataset'):
+            target_server = self._selected_training_server()
+            simulation_server = self._simulation_training_server()
+            source_is_remote = not simulation_server.get('local', False)
+            same_endpoint = (
+                str(target_server.get('host', '')).strip().lower()
+                == str(simulation_server.get('host', '')).strip().lower()
+                and str(target_server.get('port', 22)).strip()
+                == str(simulation_server.get('port', 22)).strip()
+            )
+            self.btn_training_transfer_sim_dataset.setEnabled(
+                enabled and self._training_connected and not busy
+                and self.runtime_mode == 'simulation'
+                and source_is_remote and not target_server.get('local', False)
+                and not same_endpoint
+            )
+        if hasattr(self, 'btn_training_upload'):
+            self.btn_training_upload.setEnabled(
+                enabled and self._training_connected and not busy
+                and not self.training_dataset_remote_check.isChecked()
+            )
         if hasattr(self, 'btn_training_server_settings'):
             self.btn_training_server_settings.setEnabled(not busy)
         if hasattr(self, 'btn_training_connect'):
@@ -4412,6 +5564,7 @@ class MainWindow(QMainWindow):
             output_dir=self.training_output_edit.text().strip(),
             pretrained_path=self.training_pretrained_path_edit.text().strip(),
             tokenizer_path=self.training_tokenizer_path_edit.text().strip(),
+            dataset_is_remote=self.training_dataset_remote_check.isChecked(),
         )
 
     def _choose_training_dataset(self):
@@ -4488,8 +5641,18 @@ class MainWindow(QMainWindow):
             self.training_log.append(f'[{action}] 已停止。')
         elif code == 0:
             self.training_log.append(f'[{action}] 完成。')
+            if action == '复制仿真数据到训练机' and self._pending_simulation_dataset_transfer:
+                destination_path, repo_id = self._pending_simulation_dataset_transfer
+                self.training_dataset_edit.setText(destination_path)
+                self.training_repo_id_edit.setText(repo_id)
+                self.training_dataset_remote_check.setChecked(True)
+                self.training_log.append(
+                    f'[训练数据] 已切换到训练机数据集：{destination_path}。现在可运行环境检查后开始训练。'
+                )
         else:
             self.training_log.append(f'[{action}] 失败（退出码 {code}）。')
+        if action == '复制仿真数据到训练机':
+            self._pending_simulation_dataset_transfer = None
         self._set_training_controls_enabled(self._training_connected)
 
     def _upload_training_dataset(self):
@@ -4509,7 +5672,8 @@ class MainWindow(QMainWindow):
         try:
             config = self._training_config()
             spec = TrainingCommandBuilder.build_upload(
-                server, config.dataset_path, config.dataset_repo_id
+                server, config.dataset_path, config.dataset_repo_id,
+                dataset_is_remote=config.dataset_is_remote,
             )
         except (ValueError, OSError) as exc:
             self.training_log.append(f'[上传数据] {exc}')
@@ -4629,8 +5793,18 @@ class MainWindow(QMainWindow):
         subtitle = QLabel('启动相机、雷达、触觉，并查看实时状态。')
         subtitle.setObjectName('pageSubtitle')
         subtitle.setWordWrap(True)
+        self.sensors_subtitle = subtitle
         root.addWidget(title)
         root.addWidget(subtitle)
+
+        self.simulation_sensor_panel = self._build_simulation_sensor_panel()
+        root.addWidget(self.simulation_sensor_panel)
+        self.real_sensor_container = QWidget()
+        real_root = QVBoxLayout(self.real_sensor_container)
+        real_root.setContentsMargins(0, 0, 0, 0)
+        real_root.setSpacing(12)
+        root.addWidget(self.real_sensor_container, 1)
+        root = real_root
 
         overview_card = QFrame()
         overview_card.setObjectName('sensorOverviewCard')
@@ -5019,6 +6193,161 @@ class MainWindow(QMainWindow):
         )
         root.addWidget(sensor_log_card, 1)
         return page
+
+    def _build_simulation_sensor_panel(self) -> QWidget:
+        panel = QWidget()
+        panel.setObjectName('simulationSensorPanel')
+        layout = QVBoxLayout(panel)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(12)
+
+        header = QGroupBox('4 · 仿真传感器（运行时动态创建 / 销毁）')
+        header.setObjectName('simulationSensorStatusCard')
+        header_layout = QHBoxLayout(header)
+        self.sim_sensor_core_status = QLabel('等待 Isaac Sim 与机器人控制核心启动。')
+        self.sim_sensor_core_status.setObjectName('simulationSensorCoreStatus')
+        self.sim_sensor_core_status.setWordWrap(True)
+        header_layout.addWidget(self.sim_sensor_core_status, 1)
+        self.btn_simulation_sensor_refresh = self._button('刷新传感器状态', 'secondary')
+        self.btn_simulation_sensor_refresh.setObjectName('simulationSensorRefreshButton')
+        self.btn_simulation_sensor_refresh.clicked.connect(
+            self._refresh_simulation_sensor_status
+        )
+        header_layout.addWidget(self.btn_simulation_sensor_refresh)
+        layout.addWidget(header)
+
+        hint = QLabel(
+            '先启动仿真核心和机器人，再按需创建传感器。创建会加载传感器实体、渲染资源及 ROS 2 发布图；销毁会释放对应资源。'
+        )
+        hint.setObjectName('cardCopy')
+        hint.setWordWrap(True)
+        layout.addWidget(hint)
+
+        self.sim_sensor_controls = {}
+        self.sim_sensor_status_labels = {}
+        self.sim_sensor_preview_checks = {}
+        self.sim_sensor_preview_labels = {}
+        self.sim_sensor_topics = {}
+
+        camera_group = QGroupBox('RGB-D 相机')
+        camera_grid = QGridLayout(camera_group)
+        camera_grid.setHorizontalSpacing(10)
+        camera_grid.setVerticalSpacing(8)
+        camera_specs = (
+            ('camera_head', '头部相机', '/cam_head/color/image'),
+            ('camera_left', '左手相机', '/cam_left/color/image'),
+            ('camera_right', '右手相机', '/cam_right/color/image'),
+            ('camera_base', '底盘相机', '/cam_base/color/image'),
+        )
+        for index, spec in enumerate(camera_specs):
+            camera_grid.addWidget(self._build_simulation_camera_card(*spec), index // 2, index % 2)
+        layout.addWidget(camera_group)
+
+        range_group = QGroupBox('距离与惯性传感器')
+        range_layout = QVBoxLayout(range_group)
+        range_layout.setSpacing(8)
+        range_layout.addWidget(
+            self._build_simulation_sensor_row(
+                'lidar', 'Livox MID360S 雷达', '/openflex/livox_frame/lidar'
+            )
+        )
+        range_layout.addWidget(
+            self._build_simulation_sensor_row('imu', 'IMU', '/livox/imu')
+        )
+        layout.addWidget(range_group)
+        layout.addStretch(1)
+        self._refresh_simulation_sensor_controls()
+        return panel
+
+    def _build_simulation_camera_card(self, sensor_id: str, title: str, topic: str) -> QWidget:
+        card = QFrame()
+        card.setObjectName('simulationSensorRow')
+        layout = QVBoxLayout(card)
+        layout.setContentsMargins(12, 10, 12, 10)
+        layout.setSpacing(8)
+
+        heading = QHBoxLayout()
+        title_label = QLabel(title)
+        title_label.setObjectName('cardTitle')
+        status_label = QLabel('● 未创建')
+        status_label.setObjectName(f'simSensorStatus_{sensor_id}')
+        status_label.setStyleSheet('color: #9aa4b2;')
+        heading.addWidget(title_label, 1)
+        heading.addWidget(status_label)
+        layout.addLayout(heading)
+
+        topic_label = QLabel(topic)
+        topic_label.setObjectName('cardCopy')
+        topic_label.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        layout.addWidget(topic_label)
+
+        preview = QLabel('传感器未创建')
+        preview.setObjectName(f'simSensorPreview_{sensor_id}')
+        preview.setAlignment(Qt.AlignCenter)
+        preview.setMinimumSize(240, 135)
+        preview.setMaximumHeight(180)
+        preview.setStyleSheet(
+            'background: #eef1f5; color: #7a8797; border: 1px solid #d7dee8;'
+        )
+        layout.addWidget(preview)
+
+        actions = QHBoxLayout()
+        preview_check = QCheckBox('显示实时画面')
+        preview_check.setObjectName(f'simSensorPreviewEnabled_{sensor_id}')
+        preview_check.setChecked(False)
+        preview_check.setEnabled(False)
+        preview_check.toggled.connect(lambda _enabled: self._sync_preview_bridge())
+        button = self._button('创建传感器', 'secondary')
+        button.setObjectName(
+            'simSensor' + ''.join(part.title() for part in sensor_id.split('_')) + 'Lifecycle'
+        )
+        button.setEnabled(False)
+        button.clicked.connect(
+            lambda _checked=False, key=sensor_id: self._on_simulation_sensor_action(key)
+        )
+        actions.addWidget(preview_check)
+        actions.addStretch(1)
+        actions.addWidget(button)
+        layout.addLayout(actions)
+
+        self.sim_sensor_controls[sensor_id] = button
+        self.sim_sensor_status_labels[sensor_id] = status_label
+        self.sim_sensor_preview_checks[sensor_id] = preview_check
+        self.sim_sensor_preview_labels[sensor_id] = preview
+        self.sim_sensor_topics[sensor_id] = topic
+        return card
+
+    def _build_simulation_sensor_row(self, sensor_id: str, title: str, topic: str) -> QWidget:
+        row = QFrame()
+        row.setObjectName('simulationSensorRow')
+        row_layout = QHBoxLayout(row)
+        row_layout.setContentsMargins(10, 8, 10, 8)
+        text_layout = QVBoxLayout()
+        text_layout.setSpacing(2)
+        title_label = QLabel(title)
+        title_label.setObjectName('cardTitle')
+        topic_label = QLabel(topic)
+        topic_label.setObjectName('cardCopy')
+        topic_label.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        status_label = QLabel('● 未连接')
+        status_label.setObjectName(f'simSensorStatus_{sensor_id}')
+        status_label.setStyleSheet('color: #9aa4b2;')
+        text_layout.addWidget(title_label)
+        text_layout.addWidget(topic_label)
+        text_layout.addWidget(status_label)
+        button = self._button('创建传感器', 'secondary')
+        button.setObjectName(
+            'simSensor' + ''.join(part.title() for part in sensor_id.split('_')) + 'Lifecycle'
+        )
+        button.setEnabled(False)
+        button.clicked.connect(
+            lambda _checked=False, key=sensor_id: self._on_simulation_sensor_action(key)
+        )
+        row_layout.addLayout(text_layout, 1)
+        row_layout.addWidget(button)
+        self.sim_sensor_controls[sensor_id] = button
+        self.sim_sensor_status_labels[sensor_id] = status_label
+        return row
 
     def _build_deploy_page(self) -> QWidget:
         page = QWidget()
@@ -6434,19 +7763,47 @@ class MainWindow(QMainWindow):
         self._sync_preview_bridge()
 
     def _sync_preview_bridge(self, camera_topics: dict[str, str] | None = None):
-        if camera_topics is None:
+        if self.runtime_mode == 'simulation':
+            sim_preview_checks = getattr(self, 'sim_sensor_preview_checks', {})
+            sim_preview_labels = getattr(self, 'sim_sensor_preview_labels', {})
+            sim_topics = getattr(self, 'sim_sensor_topics', {})
+            remote_preview_unavailable = (
+                self.simulation_target_combo.currentData() != 'local'
+            )
             camera_topics = {
-                key: controls['topic']
-                for key, controls in self.camera_controls.items()
-                if self._camera_process_running()
-                and controls['enabled'].isChecked() and controls['preview'].isChecked()
+                sensor_id: sim_topics[sensor_id]
+                for sensor_id, preview in sim_preview_checks.items()
+                if not remote_preview_unavailable
+                if preview.isChecked()
+                and self._simulation_sensor_states.get(sensor_id) == 'active'
+                and self.page_stack.currentIndex() == PAGE_SENSORS
             }
-        tactile_topics = {
-            key: control['topic']
-            for key, control in self.tactile_controls.items()
-            if self._process_running(self._proc_tactile)
-            and control['enabled'].isChecked() and control['display'].isChecked()
-        }
+            tactile_topics = {}
+            for sensor_id, label in sim_preview_labels.items():
+                state = self._simulation_sensor_states.get(sensor_id, 'inactive')
+                preview = sim_preview_checks[sensor_id]
+                label.setPixmap(QPixmap())
+                label.setText(
+                    '远程 DDS 已隔离\n本机暂不可预览'
+                    if remote_preview_unavailable and state == 'active'
+                    else '等待 ROS 2 图像…' if preview.isChecked() and state == 'active'
+                    else '未选择显示' if state == 'active'
+                    else '传感器未创建'
+                )
+        else:
+            if camera_topics is None:
+                camera_topics = {
+                    key: controls['topic']
+                    for key, controls in self.camera_controls.items()
+                    if self._camera_process_running()
+                    and controls['enabled'].isChecked() and controls['preview'].isChecked()
+                }
+            tactile_topics = {
+                key: control['topic']
+                for key, control in self.tactile_controls.items()
+                if self._process_running(self._proc_tactile)
+                and control['enabled'].isChecked() and control['display'].isChecked()
+            }
         for key in self.camera_preview_labels:
             self._update_camera_placeholder(key)
         for key, label in self.tactile_preview_labels.items():
@@ -6463,6 +7820,16 @@ class MainWindow(QMainWindow):
             self._camera_preview_bridge.stop()
 
     def _on_camera_preview_frame(self, key: str, image: QImage):
+        if self.runtime_mode == 'simulation':
+            label = self.sim_sensor_preview_labels.get(key)
+            preview = self.sim_sensor_preview_checks.get(key)
+            if label is None or preview is None or not preview.isChecked():
+                return
+            label.setText('')
+            label.setPixmap(QPixmap.fromImage(image).scaled(
+                label.size(), Qt.KeepAspectRatio, Qt.SmoothTransformation
+            ))
+            return
         label = self.camera_preview_labels.get(key)
         if label is None or not self.camera_controls[key]['preview'].isChecked():
             return
@@ -7015,6 +8382,17 @@ class MainWindow(QMainWindow):
             self.deployment_runner.cancel()
             if hasattr(self.deployment_runner, 'wait_for_finished'):
                 self.deployment_runner.wait_for_finished()
+        simulation_runners = self._simulation_task_runners()
+        for runner in simulation_runners:
+            if runner.is_running:
+                runner.stop()
+        for runner in simulation_runners:
+            process = runner.process
+            wait_for_finished = getattr(process, 'waitForFinished', None)
+            if callable(wait_for_finished) and runner.is_running:
+                if not wait_for_finished(2500):
+                    runner.force_stop()
+                    wait_for_finished(1000)
         if self.isaacsim_runner.is_running:
             self.isaacsim_runner.cancel()
             if hasattr(self.isaacsim_runner, 'wait_for_finished'):

@@ -27,6 +27,7 @@ class TrainingConfig:
     output_dir: str = ""
     pretrained_path: str = ""
     tokenizer_path: str = ""
+    dataset_is_remote: bool = False
 
 
 @dataclass(frozen=True)
@@ -62,7 +63,12 @@ def build_training_arguments(
     dataset_root: str | None = None,
     output_dir: str | None = None,
 ) -> list[str]:
-    dataset_path = validate_dataset(config.dataset_path, config.dataset_repo_id)
+    if not _REPO_ID_RE.fullmatch(config.dataset_repo_id.strip()):
+        raise ValueError("数据集 ID 格式无效，请使用 namespace/dataset_name。")
+    if config.dataset_is_remote:
+        dataset_path = _validate_remote_dataset_path(config.dataset_path)
+    else:
+        dataset_path = validate_dataset(config.dataset_path, config.dataset_repo_id)
     if config.model not in MODEL_TYPES:
         raise ValueError(f"不支持的模型类型：{config.model}")
     if isinstance(config.steps, bool) or not 1 <= int(config.steps) <= 10_000_000:
@@ -78,7 +84,9 @@ def build_training_arguments(
     if model == "XVLA" and not tokenizer_path:
         raise ValueError("XVLA 需要填写 tokenizer 路径。")
 
-    root = str(Path(dataset_root).expanduser()) if dataset_root else str(dataset_path)
+    root = (
+        str(PurePosixPath(dataset_root)) if dataset_root else str(dataset_path)
+    )
     resolved_output = output_dir or config.output_dir
     if not resolved_output:
         dataset_name = config.dataset_repo_id.rsplit("/", 1)[-1]
@@ -221,6 +229,15 @@ class TrainingCommandBuilder:
                 )
             if remote:
                 inner += " && command -v rsync >/dev/null"
+            train_cli = (
+                str(PurePosixPath(python_path).parent / "lerobot-train")
+                if python_path else "lerobot-train"
+            )
+            inner = (
+                f"{inner} || {{ echo 'LeRobot 基础环境依赖检查失败' >&2; exit 8; }}; "
+                f"{shlex.quote(train_cli)} --help >/dev/null 2>&1 "
+                "|| { echo 'LeRobot 训练 CLI 初始化失败；请检查 Transformers 等模型依赖版本' >&2; exit 9; }"
+            )
         else:
             if python_path:
                 bin_dir = PurePosixPath(python_path).parent
@@ -236,10 +253,23 @@ class TrainingCommandBuilder:
                 )
 
         if environment:
-            inner = shlex.join((
-                "conda", "run", "--no-capture-output", "-n", environment,
+            conda_inner = shlex.join((
+                "run", "--no-capture-output", "-n", environment,
                 "bash", "-c", inner,
             ))
+            inner = (
+                'CONDA_BIN="$(command -v conda || true)"; '
+                'if [ -z "$CONDA_BIN" ]; then '
+                'for candidate in "$HOME/miniforge3/bin/conda" '
+                '"$HOME/miniconda3/bin/conda" "$HOME/anaconda3/bin/conda" '
+                '"$HOME/mambaforge/bin/conda" /opt/conda/bin/conda; do '
+                'if [ -x "$candidate" ]; then CONDA_BIN="$candidate"; break; fi; '
+                'done; fi; '
+                'if [ -z "$CONDA_BIN" ]; then '
+                'echo "conda not found in PATH or common installation locations" >&2; exit 127; '
+                'fi; '
+                f'exec "$CONDA_BIN" {conda_inner}'
+            )
         return inner
 
     @classmethod
@@ -295,12 +325,18 @@ class TrainingCommandBuilder:
         config: TrainingConfig,
     ) -> CommandSpec:
         remote = cls._remote(server)
+        if config.dataset_is_remote and not remote:
+            raise ValueError("训练服务器上的数据集只能用于远程训练环境。")
         config, asset_checks = cls._resolve_model_assets(server, config)
         dataset_root = None
         output_dir = config.output_dir.strip()
         if remote:
             root = cls._remote_root(server)
-            dataset_root = str(root / config.dataset_repo_id.strip())
+            dataset_root = (
+                str(_validate_remote_dataset_path(config.dataset_path))
+                if config.dataset_is_remote
+                else str(root / config.dataset_repo_id.strip())
+            )
             if not output_dir:
                 dataset_name = config.dataset_repo_id.rsplit("/", 1)[-1]
                 output_dir = str(root / "outputs" / f"{dataset_name}_{MODEL_TYPES.get(config.model, 'model')}")
@@ -308,9 +344,14 @@ class TrainingCommandBuilder:
         inner = cls._runtime_command(server, local_environment, args)
         if remote:
             dataset_info = shlex.quote(str(PurePosixPath(dataset_root) / "meta" / "info.json"))
+            missing_dataset_message = (
+                "训练服务器上找不到所选数据集目录或 meta/info.json。"
+                if config.dataset_is_remote
+                else "远端没有找到数据集，请先点击“上传数据”。"
+            )
             inner = (
                 f"if [ ! -f {dataset_info} ]; then "
-                "echo '远端没有找到数据集，请先点击“上传数据”。' >&2; exit 2; fi; "
+                f"echo {shlex.quote(missing_dataset_message)} >&2; exit 2; fi; "
                 + "".join(asset_checks)
                 + inner
             )
@@ -323,9 +364,18 @@ class TrainingCommandBuilder:
         return CommandSpec("/usr/bin/setsid", ("/bin/bash", "-lc", inner))
 
     @classmethod
-    def build_upload(cls, server: dict, dataset_path: str, repo_id: str) -> CommandSpec:
+    def build_upload(
+        cls,
+        server: dict,
+        dataset_path: str,
+        repo_id: str,
+        *,
+        dataset_is_remote: bool = False,
+    ) -> CommandSpec:
         if not cls._remote(server):
             raise ValueError("本机训练不需要上传数据集。")
+        if dataset_is_remote:
+            raise ValueError("数据集已经位于训练服务器，无需上传。")
         dataset = validate_dataset(dataset_path, repo_id)
         remote_path = str(cls._remote_root(server) / repo_id.strip()) + "/"
         ssh_options = ["ssh", *cls._ssh_options(server)]
@@ -336,6 +386,55 @@ class TrainingCommandBuilder:
                 "-a", "--mkpath", "--info=progress2", "-s", "-e", shlex.join(ssh_options),
                 str(dataset) + "/", f"{cls._target(server)}:{remote_path}",
             ),
+            remote=True,
+        )
+
+    @classmethod
+    def build_remote_transfer(
+        cls,
+        source_server: dict,
+        destination_server: dict,
+        source_dataset_path: str,
+        repo_id: str,
+    ) -> CommandSpec:
+        """Stream an existing remote dataset to another host without local staging."""
+        if not cls._remote(source_server) or not cls._remote(destination_server):
+            raise ValueError("仿真数据跨机复制要求源和目标均为远程服务器。")
+        source = _validate_remote_dataset_path(source_dataset_path)
+        if not _REPO_ID_RE.fullmatch(repo_id.strip()):
+            raise ValueError("数据集 ID 格式无效，请使用 namespace/dataset_name。")
+        source_host = str(source_server.get("host", "")).strip().lower()
+        target_host = str(destination_server.get("host", "")).strip().lower()
+        if (
+            source_host == target_host
+            and cls._port(source_server) == cls._port(destination_server)
+        ):
+            raise ValueError("源和目标是同一服务器，请直接使用远程数据集。")
+
+        destination = cls._remote_root(destination_server) / repo_id.strip()
+        source_script = (
+            f"test -f {shlex.quote(str(source / 'meta' / 'info.json'))} "
+            "|| { echo '仿真源数据不是有效的 LeRobot 数据集' >&2; exit 2; }; "
+            f"exec tar -C {shlex.quote(str(source))} -cf - ."
+        )
+        destination_script = (
+            f"test ! -e {shlex.quote(str(destination))} "
+            "|| { echo '训练端目标已存在；为保护已有数据，拒绝覆盖' >&2; exit 7; }; "
+            f"mkdir -p {shlex.quote(str(destination))} && "
+            f"exec tar -C {shlex.quote(str(destination))} -xf -"
+        )
+        source_ssh = shlex.join((
+            "ssh", *cls._ssh_options(source_server), cls._target(source_server),
+            shlex.join(("bash", "-lc", source_script)),
+        ))
+        destination_ssh = shlex.join((
+            "ssh", *cls._ssh_options(destination_server), cls._target(destination_server),
+            shlex.join(("bash", "-lc", destination_script)),
+        ))
+        pipeline = f"set -o pipefail\n{source_ssh} | {destination_ssh}"
+        return CommandSpec(
+            "/usr/bin/setsid",
+            ("/bin/bash", "-lc", pipeline),
             remote=True,
         )
 
@@ -365,3 +464,10 @@ class TrainingCommandBuilder:
             ),
             remote=True,
         )
+
+
+def _validate_remote_dataset_path(dataset_path: str) -> PurePosixPath:
+    path = PurePosixPath(dataset_path.strip())
+    if not path.is_absolute() or ".." in path.parts:
+        raise ValueError("远程数据集路径必须是安全的绝对路径，且不能包含 ..。")
+    return path

@@ -1,6 +1,7 @@
 import json
 from pathlib import Path
 import shlex
+import subprocess
 import tempfile
 import unittest
 
@@ -149,6 +150,91 @@ class TrainingWorkflowTest(unittest.TestCase):
                 {**server, "port": 70000}, str(self.dataset), "openflex/pick_cube"
             )
 
+    def test_remote_simulation_dataset_streams_to_a_different_training_server_safely(self):
+        simulation_server = {
+            "name": "6000 Ada", "host": "100.100.2.30", "user": "simuser",
+            "port": 22, "key_path": "/keys/sim", "remote_root": "/sim/lerobot",
+        }
+        training_server = {
+            "name": "A100", "host": "172.28.62.17", "user": "trainer",
+            "port": 22, "key_path": "/keys/a100",
+            "remote_root": "/nvme3/data_wyh/datasets/lerobot",
+        }
+
+        command = TrainingCommandBuilder.build_remote_transfer(
+            simulation_server,
+            training_server,
+            "/sim/lerobot/pick cube",
+            "openflex/pick_cube",
+        )
+
+        self.assertEqual(command.program, "/usr/bin/setsid")
+        self.assertEqual(command.arguments[:2], ("/bin/bash", "-lc"))
+        script = command.arguments[2]
+        self.assertIn("simuser@100.100.2.30", script)
+        self.assertIn("trainer@172.28.62.17", script)
+        self.assertIn("/keys/sim", script)
+        self.assertIn("/keys/a100", script)
+        self.assertIn("/sim/lerobot/pick cube/meta/info.json", script)
+        self.assertIn("/nvme3/data_wyh/datasets/lerobot/openflex/pick_cube", script)
+        self.assertIn("tar -C", script)
+        self.assertIn("set -o pipefail", script)
+        self.assertNotIn("rm -rf", script)
+        syntax = subprocess.run(
+            ["bash", "-n", "-c", script], text=True, capture_output=True, check=False
+        )
+        self.assertEqual(syntax.returncode, 0, syntax.stderr)
+
+    def test_remote_transfer_rejects_unsafe_path_and_same_host_copy(self):
+        source = {
+            "name": "sim", "host": "100.100.2.30", "user": "simuser",
+            "port": 22, "remote_root": "/sim/lerobot",
+        }
+        target = {
+            "name": "train", "host": "172.28.62.17", "user": "trainer",
+            "port": 22, "remote_root": "/data/lerobot",
+        }
+
+        with self.assertRaisesRegex(ValueError, "绝对路径"):
+            TrainingCommandBuilder.build_remote_transfer(
+                source, target, "../dataset", "openflex/pick_cube"
+            )
+        with self.assertRaisesRegex(ValueError, "同一服务器"):
+            TrainingCommandBuilder.build_remote_transfer(
+                source, {**source, "name": "same host"}, "/sim/lerobot/pick_cube",
+                "openflex/pick_cube",
+            )
+
+    def test_remote_training_can_use_dataset_already_on_the_training_host(self):
+        server = {
+            "name": "sim-gpu", "host": "100.100.2.30", "user": "trainer",
+            "port": 22, "remote_root": "/home/trainer/datasets",
+            "python": "/home/trainer/.conda/envs/lerobot/bin/python",
+        }
+        remote_dataset = "/home/trainer/openflex_all/datasets/lerobot/pick_cube"
+        config = self._config(dataset_path=remote_dataset, dataset_is_remote=True)
+
+        command = TrainingCommandBuilder.build_training(server, "", config)
+        script = command.arguments[-1]
+
+        self.assertIn("/home/trainer/openflex_all/datasets/lerobot/pick_cube/meta/info.json", script)
+        self.assertIn("--dataset.root=/home/trainer/openflex_all/datasets/lerobot/pick_cube", script)
+        self.assertNotIn("远端没有找到数据集，请先点击", script)
+
+    def test_remote_dataset_paths_must_be_absolute_safe_and_cannot_be_uploaded(self):
+        server = {
+            "name": "sim-gpu", "host": "100.100.2.30", "user": "trainer",
+            "port": 22, "remote_root": "/home/trainer/datasets",
+        }
+        with self.assertRaisesRegex(ValueError, "远程数据集路径"):
+            TrainingCommandBuilder.build_training(
+                server, "", self._config(dataset_path="../dataset", dataset_is_remote=True)
+            )
+        with self.assertRaisesRegex(ValueError, "已经位于训练服务器"):
+            TrainingCommandBuilder.build_upload(
+                server, str(self.dataset), "openflex/pick_cube", dataset_is_remote=True
+            )
+
     def test_remote_training_uses_profile_environment_and_uploaded_dataset_path(self):
         server = {
             "name": "gpu",
@@ -164,7 +250,7 @@ class TrainingWorkflowTest(unittest.TestCase):
         self.assertEqual(command.arguments[0], "ssh")
         remote_command = command.arguments[-1]
         self.assertIn("/data/lerobot/openflex/pick_cube/meta/info.json", remote_command)
-        self.assertIn("conda run --no-capture-output -n lerobot-act", remote_command)
+        self.assertIn('exec "$CONDA_BIN" run --no-capture-output -n lerobot-act', remote_command)
         self.assertIn("--policy.type=act", remote_command)
 
     def test_environment_check_validates_lerobot_runtime_and_remote_rsync(self):
@@ -172,9 +258,11 @@ class TrainingWorkflowTest(unittest.TestCase):
             {"name": "本机", "local": True}, "lerobot-act"
         )
         self.assertEqual(local.program, "/usr/bin/setsid")
-        self.assertIn("conda run --no-capture-output -n lerobot-act", local.arguments[-1])
+        self.assertIn('exec "$CONDA_BIN" run --no-capture-output -n lerobot-act', local.arguments[-1])
         self.assertIn("torchrun", local.arguments[-1])
         self.assertIn("lerobot-train", local.arguments[-1])
+        self.assertIn("lerobot-train --help", local.arguments[-1])
+        self.assertIn("LeRobot 训练 CLI 初始化失败", local.arguments[-1])
 
         remote = TrainingCommandBuilder.build_environment_check({
             "name": "gpu", "host": "10.0.0.8", "user": "trainer",
@@ -182,6 +270,24 @@ class TrainingWorkflowTest(unittest.TestCase):
         })
         self.assertEqual(remote.arguments[0], "ssh")
         self.assertIn("command -v rsync", remote.arguments[-1])
+        self.assertIn("lerobot-train --help", remote.arguments[-1])
+        remote_shell = shlex.split(remote.arguments[-1])[-1]
+        syntax = subprocess.run(
+            ["bash", "-n"], input=remote_shell, text=True, capture_output=True, check=False
+        )
+        self.assertEqual(syntax.returncode, 0, syntax.stderr)
+
+    def test_remote_conda_environment_finds_miniforge_when_login_path_omits_conda(self):
+        remote = TrainingCommandBuilder.build_environment_check({
+            "name": "a100", "host": "172.28.62.17", "user": "trainer",
+            "port": 22, "environment": "lerobot",
+        })
+        script = remote.arguments[-1]
+
+        self.assertIn('"$HOME/miniforge3/bin/conda"', script)
+        self.assertIn('command -v conda', script)
+        self.assertIn('CONDA_BIN', script)
+        self.assertIn('exec "$CONDA_BIN" run --no-capture-output -n lerobot', script)
 
 
 if __name__ == "__main__":
