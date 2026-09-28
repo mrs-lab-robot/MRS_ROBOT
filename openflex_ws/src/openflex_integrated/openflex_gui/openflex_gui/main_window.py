@@ -876,6 +876,7 @@ class MainWindow(QMainWindow):
 
         self.nav_buttons = []
         self._nav_labels = ('整机控制', '传感启动', '数据采集', '数据管理', '模型训练', '模型推理', '电机调试', '部署中心')
+        self._nav_visible = [True] * len(self._nav_labels)
         for index, text in enumerate(self._nav_labels):
             button = QPushButton(text)
             button.setObjectName('navButton')
@@ -927,10 +928,22 @@ class MainWindow(QMainWindow):
             '收缩导航栏' if self.sidebar_expanded else '展开导航栏'
         )
         self.side_footer.setVisible(self.sidebar_expanded)
-        for label, button in zip(self._nav_labels, self.nav_buttons):
-            button.setVisible(self.sidebar_expanded)
+        for index, (label, button) in enumerate(zip(self._nav_labels, self.nav_buttons)):
+            button.setVisible(self.sidebar_expanded and self._nav_visible[index])
             button.setText(label)
             button.setToolTip(label)
+
+    def _refresh_navigation_visibility(self):
+        """Keep unavailable workflows out of the navigation rail."""
+        visible = [True] * len(self.nav_buttons)
+        if self.runtime_mode == 'simulation':
+            for page_index in HARDWARE_BOUND_PAGES:
+                visible[page_index] = False
+        self._nav_visible = visible
+        self._set_sidebar_collapsed(not self.sidebar_expanded)
+        current = self.page_stack.currentIndex()
+        if not visible[current]:
+            self._set_page(PAGE_CONTROL)
 
     def _set_page(self, index: int):
         if index == PAGE_MOTOR and self.deployment_runner and self.deployment_runner.is_running:
@@ -1048,6 +1061,8 @@ class MainWindow(QMainWindow):
             page = self.page_stack.widget(page_index)
             if page is not None:
                 page.setEnabled(not is_simulation)
+        if hasattr(self, 'nav_buttons'):
+            self._refresh_navigation_visibility()
         if hasattr(self, 'btn_shutdown_all'):
             self.btn_shutdown_all.setVisible(not is_simulation)
         if hasattr(self, 'data_collection_subtitle'):
@@ -4889,19 +4904,13 @@ class MainWindow(QMainWindow):
         self.inference_schema_edit.setObjectName('inferenceSchemaPath')
         self.inference_schema_edit.setPlaceholderText('自动从 checkpoint 生成')
         self.inference_schema_edit.setReadOnly(True)
-        inputs_layout.addWidget(self.inference_schema_edit, 0, 1)
-        schema_browse = self._button('自动', 'secondary')
-        schema_browse.setEnabled(False)
-        inputs_layout.addWidget(schema_browse, 0, 2)
+        inputs_layout.addWidget(self.inference_schema_edit, 0, 1, 1, 2)
         inputs_layout.addWidget(QLabel('相机配置'), 1, 0)
         self.inference_camera_edit = QLineEdit('auto')
         self.inference_camera_edit.setObjectName('inferenceCameraConfig')
         self.inference_camera_edit.setPlaceholderText('自动从 checkpoint 生成')
         self.inference_camera_edit.setReadOnly(True)
-        inputs_layout.addWidget(self.inference_camera_edit, 1, 1)
-        camera_browse = self._button('自动', 'secondary')
-        camera_browse.setEnabled(False)
-        inputs_layout.addWidget(camera_browse, 1, 2)
+        inputs_layout.addWidget(self.inference_camera_edit, 1, 1, 1, 2)
         input_hint = QLabel('启动前必须运行 wholebody_vla_record.launch.py；运行配置由 checkpoint 的输入特征自动匹配。')
         input_hint.setObjectName('inferenceHint')
         input_hint.setWordWrap(True)
@@ -4953,6 +4962,7 @@ class MainWindow(QMainWindow):
         root.addWidget(task_card)
 
         preflight_card = QGroupBox('运行前检查与安全确认')
+        self.inference_preflight_card = preflight_card
         preflight_card.setObjectName('inferencePreflightCard')
         preflight_layout = QVBoxLayout(preflight_card)
         preflight_note = QLabel(
@@ -4975,6 +4985,7 @@ class MainWindow(QMainWindow):
         root.addWidget(preflight_card)
 
         runtime_card = QGroupBox('运行状态')
+        self.inference_runtime_card = runtime_card
         runtime_card.setObjectName('inferenceRuntimeCard')
         runtime_layout = QVBoxLayout(runtime_card)
         self.inference_runtime_status = QLabel(
@@ -5037,6 +5048,7 @@ class MainWindow(QMainWindow):
             if simulation and topology_id == 'sync_local':
                 item.setText('仿真端同步 · 策略与机器人同机')
                 item.setEnabled(True)
+                topology.view().setRowHidden(index, False)
             elif simulation:
                 item.setText(
                     '本机异步（尚未接入仿真执行器）'
@@ -5044,6 +5056,7 @@ class MainWindow(QMainWindow):
                     else '远程异步（尚未接入仿真执行器）'
                 )
                 item.setEnabled(False)
+                topology.view().setRowHidden(index, True)
             else:
                 item.setText({
                     'sync_local': '本机同步 · 策略与机器人在同一台机器',
@@ -5051,9 +5064,19 @@ class MainWindow(QMainWindow):
                     'async_remote': '远程异步 · 机器人连接另一台策略主机',
                 }.get(topology_id, topology.itemText(index)))
                 item.setEnabled(False)
+                topology.view().setRowHidden(index, False)
         topology.setCurrentIndex(0)
         topology.blockSignals(False)
-        self.inference_model_browse_button.setVisible(not simulation)
+        self.inference_model_browse_button.setVisible(False)
+        real_only_hidden = (
+            self.inference_topology_card,
+            self.inference_inputs_card,
+            self.inference_task_card,
+            self.inference_preflight_card,
+            self.inference_runtime_card,
+        )
+        for widget in real_only_hidden:
+            widget.setVisible(simulation)
         self.inference_server_host_edit.setVisible(not simulation and topology.currentData() != 'sync_local')
         self.inference_server_host_label.setVisible(not simulation and topology.currentData() != 'sync_local')
         self.inference_server_port_spin.setVisible(not simulation and topology.currentData() != 'sync_local')
