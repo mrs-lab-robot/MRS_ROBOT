@@ -52,7 +52,7 @@ Usage:
 
 Options:
   --openflex         Run initial OpenFlex installation and build.
-  --desktop          Create the OpenFlex desktop GUI launcher only.
+  --desktop          Create/update the MRS Robot desktop GUI launcher only.
   --vr               Install OpenFlex VR Android software only.
   --camera           Configure OpenFlex camera serial numbers only.
   --lidar            Configure OpenFlex MID360 network settings only.
@@ -64,7 +64,7 @@ Options:
   --dry-run          Print install/build steps without executing them.
   --skip-install     Do not install deb packages from openflex_drivers.
   --skip-build       Do not build workspace packages.
-  --skip-desktop     Do not create the OpenFlex desktop launcher.
+  --skip-desktop     Do not create the MRS Robot desktop launcher.
   --jobs N           Pass --parallel-workers N to colcon. Default: 2.
   -h, --help         Show this help.
 
@@ -1665,6 +1665,8 @@ check_installed_driver_paths() {
 desktop_dir() {
   if [[ -n "${XDG_DESKTOP_DIR:-}" ]]; then
     printf '%s\n' "${XDG_DESKTOP_DIR}"
+  elif command -v xdg-user-dir >/dev/null 2>&1 && [[ -n "$(xdg-user-dir DESKTOP 2>/dev/null || true)" ]]; then
+    xdg-user-dir DESKTOP
   elif [[ -d "${HOME}/桌面" ]]; then
     printf '%s\n' "${HOME}/桌面"
   else
@@ -1673,36 +1675,30 @@ desktop_dir() {
 }
 
 create_desktop_launcher() {
-  local icon_path="${WORKSPACE_DIR}/src/openflex_integrated/openflex_gui/openflex_gui/openflex_vr.svg"
+  local generator="${WORKSPACE_DIR}/src/openflex_integrated/openflex_gui/openflex_gui/desktop_launcher.py"
+  local template="${WORKSPACE_DIR}/src/openflex_integrated/openflex_gui/openflex_gui/MRS_Robot控制台.desktop.in"
+  local icon_path="${WORKSPACE_DIR}/src/openflex_integrated/openflex_gui/openflex_gui/mrs_robot_logo.png"
   local desktop_path
 
+  require_file "${generator}"
+  require_file "${template}"
   require_file "${icon_path}"
-  desktop_path="$(desktop_dir)/OpenFlex控制台.desktop"
+  require_file "${ROS_SETUP}"
+  require_file "${WORKSPACE_DIR}/install/setup.bash"
+  desktop_path="$(desktop_dir)/MRS_Robot控制台.desktop"
 
   echo "Creating desktop launcher:"
   echo "  ${desktop_path}"
 
   if [[ "${DRY_RUN}" -eq 1 ]]; then
-    echo "+ mkdir -p $(dirname "${desktop_path}")"
-    echo "+ write ${desktop_path}"
-    echo "+ chmod +x ${desktop_path}"
+    echo "+ python3 ${generator} --workspace ${WORKSPACE_DIR} --ros-setup ${ROS_SETUP} --output ${desktop_path}"
     return
   fi
 
-  mkdir -p "$(dirname "${desktop_path}")"
-  {
-    printf '%s\n' '[Desktop Entry]'
-    printf '%s\n' 'Version=1.0'
-    printf '%s\n' 'Type=Application'
-    printf '%s\n' 'Name=OpenFlex 控制台'
-    printf 'Exec=bash -c "source %q && source %q && ros2 run openflex_gui openflex_gui"\n' \
-      "${ROS_SETUP}" \
-      "${WORKSPACE_DIR}/install/setup.bash"
-    printf 'Icon=%s\n' "${icon_path}"
-    printf '%s\n' 'Terminal=false'
-    printf '%s\n' 'Categories=Robotics;'
-  } > "${desktop_path}"
-  chmod +x "${desktop_path}"
+  python3 "${generator}" \
+    --workspace "${WORKSPACE_DIR}" \
+    --ros-setup "${ROS_SETUP}" \
+    --output "${desktop_path}"
 }
 
 package_exists() {

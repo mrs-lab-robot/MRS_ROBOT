@@ -268,28 +268,14 @@ ip link show type can
 
 #### 3.1.1 安装方式
 
-安装脚本会创建桌面快捷方式：
+构建完成后，安装脚本会根据当前工作区和系统桌面目录生成或更新快捷方式：
 
 ```bash
 cd ~/openflex_all/openflex_ws/src/OpenFlex
-./install_openflex_drivers_and_build.sh
+./install_openflex_drivers_and_build.sh --desktop
 ```
 
-手动创建桌面快捷方式 GUI：
-
-```bash
-cat > ~/桌面/OpenFlex控制台.desktop << EOF
-[Desktop Entry]
-Version=1.0
-Type=Application
-Name=OpenFlex 控制台
-Exec=bash -c "source /opt/ros/humble/setup.bash && source \$HOME/openflex_all/openflex_ws/install/setup.bash && ros2 run openflex_gui openflex_gui"
-Icon=$HOME/openflex_all/openflex_ws/src/openflex_integrated/openflex_gui/openflex_gui/openflex_vr.svg
-Terminal=false
-Categories=Robotics;
-EOF
-chmod +x ~/桌面/OpenFlex控制台.desktop
-```
+快捷方式模板和图标随仓库维护；安装脚本会写入本机工作区路径，不需要手动编辑 `.desktop` 文件。
 
 #### 3.1.2 启动方式
 

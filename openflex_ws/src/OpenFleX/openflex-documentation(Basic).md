@@ -266,28 +266,14 @@ ip link show type can
 
 #### 3.1.1 Installation
 
-The installation script creates a desktop shortcut:
+After building, the installation script creates or updates a desktop shortcut using the current workspace and desktop directory:
 
 ```bash
 cd ~/openflex_all/openflex_ws/src/OpenFlex
-./install_openflex_drivers_and_build.sh
+./install_openflex_drivers_and_build.sh --desktop
 ```
 
-Manual desktop shortcut creation:
-
-```bash
-cat > ~/桌面/OpenFlex控制台.desktop << EOF
-[Desktop Entry]
-Version=1.0
-Type=Application
-Name=OpenFlex 控制台
-Exec=bash -c "source /opt/ros/humble/setup.bash && source \$HOME/openflex_all/openflex_ws/install/setup.bash && ros2 run openflex_gui openflex_gui"
-Icon=$HOME/openflex_all/openflex_ws/src/openflex_integrated/openflex_gui/openflex_gui/openflex_vr.svg
-Terminal=false
-Categories=Robotics;
-EOF
-chmod +x ~/桌面/OpenFlex控制台.desktop
-```
+The launcher template and icon are maintained in the repository; the installer inserts the local workspace path, so you do not need to edit a `.desktop` file by hand.
 
 #### 3.1.2 Startup
 
