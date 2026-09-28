@@ -1,14 +1,14 @@
 publish_rate_hz: 30.0
 diagnostics_rate_hz: 1.0
 
-# Set enabled=true and replace each port with a stable /dev/serial/by-id or
-# /dev/serial/by-path name after the physical installation is confirmed.
+# The four boards are assigned by USB hub port so ttyUSB enumeration order is
+# irrelevant. Install each board at the matching physical position below.
 sensors:
-  left_inner:
+  l_l_inner:
     enabled: true
-    port: /dev/openflex/left_inner
-    topic: /tactile/left_inner/frame
-    frame_id: tactile_left_inner
+    port: /dev/serial/by-path/pci-0000:c6:00.3-usb-0:4.1:1.0-port0
+    topic: /tactile/l_l_inner/frame
+    frame_id: tactile_l_l_inner
     rows: 16
     cols: 32
     baud: 2000000
@@ -19,11 +19,11 @@ sensors:
     max_signal: 100.0
     read_timeout_s: 3.0
     reconnect_interval_s: 2.0
-  left_outer:
-    enabled: false
-    port: /dev/openflex/left_outer
-    topic: /tactile/left_outer/frame
-    frame_id: tactile_left_outer
+  l_r_inner:
+    enabled: true
+    port: /dev/serial/by-path/pci-0000:c6:00.3-usb-0:4.2:1.0-port0
+    topic: /tactile/l_r_inner/frame
+    frame_id: tactile_l_r_inner
     rows: 16
     cols: 32
     baud: 2000000
@@ -34,11 +34,11 @@ sensors:
     max_signal: 100.0
     read_timeout_s: 3.0
     reconnect_interval_s: 2.0
-  right_inner:
-    enabled: false
-    port: /dev/openflex/right_inner
-    topic: /tactile/right_inner/frame
-    frame_id: tactile_right_inner
+  r_l_inner:
+    enabled: true
+    port: /dev/serial/by-path/pci-0000:c6:00.3-usb-0:4.3:1.0-port0
+    topic: /tactile/r_l_inner/frame
+    frame_id: tactile_r_l_inner
     rows: 16
     cols: 32
     baud: 2000000
@@ -49,13 +49,14 @@ sensors:
     max_signal: 100.0
     read_timeout_s: 3.0
     reconnect_interval_s: 2.0
-  right_outer:
-    enabled: false
-    port: /dev/openflex/right_outer
-    topic: /tactile/right_outer/frame
-    frame_id: tactile_right_outer
+  r_r_inner:
+    enabled: true
+    port: /dev/serial/by-path/pci-0000:c6:00.3-usb-0:4.4:1.0-port0
+    topic: /tactile/r_r_inner/frame
+    frame_id: tactile_r_r_inner
     rows: 16
     cols: 32
+    baud: 2000000
     sample_bytes: 2
     sequence_bytes: 2
     init_frames: 30

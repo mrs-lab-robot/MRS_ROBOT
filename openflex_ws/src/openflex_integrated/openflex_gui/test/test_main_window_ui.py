@@ -1317,14 +1317,14 @@ class MainWindowUiTest(unittest.TestCase):
 
     def test_data_collection_tactile_selection_is_per_sensor(self):
         controls = self.window.data_source_controls
-        topics = {"/tactile/left_inner/frame"}
-        self.window._data_source_rates = {"tactile_left_inner": 30.0}
+        topics = {"/tactile/l_l_inner/frame"}
+        self.window._data_source_rates = {"tactile_l_l_inner": 30.0}
         self.window._refresh_data_source_statuses(topics)
-        self.assertTrue(controls["tactile_left_inner"]["checkbox"].isEnabled())
-        self.assertFalse(controls["tactile_left_outer"]["checkbox"].isEnabled())
-        controls["tactile_left_inner"]["checkbox"].setChecked(True)
-        self.assertIn("tactile_left_inner", self.window._selected_data_source_keys())
-        self.assertNotIn("tactile_left_outer", self.window._selected_data_source_keys())
+        self.assertTrue(controls["tactile_l_l_inner"]["checkbox"].isEnabled())
+        self.assertFalse(controls["tactile_l_r_inner"]["checkbox"].isEnabled())
+        controls["tactile_l_l_inner"]["checkbox"].setChecked(True)
+        self.assertIn("tactile_l_l_inner", self.window._selected_data_source_keys())
+        self.assertNotIn("tactile_l_r_inner", self.window._selected_data_source_keys())
 
     def test_sensor_page_exposes_tactile_driver_controls(self):
         self.assertIsNotNone(self.window.findChild(QFrame, "sensorTactileCard"))
@@ -1415,7 +1415,7 @@ class MainWindowUiTest(unittest.TestCase):
         self.assertIn("--robot.skip_send_action=true", command)
         self.assertNotIn("--robot.tactile_config=", command)
 
-        self.window.data_source_controls["tactile_left_inner"]["checkbox"].setChecked(True)
+        self.window.data_source_controls["tactile_l_l_inner"]["checkbox"].setChecked(True)
         command = self.window._data_collection_command()
         self.assertIn("--robot.tactile_config=", command)
         self.assertIn("tactile_4pad.yaml", command)
@@ -1424,8 +1424,8 @@ class MainWindowUiTest(unittest.TestCase):
         controls = self.window.data_source_controls
         controls["camera_head"]["checkbox"].setChecked(True)
         controls["fast_lio"]["checkbox"].setChecked(True)
-        controls["tactile_left_inner"]["checkbox"].setChecked(True)
-        controls["tactile_right_outer"]["checkbox"].setChecked(True)
+        controls["tactile_l_l_inner"]["checkbox"].setChecked(True)
+        controls["tactile_r_r_inner"]["checkbox"].setChecked(True)
 
         schema_path = self.window._prepare_data_runtime_schema()
         tactile_path = self.window._prepare_data_tactile_config()
@@ -1439,9 +1439,9 @@ class MainWindowUiTest(unittest.TestCase):
         self.assertFalse(cameras["base"]["enabled"])
         self.assertTrue(schema["observations"]["chassis"]["lio_pose"]["enabled"])
         self.assertTrue(schema["observations"]["chassis"]["lio_velocity"]["enabled"])
-        self.assertTrue(tactile["sensors"]["left_inner"]["enabled"])
-        self.assertTrue(tactile["sensors"]["right_outer"]["enabled"])
-        self.assertFalse(tactile["sensors"]["left_outer"]["enabled"])
+        self.assertTrue(tactile["sensors"]["l_l_inner"]["enabled"])
+        self.assertTrue(tactile["sensors"]["r_r_inner"]["enabled"])
+        self.assertFalse(tactile["sensors"]["l_r_inner"]["enabled"])
 
         command = self.window._data_collection_command()
         self.assertIn(f"--schema_config={schema_path}", command)

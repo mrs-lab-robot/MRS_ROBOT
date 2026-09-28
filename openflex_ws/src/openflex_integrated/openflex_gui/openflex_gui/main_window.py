@@ -3005,17 +3005,17 @@ class MainWindow(QMainWindow):
             ('camera_base', '底盘相机', '/cam_base/color/image', 'image', True),
             ('lidar', '原始点云', '/livox/lidar', 'pointcloud', False),
             ('fast_lio', 'FAST-LIO 位姿 / 速度', '/fastlio2/lio_odom', 'odometry', True),
-            ('tactile_left_inner', '左手内侧', '/tactile/left_inner/frame', 'tactile', True),
-            ('tactile_left_outer', '左手外侧', '/tactile/left_outer/frame', 'tactile', True),
-            ('tactile_right_inner', '右手内侧', '/tactile/right_inner/frame', 'tactile', True),
-            ('tactile_right_outer', '右手外侧', '/tactile/right_outer/frame', 'tactile', True),
+            ('tactile_l_l_inner', '左手内侧左', '/tactile/l_l_inner/frame', 'tactile', True),
+            ('tactile_l_r_inner', '左手内侧右', '/tactile/l_r_inner/frame', 'tactile', True),
+            ('tactile_r_l_inner', '右手内侧左', '/tactile/r_l_inner/frame', 'tactile', True),
+            ('tactile_r_r_inner', '右手内侧右', '/tactile/r_r_inner/frame', 'tactile', True),
             ('robot_state', '机器人状态', '/joint_states', 'joint_state', True),
             ('vr', 'VR 输入 / 控制动作', '/left_forward_position_controller/commands', 'array', True),
         )
         source_by_key = {item[0]: item for item in source_specs}
         source_groups = (
             ('camera', '相机传感', ('camera_head', 'camera_left', 'camera_right', 'camera_base')),
-            ('tactile', '触觉传感', ('tactile_left_inner', 'tactile_left_outer', 'tactile_right_inner', 'tactile_right_outer')),
+            ('tactile', '触觉传感', ('tactile_l_l_inner', 'tactile_l_r_inner', 'tactile_r_l_inner', 'tactile_r_r_inner')),
             ('lidar', '雷达传感', ('fast_lio', 'lidar')),
             ('robot', '机器人状态', ('robot_state',)),
         )
@@ -3358,7 +3358,7 @@ class MainWindow(QMainWindow):
         self.chk_data_camera = self.data_source_controls['camera_head']['checkbox']
         self.chk_data_lidar = self.data_source_controls['lidar']['checkbox']
         self.chk_data_fast_lio = self.data_source_controls['fast_lio']['checkbox']
-        self.chk_data_tactile = self.data_source_controls['tactile_left_inner']['checkbox']
+        self.chk_data_tactile = self.data_source_controls['tactile_l_l_inner']['checkbox']
         self._update_data_output_preview()
         self.spin_data_episodes.valueChanged.connect(self._reset_data_collection_progress)
         for edit in (self.edit_data_schema, self.edit_data_camera, self.edit_data_repo, self.edit_data_task, self.edit_data_output_dir):
@@ -3901,10 +3901,10 @@ class MainWindow(QMainWindow):
     def _prepare_data_tactile_config(self) -> str | None:
         selected = self._selected_data_source_keys()
         tactile_keys = {
-            'left_inner': 'tactile_left_inner',
-            'left_outer': 'tactile_left_outer',
-            'right_inner': 'tactile_right_inner',
-            'right_outer': 'tactile_right_outer',
+            'l_l_inner': 'tactile_l_l_inner',
+            'l_r_inner': 'tactile_l_r_inner',
+            'r_l_inner': 'tactile_r_l_inner',
+            'r_r_inner': 'tactile_r_r_inner',
         }
         if not any(source_key in selected for source_key in tactile_keys.values()):
             previous_path = self._tactile_dataset_runtime_config
@@ -4128,8 +4128,8 @@ class MainWindow(QMainWindow):
             'camera_head', 'camera_left', 'camera_right', 'camera_base',
         })
         selected_tactile = selected.intersection({
-            'tactile_left_inner', 'tactile_left_outer',
-            'tactile_right_inner', 'tactile_right_outer',
+            'tactile_l_l_inner', 'tactile_l_r_inner',
+            'tactile_r_l_inner', 'tactile_r_r_inner',
         })
         if not selected_cameras:
             errors.append('至少选择一路相机')
@@ -6007,10 +6007,10 @@ class MainWindow(QMainWindow):
         for column, width in ((1, 48), (2, 58), (3, 92)):
             tactile_grid.setColumnMinimumWidth(column, width)
         tactile_specs = (
-            ('left_inner', '左手内侧', '/tactile/left_inner/frame', True),
-            ('left_outer', '左手外侧', '/tactile/left_outer/frame', False),
-            ('right_inner', '右手内侧', '/tactile/right_inner/frame', False),
-            ('right_outer', '右手外侧', '/tactile/right_outer/frame', False),
+            ('l_l_inner', '左手内侧左', '/tactile/l_l_inner/frame', True),
+            ('l_r_inner', '左手内侧右', '/tactile/l_r_inner/frame', True),
+            ('r_l_inner', '右手内侧左', '/tactile/r_l_inner/frame', True),
+            ('r_r_inner', '右手内侧右', '/tactile/r_r_inner/frame', True),
         )
         for row, (key, label, topic, default_enabled) in enumerate(tactile_specs, start=1):
             name = QLabel(label)
@@ -7601,19 +7601,31 @@ class MainWindow(QMainWindow):
     @staticmethod
     def _tactile_serial_blocker() -> str | None:
         """Explain the common CH340/BRLTTY failure before starting ROS."""
-        configured_port = '/dev/openflex/left_inner'
-        if os.path.exists(configured_port):
-            if os.access(configured_port, os.R_OK | os.W_OK):
-                return None
-            return f'{configured_port} 存在，但当前用户没有读写权限'
-        usb_interface = '/sys/bus/usb/devices/1-4.3/1-4.3:1.0/driver'
-        driver = os.path.basename(os.path.realpath(usb_interface)) if os.path.exists(usb_interface) else ''
-        if driver == 'usbfs':
+        configured_ports = [
+            f'/dev/serial/by-path/pci-0000:c6:00.3-usb-0:4.{port}:1.0-port0'
+            for port in range(1, 5)
+        ]
+        missing = [path for path in configured_ports if not os.path.exists(path)]
+        inaccessible = [
+            path for path in configured_ports
+            if os.path.exists(path) and not os.access(path, os.R_OK | os.W_OK)
+        ]
+        if inaccessible:
+            return f'触觉串口存在，但当前用户没有读写权限：{", ".join(inaccessible)}'
+        if not missing:
+            return None
+        usbfs_ports = []
+        for port in range(1, 5):
+            usb_interface = f'/sys/bus/usb/devices/1-4.{port}/1-4.{port}:1.0/driver'
+            driver = os.path.basename(os.path.realpath(usb_interface)) if os.path.exists(usb_interface) else ''
+            if driver == 'usbfs':
+                usbfs_ports.append(f'1-4.{port}')
+        if usbfs_ports:
             return (
-                '检测到 CH340，但串口被 BRLTTY/usbfs 占用，尚未生成 '
-                '/dev/openflex/left_inner；请先停止 brltty.service 并重新插拔传感器'
+                f'触觉串口被 BRLTTY/usbfs 占用（USB {", ".join(usbfs_ports)}），'
+                '请先停止 brltty.service 并重新插拔传感器'
             )
-        return f'未找到柔电触觉串口 {configured_port}'
+        return f'未找到四路柔电触觉串口，缺失：{", ".join(missing)}'
 
     def _on_start_tactile(self):
         if self._deployment_blocks_action('启动柔电触觉'):
