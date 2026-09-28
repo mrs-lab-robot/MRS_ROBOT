@@ -3047,7 +3047,7 @@ class MainWindow(QMainWindow):
             ('camera_left', '左手相机', '/cam_left/color/image', 'image', True),
             ('camera_right', '右手相机', '/cam_right/color/image', 'image', True),
             ('camera_base', '底盘相机', '/cam_base/color/image', 'image', True),
-            ('lidar', '原始点云', '/livox/lidar', 'pointcloud', False),
+            ('lidar', '原始点云（仅监测）', '/livox/lidar', 'pointcloud', False),
             ('fast_lio', 'FAST-LIO 位姿 / 速度', '/fastlio2/lio_odom', 'odometry', True),
             ('tactile_l_l_inner', '左手内侧左', '/tactile/l_l_inner/frame', 'tactile', True),
             ('tactile_l_r_inner', '左手内侧右', '/tactile/l_r_inner/frame', 'tactile', True),
@@ -3088,13 +3088,17 @@ class MainWindow(QMainWindow):
                 fixed = key in {'robot_state', 'vr'}
                 checkbox.setChecked(fixed)
                 checkbox.setEnabled(supported and not fixed)
+                if fixed or not supported:
+                    checkbox.setVisible(False)
                 status = QLabel('●')
                 status.setObjectName(f'dataSourceStatus{key.title().replace("_", "")}')
                 status.setAlignment(Qt.AlignCenter)
                 status.setStyleSheet('color: #9aa4b2;')
                 status.setToolTip('未选择')
                 if not supported:
-                    checkbox.setToolTip('当前数据集格式不写入原始点云')
+                    checkbox.setToolTip('当前数据集格式不写入原始点云，仅用于状态监测')
+                elif fixed:
+                    checkbox.setToolTip('该输入由采集器固定写入')
                 checkbox.toggled.connect(self._invalidate_data_preflight)
                 self.data_source_controls[key] = {
                     'checkbox': checkbox,
