@@ -449,6 +449,21 @@ class MainWindowUiTest(unittest.TestCase):
         self.assertIn("仿真", self.window.inference_runtime_status.text())
         self.assertFalse(self.window.inference_start_button.isEnabled())
 
+    def test_inference_sensor_readiness_uses_topic_presence(self):
+        self.window._inference_sensor_requirements = {
+            "cameras": {"head"},
+            "tactile": set(),
+            "lidar": False,
+        }
+        self.window._data_source_rates = {"camera_head": 0.0}
+
+        ready = self.window._refresh_inference_sensor_readiness(
+            {"/cam_head/color/image"}
+        )
+
+        self.assertTrue(ready)
+        self.assertTrue(self.window._inference_sensor_ready)
+
     def test_inference_preflight_separates_automatic_checks_from_manual_safety(self):
         self.assertIsNone(self.window.findChild(QGroupBox, "inferencePreflightCard"))
         self.assertFalse(hasattr(self.window, "inference_preflight_button"))

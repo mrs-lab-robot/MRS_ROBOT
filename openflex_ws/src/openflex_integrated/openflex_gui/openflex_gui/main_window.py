@@ -5427,21 +5427,17 @@ class MainWindow(QMainWindow):
             return self._inference_sensor_ready
 
         topics = set(self._topic_snapshot) if topics is None else set(topics)
-        warming = self._rate_monitor_warming()
 
-        def stream_ready(topic: str, rate_key: str) -> bool:
-            rate = float(self._data_source_rates.get(rate_key, 0.0))
-            return topic in topics and (rate > 0.0 or warming)
+        def stream_ready(topic: str) -> bool:
+            return topic in topics
 
         camera_ready = all(
-            stream_ready(
-                self.camera_controls[key]['topic'], f'camera_{key}'
-            ) for key in requirements['cameras']
+            stream_ready(self.camera_controls[key]['topic'])
+            for key in requirements['cameras']
         )
         tactile_ready = all(
-            stream_ready(
-                self.tactile_controls[key]['topic'], f'tactile_{key}'
-            ) for key in requirements['tactile']
+            stream_ready(self.tactile_controls[key]['topic'])
+            for key in requirements['tactile']
         )
         localization_ready = (
             not requirements['lidar']
@@ -5456,9 +5452,9 @@ class MainWindow(QMainWindow):
         self._set_inference_sensor_condition('localization', localization_ready if requirements['lidar'] else None)
         self._inference_sensor_ready = camera_ready and tactile_ready and localization_ready
         if self._inference_sensor_ready:
-            self.inference_sensor_status.setText('所有推理输入消息已就绪，可开始推理。')
+            self.inference_sensor_status.setText('所需 ROS 话题已发现，可开始推理。')
         elif not self._inference_sensor_prepare_active:
-            self.inference_sensor_status.setText('传感器已启动，等待所有推理输入消息稳定。')
+            self.inference_sensor_status.setText('等待所需 ROS 话题出现在当前 Domain。')
         return self._inference_sensor_ready
 
     def _on_prepare_inference_sensors(self):
