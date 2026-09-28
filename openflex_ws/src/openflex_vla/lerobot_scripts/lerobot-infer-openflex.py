@@ -15,6 +15,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import shutil
 from pathlib import Path
 
 import yaml
@@ -194,6 +195,7 @@ def main() -> int:
     )
     parser.add_argument("--dataset_repo_id", default="local/eval_openflex_policy")
     parser.add_argument("--task", default="OpenFlex policy deployment")
+    parser.add_argument("--run_name", default="", help="Human-readable name for this inference run.")
     parser.add_argument("--fps", type=int, default=15)
     parser.add_argument("--episode_time_s", type=float, default=120.0)
     parser.add_argument("--num_episodes", type=int, default=1)
@@ -206,6 +208,12 @@ def main() -> int:
         action=argparse.BooleanOptionalAction,
         default=False,
         help="Whether the temporary eval dataset should be pushed to the Hugging Face Hub.",
+    )
+    parser.add_argument(
+        "--save_data",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Whether to keep the evaluation dataset after inference.",
     )
     parser.add_argument(
         "extra_args",
@@ -225,7 +233,14 @@ def main() -> int:
     schema_config = auto_schema if args.schema_config.strip().lower() == "auto" else args.schema_config
     camera_config = auto_camera if args.camera_config.strip().lower() == "auto" else args.camera_config
     use_schema = schema_config.strip().lower() not in {"", "none", "null", "false"}
+    temporary_home = None
+    if not args.save_data:
+        temporary_home = Path(tempfile.mkdtemp(prefix="openflex_infer_discard_"))
+        os.environ["HF_LEROBOT_HOME"] = str(temporary_home)
     dataset_repo_id = _resolve_available_dataset_repo_id(args.dataset_repo_id)
+
+    if args.run_name.strip():
+        print(f"Inference run name: {args.run_name.strip()}")
 
     cmd = [
         lerobot_python,
@@ -274,7 +289,11 @@ def main() -> int:
     print("Executing:")
     print("  " + " ".join(cmd))
 
-    return subprocess.call(cmd, env=_env_with_openflex_paths(workspace_root), cwd=workspace_root)
+    try:
+        return subprocess.call(cmd, env=_env_with_openflex_paths(workspace_root), cwd=workspace_root)
+    finally:
+        if temporary_home is not None:
+            shutil.rmtree(temporary_home, ignore_errors=True)
 
 
 if __name__ == "__main__":

@@ -252,12 +252,16 @@ class SimulationTaskCommandBuilder:
         episodes: int,
         device: str,
         push_to_hub: bool = False,
+        save_data: bool = True,
+        run_name: str = "",
     ) -> IsaacSimCommand:
         model_path = cls._absolute_target_path(model_path, "模型路径")
         schema_path = cls._absolute_target_path(schema_path, "Schema 配置")
         camera_path = cls._absolute_target_path(camera_path, "相机配置")
         cls._validate_repo_id(dataset_repo_id)
         cls._validate_task(task)
+        if len(run_name.strip()) > 200:
+            raise ValueError("推理名称不能超过 200 个字符")
         cls._validate_collection_values(episodes, fps, episode_time_s, 0)
         if device not in {"auto", "cpu", "cuda"}:
             raise ValueError("推理设备必须是 auto、cpu 或 cuda")
@@ -272,8 +276,11 @@ class SimulationTaskCommandBuilder:
             f"--fps={int(fps)}",
             f"--episode_time_s={int(episode_time_s)}",
             f"--num_episodes={int(episodes)}",
-            f"--push_to_hub={'true' if push_to_hub else 'false'}",
+            "--push_to_hub" if push_to_hub else "--no-push_to_hub",
+            "--save_data" if save_data else "--no-save_data",
         ]
+        if run_name.strip():
+            arguments.append(f"--run_name={run_name.strip()}")
         if device != "auto":
             arguments.extend(("--", f"--policy.device={device}"))
         script = cls._runtime_script(config)
@@ -495,6 +502,30 @@ class SimulationTaskRunner(QObject):
             else:
                 process.terminate()
         QTimer.singleShot(FORCE_STOP_TIMEOUT_MS, self.force_stop)
+
+    def pause(self) -> None:
+        """Suspend a local task process; SSH tasks cannot be paused safely."""
+        process = self._process
+        if process is None or process.state() == QProcess.NotRunning:
+            return
+        if self._remote:
+            raise RuntimeError("远程仿真任务暂不支持暂停")
+        pid = int(process.processId())
+        if not pid:
+            raise RuntimeError("无法获取仿真任务进程号")
+        os.killpg(os.getpgid(pid), signal.SIGSTOP)
+
+    def resume(self) -> None:
+        """Resume a locally suspended task process."""
+        process = self._process
+        if process is None or process.state() == QProcess.NotRunning:
+            return
+        if self._remote:
+            raise RuntimeError("远程仿真任务暂不支持继续")
+        pid = int(process.processId())
+        if not pid:
+            raise RuntimeError("无法获取仿真任务进程号")
+        os.killpg(os.getpgid(pid), signal.SIGCONT)
 
     def force_stop(self) -> None:
         process = self._process

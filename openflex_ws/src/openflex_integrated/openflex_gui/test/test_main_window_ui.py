@@ -313,9 +313,9 @@ class MainWindowUiTest(unittest.TestCase):
         self.assertTrue(self.window.page_stack.widget(PAGE_SENSORS).isEnabled())
         self.assertTrue(self.window.page_stack.widget(PAGE_DATA_COLLECTION).isEnabled())
         self.assertFalse(self.window.page_stack.widget(PAGE_MOTOR).isEnabled())
-        self.assertFalse(self.window.page_stack.widget(PAGE_DEPLOYMENT).isEnabled())
+        self.assertTrue(self.window.page_stack.widget(PAGE_DEPLOYMENT).isEnabled())
         self.assertTrue(self.window.page_stack.widget(PAGE_TRAINING).isEnabled())
-        self.assertFalse(self.window.page_stack.widget(PAGE_DATA_MANAGEMENT).isEnabled())
+        self.assertTrue(self.window.page_stack.widget(PAGE_DATA_MANAGEMENT).isEnabled())
         self.assertIn("Isaac Sim", self.window.runtime_mode_status.toolTip())
         self.window.btn_bringup_start.click()
         self.assertIsNone(self.window._proc_bringup)
@@ -450,13 +450,9 @@ class MainWindowUiTest(unittest.TestCase):
         self.assertFalse(self.window.inference_start_button.isEnabled())
 
     def test_inference_preflight_separates_automatic_checks_from_manual_safety(self):
-        card = self.window.findChild(QGroupBox, "inferencePreflightCard")
-
-        self.assertEqual(card.title(), "运行前检查与安全确认")
-        self.assertTrue(self.window.inference_preflight_checks[0].text().endswith("（自动）"))
-        self.assertTrue(self.window.inference_preflight_checks[1].text().endswith("（自动）"))
-        note = card.findChild(QLabel, "inferenceHint")
-        self.assertIn("由操作人员确认", note.text())
+        self.assertIsNone(self.window.findChild(QGroupBox, "inferencePreflightCard"))
+        self.assertFalse(hasattr(self.window, "inference_preflight_button"))
+        self.assertFalse(hasattr(self.window, "inference_preflight_checks"))
 
     def test_closing_window_stops_simulation_tasks_before_simulator(self):
         self.isaacsim_runner.is_running = True
@@ -478,25 +474,8 @@ class MainWindowUiTest(unittest.TestCase):
         self.window.inference_model_path_edit.setText("/models/policy/pretrained_model")
         self.window.inference_task_edit.setText("Move to the table")
 
-        self.window.inference_preflight_button.click()
-        preflight_runner = self.simulation_task_runners[3]
-        self.assertEqual(len(preflight_runner.starts), 1)
-        self.assertFalse(self.window.inference_model_path_edit.isEnabled())
-        self.assertFalse(self.window.inference_task_edit.isEnabled())
-        preflight_runner.finish(0)
-        self.assertTrue(self.window.inference_model_path_edit.isEnabled())
-        self.assertTrue(self.window.inference_task_edit.isEnabled())
-        self.assertTrue(self.window.inference_preflight_checks[0].isChecked())
-        self.assertTrue(self.window.inference_preflight_checks[1].isChecked())
+        self.assertFalse(hasattr(self.window, "inference_preflight_button"))
         self.assertFalse(self.window.inference_start_button.isEnabled())
-
-        self.window.inference_preflight_checks[2].setChecked(True)
-        self.window.inference_preflight_checks[3].setChecked(True)
-        self.assertTrue(self.window.inference_start_button.isEnabled())
-        self.window.inference_start_button.click()
-        inference_runner = self.simulation_task_runners[4]
-        self.assertEqual(len(inference_runner.starts), 1)
-        self.assertIn("lerobot-infer-openflex.py", inference_runner.starts[0][1].arguments[-1])
 
     def test_simulation_recording_dataset_can_be_selected_for_training_on_same_host(self):
         target_index = self.window.simulation_target_combo.findData("workstation-6000ada")
@@ -758,10 +737,8 @@ class MainWindowUiTest(unittest.TestCase):
         self.assertIsInstance(page.layout(), QVBoxLayout)
         expected_sections = {
             "inferenceModelCard",
-            "inferenceTopologyCard",
-            "inferenceInputsCard",
             "inferenceTaskCard",
-            "inferencePreflightCard",
+            "inferenceSensorsCard",
             "inferenceRuntimeCard",
             "inferenceLogCard",
         }
@@ -775,10 +752,8 @@ class MainWindowUiTest(unittest.TestCase):
             section_names,
             [
                 "inferenceModelCard",
-                "inferenceTopologyCard",
-                "inferenceInputsCard",
+                "inferenceSensorsCard",
                 "inferenceTaskCard",
-                "inferencePreflightCard",
                 "inferenceRuntimeCard",
                 "inferenceLogCard",
             ],
@@ -786,6 +761,7 @@ class MainWindowUiTest(unittest.TestCase):
 
         topology = self.window.findChild(QComboBox, "inferenceTopologyCombo")
         self.assertIsNotNone(topology)
+        self.window.btn_runtime_mode_simulation.click()
         self.assertEqual(
             [topology.itemData(index) for index in range(topology.count())],
             ["sync_local", "async_local", "async_remote"],
@@ -797,12 +773,11 @@ class MainWindowUiTest(unittest.TestCase):
 
         host = self.window.findChild(QLineEdit, "inferenceServerHost")
         topology.setCurrentIndex(1)
-        self.assertFalse(host.isHidden())
-        self.assertEqual(host.text(), "127.0.0.1")
+        self.assertTrue(host.isHidden())
         topology.setCurrentIndex(2)
-        self.assertIn("A100 或其他兼容主机", host.toolTip())
+        self.assertTrue(host.isHidden())
 
-        self.assertEqual(len(self.window.findChildren(QGroupBox, "inferencePreflightCard")), 1)
+        self.assertEqual(len(self.window.findChildren(QGroupBox, "inferencePreflightCard")), 0)
         inference_log_panel = self.window.findChild(QFrame, "inferenceLogCard")
         inference_log_title = next(
             label for label in inference_log_panel.findChildren(QLabel)
@@ -813,10 +788,9 @@ class MainWindowUiTest(unittest.TestCase):
             section = self.window.findChild(QGroupBox, section_name)
             self.assertFalse(section.title()[:1].isdigit(), section.title())
         status = self.window.findChild(QLabel, "inferenceRuntimeStatus")
-        self.assertIn("仅接入仿真", status.text())
-        self.assertFalse(self.window.inference_preflight_button.isEnabled())
+        self.assertIn("仿真模式", status.text())
         self.assertFalse(self.window.inference_start_button.isEnabled())
-        for name in ("inferencePreflightButton", "inferenceStartButton", "inferenceStopButton"):
+        for name in ("inferenceStartButton", "inferenceStopButton"):
             button = self.window.findChild(QPushButton, name)
             self.assertIsNotNone(button)
             self.assertFalse(button.isEnabled())
