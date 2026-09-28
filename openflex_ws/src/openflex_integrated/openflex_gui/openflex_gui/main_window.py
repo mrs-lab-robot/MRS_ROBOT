@@ -665,6 +665,8 @@ class MainWindow(QMainWindow):
         self._simulation_record_start_pending = False
         self._simulation_record_stop_requested = False
         self._simulation_inference_preflight_passed = False
+        self._inference_sensor_prepare_queue = []
+        self._inference_sensor_prepare_active = False
         self._simulation_stop_pending = False
         self._simulation_vr_output_buffer = ''
         self._simulation_vr_lan_addresses = []
@@ -2690,6 +2692,13 @@ class MainWindow(QMainWindow):
                     f"传感器 {operation['sensor_id']} {operation['action']} 失败（退出码 {code}）："
                     f"{output or '控制接口暂不可用'}"
                 )
+            elif isinstance(operation, dict) and operation.get('kind') == 'inference_prepare':
+                self._inference_sensor_prepare_queue.clear()
+                self._inference_sensor_prepare_active = False
+                self.inference_sensor_prepare_button.setEnabled(True)
+                self.inference_sensor_status.setText(
+                    f"仿真传感器 {operation['sensor_id']} 创建失败，请检查传感器日志。"
+                )
             elif not self._simulation_sensor_ready:
                 self.sim_sensor_core_status.setText(
                     '等待机器人与传感器控制接口就绪…'
@@ -2757,6 +2766,20 @@ class MainWindow(QMainWindow):
             )
         self._refresh_simulation_sensor_controls()
         self._sync_preview_bridge()
+        if (
+            isinstance(operation, dict)
+            and operation.get('kind') == 'inference_prepare'
+        ):
+            sensor_id = operation.get('sensor_id')
+            if self._simulation_sensor_states.get(sensor_id) != 'active':
+                self._inference_sensor_prepare_queue.clear()
+                self._inference_sensor_prepare_active = False
+                self.inference_sensor_prepare_button.setEnabled(True)
+                self.inference_sensor_status.setText(
+                    f"仿真传感器 {sensor_id} 未进入 active 状态，请检查日志。"
+                )
+            else:
+                QTimer.singleShot(100, self._start_next_simulation_inference_sensor)
 
     def _simulation_tasks_busy(self) -> bool:
         return any(runner.is_running for runner in self._simulation_task_runners())
@@ -2775,6 +2798,7 @@ class MainWindow(QMainWindow):
         task_busy = (
             record_running or record_checking or inference_running
             or inference_checking or sensor_control_busy
+            or self._inference_sensor_prepare_active
         )
 
         self.btn_simulation_vr_start.setEnabled(
@@ -2804,6 +2828,10 @@ class MainWindow(QMainWindow):
                 and manual_confirmed
             )
             self.inference_stop_button.setEnabled(inference_running)
+        if hasattr(self, 'inference_sensor_prepare_button'):
+            self.inference_sensor_prepare_button.setEnabled(
+                not task_busy and (simulation_active or not simulation_mode)
+            )
         if hasattr(self, 'simulation_vr_status'):
             if not simulation_mode:
                 status = '仅在仿真模式可启动；不会向真机发送控制指令。'
@@ -4783,6 +4811,34 @@ class MainWindow(QMainWindow):
         model_layout.addWidget(model_hint, 2, 0, 1, 3)
         root.addWidget(model_card)
 
+        sensor_card = QGroupBox('推理传感器编排')
+        sensor_card.setObjectName('inferenceSensorsCard')
+        sensor_layout = QVBoxLayout(sensor_card)
+        sensor_layout.setSpacing(8)
+        sensor_hint = QLabel(
+            '一键准备推理输入：四路相机、Livox 雷达、FAST-LIO 定位和四路柔电触觉。'
+            '不会启动整机控制、VR 遥操作或动作控制节点。'
+        )
+        sensor_hint.setObjectName('inferenceHint')
+        sensor_hint.setWordWrap(True)
+        sensor_layout.addWidget(sensor_hint)
+        sensor_actions = QHBoxLayout()
+        self.inference_sensor_prepare_button = self._button('准备推理传感器', 'primary')
+        self.inference_sensor_prepare_button.setObjectName('inferenceSensorPrepareButton')
+        self.inference_sensor_prepare_button.setToolTip(
+            '启动或创建推理需要的传感器，不启动整机控制'
+        )
+        self.inference_sensor_prepare_button.clicked.connect(
+            self._on_prepare_inference_sensors
+        )
+        self.inference_sensor_status = QLabel('未准备')
+        self.inference_sensor_status.setObjectName('inferenceSensorStatus')
+        self.inference_sensor_status.setWordWrap(True)
+        sensor_actions.addWidget(self.inference_sensor_prepare_button)
+        sensor_actions.addWidget(self.inference_sensor_status, 1)
+        sensor_layout.addLayout(sensor_actions)
+        root.addWidget(sensor_card)
+
         topology_card = QGroupBox('推理运行位置')
         self.inference_topology_card = topology_card
         topology_card.setObjectName('inferenceTopologyCard')
@@ -5030,11 +5086,88 @@ class MainWindow(QMainWindow):
     def _set_simulation_inference_config_enabled(self, enabled: bool):
         for card_name in (
             'inference_model_card', 'inference_topology_card',
-            'inference_inputs_card', 'inference_task_card',
+            'inference_inputs_card', 'inference_task_card', 'inference_sensors_card',
         ):
             card = getattr(self, card_name, None)
             if card is not None:
                 card.setEnabled(enabled)
+
+    def _on_prepare_inference_sensors(self):
+        """Start only the sensor graph required by inference."""
+        if self._inference_sensor_prepare_active:
+            return
+        self._inference_sensor_prepare_active = True
+        self.inference_sensor_prepare_button.setEnabled(False)
+        if self.runtime_mode == 'simulation':
+            self._prepare_simulation_inference_sensors()
+            return
+        self._prepare_real_inference_sensors()
+
+    def _prepare_real_inference_sensors(self):
+        started = []
+        if not self._camera_process_running():
+            self._on_start_camera_ros()
+            started.append('相机')
+        if not self._process_running(self._proc_lidar):
+            self._on_start_lidar_viewer()
+            started.append('雷达')
+        if not self._process_running(self._proc_tactile):
+            self._on_start_tactile()
+            started.append('触觉')
+        self.inference_sensor_status.setText(
+            '已请求启动：' + '、'.join(started or ['已有传感器进程运行'])
+            + '；等待 ROS 话题后启动 FAST-LIO…'
+        )
+        QTimer.singleShot(5000, self._finish_real_inference_sensor_prepare)
+
+    def _finish_real_inference_sensor_prepare(self):
+        if not self._process_running(self._proc_fast_lio):
+            self._on_start_fast_lio()
+        required = (
+            self._camera_process_running()
+            and self._process_running(self._proc_lidar)
+            and self._process_running(self._proc_tactile)
+            and self._process_running(self._proc_fast_lio)
+        )
+        self._inference_sensor_prepare_active = False
+        self.inference_sensor_prepare_button.setEnabled(True)
+        self.inference_sensor_status.setText(
+            '推理传感器已就绪；未启动整机控制。' if required else
+            '部分传感器未就绪，请查看“传感启动”日志后重试。'
+        )
+
+    def _prepare_simulation_inference_sensors(self):
+        if not self._isaacsim_launch_is_active() or not self._simulation_sensor_ready:
+            self._inference_sensor_prepare_active = False
+            self.inference_sensor_prepare_button.setEnabled(True)
+            self.inference_sensor_status.setText('请先启动 Isaac Sim，并等待仿真传感器接口就绪。')
+            return
+        self._inference_sensor_prepare_queue = [
+            sensor_id for sensor_id in self.sim_sensor_controls
+            if self._simulation_sensor_states.get(sensor_id) != 'active'
+        ]
+        self.inference_sensor_status.setText('正在创建仿真推理传感器…')
+        self._start_next_simulation_inference_sensor()
+
+    def _start_next_simulation_inference_sensor(self):
+        if not self._inference_sensor_prepare_queue:
+            self._inference_sensor_prepare_active = False
+            self.inference_sensor_prepare_button.setEnabled(True)
+            self.inference_sensor_status.setText('仿真推理传感器已就绪；未启动整机控制。')
+            self._refresh_simulation_sensor_status()
+            return
+        sensor_id = self._inference_sensor_prepare_queue.pop(0)
+        try:
+            command = IsaacSimCommandBuilder.build_sensor_lifecycle(
+                self._simulation_config(), sensor_id, 'create'
+            )
+            self._start_simulation_sensor_request(
+                {'kind': 'inference_prepare', 'sensor_id': sensor_id, 'action': 'create'}, command
+            )
+        except (ValueError, RuntimeError, OSError) as exc:
+            self._inference_sensor_prepare_active = False
+            self.inference_sensor_prepare_button.setEnabled(True)
+            self.inference_sensor_status.setText(f'创建仿真传感器失败：{exc}')
 
     def _on_simulation_inference_preflight(self):
         if self.runtime_mode != 'simulation' or not self._isaacsim_launch_is_active():
