@@ -667,6 +667,7 @@ class MainWindow(QMainWindow):
         self._simulation_inference_preflight_passed = False
         self._inference_sensor_prepare_queue = []
         self._inference_sensor_prepare_active = False
+        self._inference_sensor_requirements = None
         self._simulation_stop_pending = False
         self._simulation_vr_output_buffer = ''
         self._simulation_vr_lan_addresses = []
@@ -5071,6 +5072,7 @@ class MainWindow(QMainWindow):
     def _invalidate_simulation_inference_preflight(self, *_args):
         if not hasattr(self, 'inference_preflight_checks'):
             return
+        self._inference_sensor_requirements = None
         self._simulation_inference_preflight_passed = False
         simulation = self.runtime_mode == 'simulation'
         for index, check in enumerate(self.inference_preflight_checks):
@@ -5096,6 +5098,13 @@ class MainWindow(QMainWindow):
         """Start only the sensor graph required by inference."""
         if self._inference_sensor_prepare_active:
             return
+        try:
+            requirements = self._load_inference_sensor_requirements()
+        except (OSError, ValueError, json.JSONDecodeError) as exc:
+            self.inference_sensor_status.setText(f'无法读取 checkpoint 传感器配置：{exc}')
+            return
+        self._inference_sensor_requirements = requirements
+        self._apply_inference_sensor_requirements(requirements)
         self._inference_sensor_prepare_active = True
         self.inference_sensor_prepare_button.setEnabled(False)
         if self.runtime_mode == 'simulation':
@@ -5103,31 +5112,94 @@ class MainWindow(QMainWindow):
             return
         self._prepare_real_inference_sensors()
 
+    def _load_inference_sensor_requirements(self):
+        model_value = os.path.expanduser(self.inference_model_path_edit.text().strip())
+        model_path = Path(model_value)
+        if not model_path.is_dir():
+            raise ValueError(f'模型目录不存在：{model_path}')
+        if not (model_path / 'config.json').is_file():
+            candidates = [item.parent for item in model_path.rglob('pretrained_model/config.json')]
+            if not candidates:
+                raise ValueError(f'目录下没有 checkpoint/pretrained_model/config.json：{model_path}')
+            model_path = max(candidates, key=lambda item: item.stat().st_mtime_ns)
+        with (model_path / 'config.json').open(encoding='utf-8') as stream:
+            config = json.load(stream)
+        features = config.get('input_features')
+        if not isinstance(features, dict):
+            raise ValueError('checkpoint/config.json 缺少 input_features')
+        camera_map = {
+            'head': 'head', 'left_wrist': 'left',
+            'right_wrist': 'right', 'base': 'base',
+        }
+        camera_names = {
+            name.removeprefix('observation.images.')
+            for name in features if name.startswith('observation.images.')
+        }
+        unknown_cameras = camera_names - set(camera_map)
+        if unknown_cameras:
+            raise ValueError(f'checkpoint 包含未支持的相机：{sorted(unknown_cameras)}')
+        tactile_names = {
+            name.removeprefix('observation.tactile.')
+            for name in features if name.startswith('observation.tactile.')
+        }
+        known_tactile = set(self.tactile_controls)
+        unknown_tactile = tactile_names - known_tactile
+        if unknown_tactile:
+            raise ValueError(f'checkpoint 包含未支持的触觉传感器：{sorted(unknown_tactile)}')
+        # The automatic schema uses lio_pose/lio_velocity for the robot state.
+        needs_lio = 'observation.state' in features
+        return {
+            'model_path': str(model_path),
+            'cameras': {camera_map[name] for name in camera_names},
+            'tactile': tactile_names,
+            'lidar': needs_lio,
+            'fast_lio': needs_lio,
+        }
+
+    def _apply_inference_sensor_requirements(self, requirements):
+        for key, control in self.camera_controls.items():
+            blocker = QSignalBlocker(control['enabled'])
+            control['enabled'].setChecked(key in requirements['cameras'])
+            del blocker
+        for key, control in self.tactile_controls.items():
+            blocker = QSignalBlocker(control['enabled'])
+            control['enabled'].setChecked(key in requirements['tactile'])
+            del blocker
+        selected = sorted(requirements['cameras'])
+        selected_text = '、'.join(selected) if selected else '无相机'
+        tactile_text = '、'.join(sorted(requirements['tactile'])) or '无触觉'
+        lio_text = 'Livox + FAST-LIO' if requirements['lidar'] else '无底盘定位'
+        self.inference_sensor_status.setText(
+            f'按 checkpoint：相机 {selected_text}；触觉 {tactile_text}；{lio_text}'
+        )
+
     def _prepare_real_inference_sensors(self):
+        requirements = self._inference_sensor_requirements or {}
         started = []
-        if not self._camera_process_running():
+        if requirements.get('cameras') and not self._camera_process_running():
             self._on_start_camera_ros()
             started.append('相机')
-        if not self._process_running(self._proc_lidar):
+        if requirements.get('lidar') and not self._process_running(self._proc_lidar):
             self._on_start_lidar_viewer()
             started.append('雷达')
-        if not self._process_running(self._proc_tactile):
+        if requirements.get('tactile') and not self._process_running(self._proc_tactile):
             self._on_start_tactile()
             started.append('触觉')
+        waiting = '；等待 ROS 话题后启动 FAST-LIO…' if requirements.get('fast_lio') else ''
         self.inference_sensor_status.setText(
-            '已请求启动：' + '、'.join(started or ['已有传感器进程运行'])
-            + '；等待 ROS 话题后启动 FAST-LIO…'
+            '已请求启动：' + '、'.join(started or ['已有传感器进程运行']) + waiting
         )
         QTimer.singleShot(5000, self._finish_real_inference_sensor_prepare)
 
     def _finish_real_inference_sensor_prepare(self):
-        if not self._process_running(self._proc_fast_lio):
+        requirements = self._inference_sensor_requirements or {}
+        if requirements.get('fast_lio') and not self._process_running(self._proc_fast_lio):
             self._on_start_fast_lio()
         required = (
-            self._camera_process_running()
-            and self._process_running(self._proc_lidar)
-            and self._process_running(self._proc_tactile)
-            and self._process_running(self._proc_fast_lio)
+            (not requirements.get('cameras') or self._camera_process_running())
+            and (not requirements.get('lidar') or self._process_running(self._proc_lidar))
+            and (not requirements.get('tactile') or self._process_running(self._proc_tactile))
+            and (not requirements.get('fast_lio') or self._process_running(self._proc_fast_lio))
         )
         self._inference_sensor_prepare_active = False
         self.inference_sensor_prepare_button.setEnabled(True)
@@ -5142,9 +5214,21 @@ class MainWindow(QMainWindow):
             self.inference_sensor_prepare_button.setEnabled(True)
             self.inference_sensor_status.setText('请先启动 Isaac Sim，并等待仿真传感器接口就绪。')
             return
+        requirements = self._inference_sensor_requirements or {}
+        if requirements.get('tactile'):
+            self._inference_sensor_prepare_active = False
+            self.inference_sensor_prepare_button.setEnabled(True)
+            self.inference_sensor_status.setText(
+                '该 checkpoint 使用触觉输入，但当前 Isaac Sim 未提供触觉传感器。'
+            )
+            return
+        required_ids = {f'camera_{key}' for key in requirements['cameras']}
+        if requirements['lidar']:
+            required_ids.update({'lidar', 'imu'})
         self._inference_sensor_prepare_queue = [
             sensor_id for sensor_id in self.sim_sensor_controls
-            if self._simulation_sensor_states.get(sensor_id) != 'active'
+            if sensor_id in required_ids
+            and self._simulation_sensor_states.get(sensor_id) != 'active'
         ]
         self.inference_sensor_status.setText('正在创建仿真推理传感器…')
         self._start_next_simulation_inference_sensor()
@@ -5186,6 +5270,14 @@ class MainWindow(QMainWindow):
                 camera_path=self._simulation_vla_path(self.inference_camera_edit.text()),
                 device={0: 'auto', 1: 'cpu', 2: 'cuda'}.get(
                     self.inference_device_combo.currentIndex(), 'auto'
+                ),
+                camera_names=(
+                    tuple(sorted(self._inference_sensor_requirements['cameras']))
+                    if self._inference_sensor_requirements else None
+                ),
+                requires_lio=(
+                    self._inference_sensor_requirements['lidar']
+                    if self._inference_sensor_requirements else True
                 ),
             )
         except (ValueError, OSError) as exc:
@@ -7729,11 +7821,20 @@ class MainWindow(QMainWindow):
             self._sensor_log_err(f'无法生成柔电触觉运行配置：{exc}')
 
     @staticmethod
-    def _tactile_serial_blocker() -> str | None:
+    def _tactile_serial_blocker(required_sensor_ids=None) -> str | None:
         """Explain the common CH340/BRLTTY failure before starting ROS."""
+        port_by_sensor = {
+            'l_l_inner': 1, 'l_r_inner': 2,
+            'r_l_inner': 3, 'r_r_inner': 4,
+        }
+        selected_ports = [
+            port_by_sensor[sensor_id]
+            for sensor_id in (required_sensor_ids or port_by_sensor)
+            if sensor_id in port_by_sensor
+        ]
         configured_ports = [
             f'/dev/serial/by-path/pci-0000:c6:00.3-usb-0:4.{port}:1.0-port0'
-            for port in range(1, 5)
+            for port in selected_ports
         ]
         missing = [path for path in configured_ports if not os.path.exists(path)]
         inaccessible = [
@@ -7745,7 +7846,7 @@ class MainWindow(QMainWindow):
         if not missing:
             return None
         usbfs_ports = []
-        for port in range(1, 5):
+        for port in selected_ports:
             usb_interface = f'/sys/bus/usb/devices/1-4.{port}/1-4.{port}:1.0/driver'
             driver = os.path.basename(os.path.realpath(usb_interface)) if os.path.exists(usb_interface) else ''
             if driver == 'usbfs':
@@ -7755,7 +7856,7 @@ class MainWindow(QMainWindow):
                 f'触觉串口被 BRLTTY/usbfs 占用（USB {", ".join(usbfs_ports)}），'
                 '请先停止 brltty.service 并重新插拔传感器'
             )
-        return f'未找到四路柔电触觉串口，缺失：{", ".join(missing)}'
+        return f'未找到所需柔电触觉串口，缺失：{", ".join(missing)}'
 
     def _on_start_tactile(self):
         if self._deployment_blocks_action('启动柔电触觉'):
@@ -7769,7 +7870,11 @@ class MainWindow(QMainWindow):
             self._sensor_log_err(message)
             self.dot_tactile.set_state('error')
             return
-        blocker = self._tactile_serial_blocker()
+        required_tactile = {
+            key for key, control in self.tactile_controls.items()
+            if control['enabled'].isChecked()
+        }
+        blocker = self._tactile_serial_blocker(required_tactile)
         if blocker:
             message = f'柔电触觉未启动：{blocker}'
             self._log_err(message)

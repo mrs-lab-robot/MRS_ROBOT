@@ -198,6 +198,8 @@ class SimulationTaskCommandBuilder:
         schema_path: str,
         camera_path: str,
         device: str = "auto",
+        camera_names: tuple[str, ...] | None = None,
+        requires_lio: bool = True,
     ) -> IsaacSimCommand:
         model_path = cls._absolute_target_path(model_path, "模型路径")
         schema_path = cls._absolute_target_path(schema_path, "Schema 配置")
@@ -205,6 +207,16 @@ class SimulationTaskCommandBuilder:
         if device not in {"auto", "cpu", "cuda"}:
             raise ValueError("推理设备必须是 auto、cpu 或 cuda")
         script = cls._runtime_script(config)
+        camera_names = (
+            ("base", "head", "left", "right")
+            if camera_names is None else tuple(camera_names)
+        )
+        sensor_ids = tuple(f"camera_{name}" for name in camera_names)
+        required_topics = ["/joint_states"]
+        if requires_lio:
+            sensor_ids += ("lidar", "imu")
+            required_topics.append("/fastlio2/lio_odom")
+        required_topics.extend(f"/cam_{name}/color/image" for name in camera_names)
         lines = [
             f"test -f {shlex.quote(cls._inference_script(config))} || {{ echo 'LeRobot 推理脚本不存在' >&2; exit 6; }}",
             cls._model_config_check(model_path),
@@ -218,8 +230,8 @@ class SimulationTaskCommandBuilder:
                 "|| { echo 'CUDA_DEVICE_REQUIRED: 当前 LeRobot 环境未检测到 CUDA 设备' >&2; exit 9; }"
             )
         lines.extend((
-            *cls._sensor_output_checks(config, tuple(f"camera_{name}" for name in ("base", "head", "left", "right"))),
-            *cls._topic_checks(_INFERENCE_TOPICS),
+            *cls._sensor_output_checks(config, sensor_ids),
+            *cls._topic_checks(tuple(required_topics)),
             'echo "SIMULATION_INFERENCE_PREFLIGHT_OK"',
         ))
         script += "\n" + "\n".join(lines)
