@@ -226,7 +226,7 @@ class IsaacSimWorkflowTest(unittest.TestCase):
             "RW:pkg prefix --share openflex_isaac_bringup\n",
         )
 
-    def test_remote_headless_launch_exports_display_and_user_xauthority(self):
+    def test_remote_headless_launch_does_not_inherit_display_authorization(self):
         command = IsaacSimCommandBuilder.build_launch(self.config(
             target_id="workstation-6000ada", host="100.100.2.30",
             user="1024201092WYH", headless=True, display=":0",
@@ -239,6 +239,8 @@ class IsaacSimWorkflowTest(unittest.TestCase):
         environment.update({
             "PATH": f"{self.bin_dir}:{environment['PATH']}",
             "HOME": str(remote_home),
+            "DISPLAY": ":77",
+            "XAUTHORITY": "/tmp/stale-xauthority",
             "SIM_TEST_MARKER": str(self.root / "remote launch marker"),
             "SIM_TEST_ENV_MARKER": str(marker),
             "SIM_TEST_REPO": str(self.repo),
@@ -254,7 +256,7 @@ class IsaacSimWorkflowTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(
             marker.read_text(encoding="utf-8"),
-            f":0|{remote_home}/.Xauthority\n",
+            "|\n",
         )
 
     def test_preflight_fails_when_vulkan_has_no_nvidia_gpu(self):

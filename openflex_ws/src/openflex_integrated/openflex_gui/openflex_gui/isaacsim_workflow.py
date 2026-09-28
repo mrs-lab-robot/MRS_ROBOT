@@ -242,10 +242,13 @@ class IsaacSimCommandBuilder:
             'export ISAACSIM_ROBOT_GENERATED_DIR="${ISAACSIM_ROBOT_GENERATED_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/mrs_robot/isaacsim_generated}"',
         ]
         if not config.local:
-            lines.extend((
-                f"export DISPLAY={shlex.quote(config.display)}",
-                'export XAUTHORITY="$HOME/.Xauthority"',
-            ))
+            if config.headless:
+                lines.append("unset DISPLAY XAUTHORITY")
+            else:
+                lines.extend((
+                    f"export DISPLAY={shlex.quote(config.display)}",
+                    'export XAUTHORITY="$HOME/.Xauthority"',
+                ))
         elif not config.headless:
             lines.append(f"export DISPLAY={shlex.quote(config.display)}")
         return "\n".join(lines)
