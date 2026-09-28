@@ -10,10 +10,14 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import json
 import os
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
+
+import yaml
 
 
 def _find_workspace_root(start: Path) -> Path:
@@ -85,23 +89,107 @@ def _resolve_available_dataset_repo_id(repo_id: str) -> str:
     return candidate
 
 
+def _resolve_model_path(value: str) -> Path:
+    """Accept a pretrained_model directory, checkpoint directory, or outputs root."""
+    path = Path(value).expanduser()
+    if not path.is_dir():
+        raise FileNotFoundError(f"Model path does not exist: {path}")
+    if (path / "config.json").is_file():
+        return path
+    candidates = [item.parent for item in path.glob("**/pretrained_model/config.json")]
+    if not candidates:
+        raise FileNotFoundError(
+            f"No checkpoint/pretrained_model/config.json found below {path}"
+        )
+    return max(candidates, key=lambda item: item.stat().st_mtime_ns)
+
+
+def _load_checkpoint_features(model_path: Path) -> tuple[dict, set[str], set[str], set[str]]:
+    try:
+        with (model_path / "config.json").open(encoding="utf-8") as stream:
+            config = json.load(stream)
+    except (OSError, json.JSONDecodeError) as exc:
+        raise ValueError(f"Unable to read checkpoint config: {model_path / 'config.json'}") from exc
+    features = config.get("input_features")
+    if not isinstance(features, dict):
+        raise ValueError("Checkpoint config.json has no input_features mapping")
+    camera_names = {
+        name.removeprefix("observation.images.")
+        for name in features
+        if name.startswith("observation.images.")
+    }
+    tactile_names = {
+        name.removeprefix("observation.tactile.")
+        for name in features
+        if name.startswith("observation.tactile.")
+    }
+    return config, set(features), camera_names, tactile_names
+
+
+def _write_auto_configs(model_path: Path, workspace_root: Path, fps: int) -> tuple[str, str, str | None]:
+    """Materialize runtime configs from the checkpoint's feature contract."""
+    _config, feature_names, camera_names, tactile_names = _load_checkpoint_features(model_path)
+    if not camera_names:
+        raise ValueError("Checkpoint contains no observation.images.* features")
+    known_cameras = {"right_wrist", "left_wrist", "head", "base"}
+    unknown_cameras = camera_names - known_cameras
+    if unknown_cameras:
+        raise ValueError(f"Unsupported checkpoint camera features: {sorted(unknown_cameras)}")
+    schema_source = workspace_root / "src" / "openflex_vla" / "config" / "schemas" / "chassis_lio_act_vel_base.yaml"
+    camera_source = workspace_root / "src" / "openflex_vla" / "config" / "cameras" / "cameras_config.yaml"
+    if not schema_source.is_file() or not camera_source.is_file():
+        raise FileNotFoundError("OpenFlex default schema/camera config is missing")
+    with schema_source.open(encoding="utf-8") as stream:
+        schema = yaml.safe_load(stream) or {}
+    for name, camera in (schema.get("observations", {}).get("cameras", {}) or {}).items():
+        if isinstance(camera, dict):
+            camera["enabled"] = name in camera_names
+    temp_dir = Path(tempfile.mkdtemp(prefix="openflex_infer_config_"))
+    schema_path = temp_dir / "schema.yaml"
+    camera_path = temp_dir / "cameras.yaml"
+    schema_path.write_text(yaml.safe_dump(schema, allow_unicode=True, sort_keys=False), encoding="utf-8")
+    with camera_source.open(encoding="utf-8") as stream:
+        cameras = yaml.safe_load(stream) or {}
+    cameras.setdefault("defaults", {})["fps"] = int(fps)
+    for camera in (cameras.get("cameras", {}) or {}).values():
+        if isinstance(camera, dict):
+            camera["launch_fps"] = int(fps)
+    camera_path.write_text(yaml.safe_dump(cameras, allow_unicode=True, sort_keys=False), encoding="utf-8")
+    tactile_path = None
+    if tactile_names:
+        tactile_source = workspace_root / "src" / "openflex_vla" / "config" / "tactile" / "tactile_4pad.yaml"
+        if not tactile_source.is_file():
+            raise FileNotFoundError("Checkpoint uses tactile inputs but tactile_4pad.yaml is missing")
+        with tactile_source.open(encoding="utf-8") as stream:
+            tactile = yaml.safe_load(stream) or {}
+        sensors = tactile.get("sensors", {})
+        unknown_tactile = tactile_names - set(sensors)
+        if unknown_tactile:
+            raise ValueError(f"Unsupported checkpoint tactile features: {sorted(unknown_tactile)}")
+        for name, sensor in sensors.items():
+            if isinstance(sensor, dict):
+                sensor["enabled"] = name in tactile_names
+        tactile_file = temp_dir / "tactile.yaml"
+        tactile_file.write_text(yaml.safe_dump(tactile, allow_unicode=True, sort_keys=False), encoding="utf-8")
+        tactile_path = str(tactile_file)
+    return str(schema_path), str(camera_path), tactile_path
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Run OpenFlex policy inference safely")
-    parser.add_argument("--model_path", required=True, help="Path or repo id passed to --policy.path")
+    parser.add_argument("--model_path", required=True, help="Checkpoint, job output, or outputs root")
     parser.add_argument(
         "--schema_config",
-        default=None,
+        default="auto",
         help=(
-            "OpenFlex schema YAML used by the trained policy. Defaults to "
-            "src/openflex_vla/config/schemas/chassis_lio_act_vel.yaml."
+            "OpenFlex schema YAML, or auto to derive it from checkpoint input features."
         ),
     )
     parser.add_argument(
         "--camera_config",
-        default=None,
+        default="auto",
         help=(
-            "OpenFlex camera YAML with topics, serial numbers, sizes, FPS, and QoS. "
-            "Defaults to src/openflex_vla/config/cameras/cameras_config.yaml."
+            "OpenFlex camera YAML, or auto to derive it from checkpoint input features."
         ),
     )
     parser.add_argument("--dataset_repo_id", default="local/eval_openflex_policy")
@@ -132,24 +220,10 @@ def main() -> int:
     )
     scripts_dir = workspace_root / "src" / "openflex_vla" / "lerobot_scripts"
     record_script = scripts_dir / "lerobot_record_openflex.py"
-    default_schema = (
-        workspace_root
-        / "src"
-        / "openflex_vla"
-        / "config"
-        / "schemas"
-        / "chassis_lio_act_vel.yaml"
-    )
-    schema_config = args.schema_config if args.schema_config is not None else str(default_schema)
-    default_camera_config = (
-        workspace_root
-        / "src"
-        / "openflex_vla"
-        / "config"
-        / "cameras"
-        / "cameras_config.yaml"
-    )
-    camera_config = args.camera_config if args.camera_config is not None else str(default_camera_config)
+    model_path = _resolve_model_path(args.model_path)
+    auto_schema, auto_camera, auto_tactile = _write_auto_configs(model_path, workspace_root, args.fps)
+    schema_config = auto_schema if args.schema_config.strip().lower() == "auto" else args.schema_config
+    camera_config = auto_camera if args.camera_config.strip().lower() == "auto" else args.camera_config
     use_schema = schema_config.strip().lower() not in {"", "none", "null", "false"}
     dataset_repo_id = _resolve_available_dataset_repo_id(args.dataset_repo_id)
 
@@ -158,7 +232,7 @@ def main() -> int:
         str(record_script),
         "--robot.type=openarmx_follower_ros2",
         "--robot.skip_send_action=false",
-        f"--policy.path={args.model_path}",
+        f"--policy.path={model_path}",
         f"--dataset.repo_id={dataset_repo_id}",
         f"--dataset.num_episodes={args.num_episodes}",
         f"--dataset.fps={args.fps}",
@@ -166,6 +240,8 @@ def main() -> int:
         f"--dataset.single_task={args.task}",
         f"--dataset.push_to_hub={str(args.push_to_hub).lower()}",
     ]
+    if auto_tactile:
+        cmd.append(f"--robot.tactile_config={auto_tactile}")
     if use_schema:
         cmd.insert(2, f"--schema_config={schema_config}")
         cmd.insert(3, f"--camera_config={camera_config}")

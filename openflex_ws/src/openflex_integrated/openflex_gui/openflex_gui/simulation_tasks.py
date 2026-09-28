@@ -207,9 +207,9 @@ class SimulationTaskCommandBuilder:
         script = cls._runtime_script(config)
         lines = [
             f"test -f {shlex.quote(cls._inference_script(config))} || {{ echo 'LeRobot 推理脚本不存在' >&2; exit 6; }}",
-            f"test -f {shlex.quote(model_path + '/config.json')} || {{ echo '模型目录缺少 config.json' >&2; exit 6; }}",
-            f"test -f {shlex.quote(schema_path)} || {{ echo '仿真端 Schema 配置不存在' >&2; exit 6; }}",
-            f"test -f {shlex.quote(camera_path)} || {{ echo '仿真端相机配置不存在' >&2; exit 6; }}",
+            cls._model_config_check(model_path),
+            cls._optional_config_check(schema_path, 'Schema'),
+            cls._optional_config_check(camera_path, '相机'),
             f"{shlex.quote(config.lerobot_python)} -c {shlex.quote(_LEROBOT_IMPORT_PROBE)}",
         ]
         if device == "cuda":
@@ -266,9 +266,9 @@ class SimulationTaskCommandBuilder:
             arguments.extend(("--", f"--policy.device={device}"))
         script = cls._runtime_script(config)
         script += "\n" + "\n".join((
-            f"test -f {shlex.quote(model_path + '/config.json')} || {{ echo '模型目录缺少 config.json' >&2; exit 6; }}",
-            f"test -f {shlex.quote(schema_path)} || {{ echo '仿真端 Schema 配置不存在' >&2; exit 6; }}",
-            f"test -f {shlex.quote(camera_path)} || {{ echo '仿真端相机配置不存在' >&2; exit 6; }}",
+            cls._model_config_check(model_path),
+            cls._optional_config_check(schema_path, 'Schema'),
+            cls._optional_config_check(camera_path, '相机'),
             f"export HF_LEROBOT_HOME={shlex.quote(config.dataset_root)}",
             "exec " + shlex.join(arguments),
         ))
@@ -373,10 +373,29 @@ class SimulationTaskCommandBuilder:
 
     @staticmethod
     def _absolute_target_path(value: str, label: str) -> str:
+        if value.strip().lower() == "auto":
+            return "auto"
         path = PurePosixPath(value.strip())
         if not path.is_absolute() or ".." in path.parts:
             raise ValueError(f"{label}必须填写绝对路径，且不能包含 ..")
         return str(path)
+
+    @staticmethod
+    def _model_config_check(model_path: str) -> str:
+        if model_path == "auto":
+            return "echo '模型路径不能为 auto' >&2; exit 6"
+        quoted = shlex.quote(model_path)
+        return (
+            f"test -d {quoted} || {{ echo '模型路径不存在' >&2; exit 6; }}; "
+            f"find {quoted} -type f -path '*/pretrained_model/config.json' -print -quit | "
+            "grep -q . || { echo '模型路径下没有 checkpoint/pretrained_model/config.json' >&2; exit 6; }"
+        )
+
+    @staticmethod
+    def _optional_config_check(path: str, label: str) -> str:
+        if path == "auto":
+            return "true"
+        return f"test -f {shlex.quote(path)} || {{ echo '仿真端 {label} 配置不存在' >&2; exit 6; }}"
 
     @classmethod
     def _validate_repo_id(cls, repo_id: str) -> None:
