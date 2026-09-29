@@ -2332,7 +2332,10 @@ class MainWindow(QMainWindow):
             'port': 22,
             'key_path': '',
             'ros_setup': '/opt/ros/humble/setup.bash',
-            'underlay_setup': target.get('underlay_setup', ''),
+            'underlay_setup': target.get('underlay_setup', '') or (
+                os.path.join(_WORKSPACE_DIR, 'install', 'setup.bash')
+                if target['local'] else ''
+            ),
             'repo_root': target.get('repo_root', ''),
             'isaac_path': (
                 os.path.expanduser('~/isaacsim-6.0') if target['local']
@@ -2361,7 +2364,10 @@ class MainWindow(QMainWindow):
         ):
             if not str(values[path_key]).strip():
                 values[path_key] = {
-                    'underlay_setup': target.get('underlay_setup', ''),
+                    'underlay_setup': target.get('underlay_setup', '') or (
+                        os.path.join(_WORKSPACE_DIR, 'install', 'setup.bash')
+                        if target['local'] else ''
+                    ),
                     'repo_root': target.get('repo_root', ''),
                     'vla_workspace': vla_workspace_default,
                     'lerobot_python': lerobot_python_default,
@@ -2421,16 +2427,20 @@ class MainWindow(QMainWindow):
         self.settings.sync()
 
     def _simulation_config(self) -> IsaacSimConfig:
+        ros_setup = os.path.expanduser(self.sim_ros_setup_edit.text().strip())
+        underlay_setup = os.path.expanduser(self.sim_underlay_edit.text().strip())
+        repo_root = os.path.expanduser(self.sim_repo_edit.text().strip())
+        isaac_path = os.path.expanduser(self.sim_isaac_edit.text().strip())
         return IsaacSimConfig(
             target_id=self.simulation_target_combo.currentData(),
             host=self.simulation_host_edit.text().strip(),
             user=self.simulation_user_edit.text().strip(),
             port=self.simulation_port_spin.value(),
             key_path=self.simulation_key_edit.text().strip(),
-            ros_setup=self.sim_ros_setup_edit.text().strip(),
-            underlay_setup=self.sim_underlay_edit.text().strip(),
-            repo_root=self.sim_repo_edit.text().strip(),
-            isaac_path=self.sim_isaac_edit.text().strip(),
+            ros_setup=ros_setup,
+            underlay_setup=underlay_setup,
+            repo_root=repo_root,
+            isaac_path=isaac_path,
             ros_domain_id=self.sim_domain_spin.value(),
             # Keep the core launch sensor-free. Sensor prims, render products,
             # and ROS graphs are created later from the Sensors page.
@@ -5919,25 +5929,36 @@ class MainWindow(QMainWindow):
         requirements = self._inference_sensor_requirements or {}
         model_path = requirements.get('model_path', self.inference_model_path_edit.text())
         try:
-            config = self._inference_task_config()
             device = {0: 'auto', 1: 'cpu', 2: 'cuda'}.get(
                 self.inference_device_combo.currentIndex(), 'auto'
             )
-            command = SimulationTaskCommandBuilder.build_inference(
-                config,
-                model_path=model_path,
-                schema_path=self._simulation_vla_path(self.inference_schema_edit.text()),
-                camera_path=self._simulation_vla_path(self.inference_camera_edit.text()),
-                dataset_repo_id=self.inference_dataset_edit.text(),
-                task=self.inference_task_edit.text(),
-                fps=self.inference_fps_spin.value(),
-                episode_time_s=self.inference_episode_time_spin.value(),
-                episodes=self.inference_episodes_spin.value(),
-                device=device,
-                push_to_hub=self.inference_push_checkbox.isChecked(),
-                save_data=self.inference_save_checkbox.isChecked(),
-                run_name=self.inference_name_edit.text(),
-            )
+            config = self._inference_task_config()
+            inference_args = {
+                'model_path': model_path,
+                'schema_path': self._simulation_vla_path(self.inference_schema_edit.text()),
+                'camera_path': self._simulation_vla_path(self.inference_camera_edit.text()),
+                'dataset_repo_id': self.inference_dataset_edit.text(),
+                'task': self.inference_task_edit.text(),
+                'fps': self.inference_fps_spin.value(),
+                'episode_time_s': self.inference_episode_time_spin.value(),
+                'episodes': self.inference_episodes_spin.value(),
+                'device': device,
+                'push_to_hub': self.inference_push_checkbox.isChecked(),
+                'save_data': self.inference_save_checkbox.isChecked(),
+                'run_name': self.inference_name_edit.text(),
+            }
+            if simulation_mode:
+                command = SimulationTaskCommandBuilder.build_inference(
+                    config, **inference_args
+                )
+            else:
+                command = SimulationTaskCommandBuilder.build_real_inference(
+                    replace(
+                        config,
+                        simulation=replace(config.simulation, repo_root=_WORKSPACE_DIR),
+                    ),
+                    **inference_args,
+                )
             self._reset_inference_progress()
             self._inference_paused = False
             self._set_simulation_inference_config_enabled(False)
@@ -5945,7 +5966,9 @@ class MainWindow(QMainWindow):
         except (ValueError, RuntimeError, OSError) as exc:
             self._set_simulation_inference_config_enabled(True)
             self.inference_runtime_status.setText(f'推理未启动：{exc}')
-            self.inference_log.append(f'[仿真推理] 启动失败：{exc}')
+            self.inference_log.append(
+                f"[{'仿真' if simulation_mode else '真机'}推理] 启动失败：{exc}"
+            )
             return
         self.inference_runtime_status.setText(
             '仿真同步推理运行中；可使用停止按钮安全结束。'
@@ -5987,7 +6010,9 @@ class MainWindow(QMainWindow):
             self.simulation_inference_runner.pause()
         except (RuntimeError, OSError) as exc:
             self.inference_runtime_status.setText(f'推理暂停失败：{exc}')
-            self.inference_log.append(f'[仿真推理] 暂停失败：{exc}')
+            self.inference_log.append(
+                f"[{'仿真' if self.runtime_mode == 'simulation' else '真机'}推理] 暂停失败：{exc}"
+            )
             return
         self._inference_paused = True
         label = '仿真' if self.runtime_mode == 'simulation' else '真机'
@@ -6002,7 +6027,9 @@ class MainWindow(QMainWindow):
             self.simulation_inference_runner.resume()
         except (RuntimeError, OSError) as exc:
             self.inference_runtime_status.setText(f'推理继续失败：{exc}')
-            self.inference_log.append(f'[仿真推理] 继续失败：{exc}')
+            self.inference_log.append(
+                f"[{'仿真' if self.runtime_mode == 'simulation' else '真机'}推理] 继续失败：{exc}"
+            )
             return
         self._inference_paused = False
         label = '仿真' if self.runtime_mode == 'simulation' else '真机'

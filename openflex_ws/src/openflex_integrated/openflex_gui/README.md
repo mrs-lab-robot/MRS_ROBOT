@@ -53,6 +53,15 @@ colcon build --packages-select openflex_gui
 ros2 run openflex_gui openflex_gui
 ```
 
+### Real Hardware and Simulation Inference
+
+The top-level runtime mode selects the inference launch path:
+
+- **Real mode** uses the current machine's ROS 2/OpenFlex workspace and `lerobot-infer-openflex.py`. It does not read Isaac Sim settings and does not require an “OpenFleX underlay” path.
+- **Simulation mode** launches Isaac Sim and requires absolute paths on the simulation target for the ROS setup, OpenFleX underlay, Isaac simulation repository, and Isaac Sim installation directory.
+
+Restart the sensors and inference task after switching modes so a process from the other mode is not reused. The inference page derives required input sensors from the selected checkpoint and enables inference only after the required ROS topics for the active mode are ready.
+
 The integrated-control area also provides “启动整机控制+VR” and “停止整机控制+VR”. The combined flow does not enable or disable CAN; it starts bringup, checks controller readiness every five seconds, and starts VR once the controllers are ready. VR uses the checked chassis-speed option by default.
 
 ## Prerequisites

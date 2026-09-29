@@ -226,6 +226,45 @@ class SimulationTaskCommandBuilderTest(unittest.TestCase):
         self.assertIn("--policy.device=cuda", script)
         self.assertIn("HF_LEROBOT_HOME=/home/1024201092WYH/openflex_all/datasets/lerobot", script)
 
+    def test_real_inference_does_not_require_isaac_sim_underlay(self):
+        real_simulation = IsaacSimConfig(
+            target_id="local",
+            host="",
+            user="",
+            port=22,
+            key_path="",
+            ros_setup="/opt/ros/humble/setup.bash",
+            underlay_setup="",
+            repo_root="",
+            isaac_path="",
+            ros_domain_id=49,
+            sensor_profile="none",
+            headless=True,
+        )
+        config = SimulationTaskConfig(
+            simulation=real_simulation,
+            vla_workspace="/home/1024201092WYH/openflex_all/openflex_ws",
+            lerobot_python="/home/1024201092WYH/.conda/envs/lerobot/bin/python",
+            dataset_root="/home/1024201092WYH/openflex_all/datasets/inference",
+        )
+        command = SimulationTaskCommandBuilder.build_real_inference(
+            config,
+            model_path="/mnt/models/checkpoint/pretrained_model",
+            schema_path="auto",
+            camera_path="auto",
+            dataset_repo_id="local/eval_openflex_policy",
+            task="Move the block",
+            fps=15,
+            episode_time_s=90,
+            episodes=1,
+            device="auto",
+        )
+        script = command.arguments[2]
+
+        self.assertEqual(command.program, "/usr/bin/setsid")
+        self.assertIn("lerobot-infer-openflex.py", script)
+        self.assertNotIn("OpenFleX underlay", script)
+
     def test_inference_preflight_checks_lerobot_dependencies_and_cuda_when_selected(self):
         command = SimulationTaskCommandBuilder.build_inference_preflight(
             self.config,

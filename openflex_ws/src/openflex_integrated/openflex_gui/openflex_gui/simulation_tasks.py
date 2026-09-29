@@ -294,6 +294,68 @@ class SimulationTaskCommandBuilder:
         return cls._command(config, script, tty=True)
 
     @classmethod
+    def build_real_inference(
+        cls,
+        config: SimulationTaskConfig,
+        *,
+        model_path: str,
+        schema_path: str,
+        camera_path: str,
+        dataset_repo_id: str,
+        task: str,
+        fps: int,
+        episode_time_s: int,
+        episodes: int,
+        device: str,
+        push_to_hub: bool = False,
+        save_data: bool = True,
+        run_name: str = "",
+    ) -> IsaacSimCommand:
+        """Build a local hardware inference command without Isaac Sim validation."""
+        model_path = cls._absolute_target_path(model_path, "模型路径")
+        schema_path = cls._absolute_target_path(schema_path, "Schema 配置")
+        camera_path = cls._absolute_target_path(camera_path, "相机配置")
+        cls._validate_repo_id(dataset_repo_id)
+        cls._validate_task(task)
+        if len(run_name.strip()) > 200:
+            raise ValueError("推理名称不能超过 200 个字符")
+        cls._validate_collection_values(episodes, fps, episode_time_s, 0)
+        if device not in {"auto", "cpu", "cuda"}:
+            raise ValueError("推理设备必须是 auto、cpu 或 cuda")
+        arguments = [
+            config.lerobot_python,
+            str(PurePosixPath(config.vla_workspace) / "src/openflex_vla/lerobot_scripts/lerobot-infer-openflex.py"),
+            f"--model_path={model_path}",
+            f"--schema_config={schema_path}",
+            f"--camera_config={camera_path}",
+            f"--dataset_repo_id={dataset_repo_id.strip()}",
+            f"--task={task.strip()}",
+            f"--fps={int(fps)}",
+            f"--episode_time_s={int(episode_time_s)}",
+            f"--num_episodes={int(episodes)}",
+            "--push_to_hub" if push_to_hub else "--no-push_to_hub",
+            "--save_data" if save_data else "--no-save_data",
+        ]
+        if run_name.strip():
+            arguments.append(f"--run_name={run_name.strip()}")
+        if device != "auto":
+            arguments.extend(("--", f"--policy.device={device}"))
+        ros_setup = config.simulation.ros_setup
+        workspace_setup = str(PurePosixPath(config.vla_workspace) / "install" / "setup.bash")
+        script = "\n".join((
+            "set -e",
+            f"test -f {shlex.quote(ros_setup)} || {{ echo 'ROS setup.bash 不存在' >&2; exit 2; }}",
+            f"source {shlex.quote(ros_setup)}",
+            f"test -f {shlex.quote(workspace_setup)} || {{ echo 'OpenFlex VLA 工作区 install/setup.bash 不存在' >&2; exit 6; }}",
+            f"source {shlex.quote(workspace_setup)}",
+            f"export LEROBOT_PYTHON={shlex.quote(config.lerobot_python)}",
+            f"export HF_LEROBOT_HOME={shlex.quote(config.dataset_root)}",
+            f"cd {shlex.quote(config.vla_workspace)}",
+            "exec " + shlex.join(arguments),
+        ))
+        return cls._command(config, script, tty=True)
+
+    @classmethod
     def _runtime_script(cls, config: SimulationTaskConfig) -> str:
         cls._validate_config(config)
         script = IsaacSimCommandBuilder._runtime_script(config.simulation)

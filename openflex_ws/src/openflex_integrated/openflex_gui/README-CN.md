@@ -53,6 +53,15 @@ colcon build --packages-select openflex_gui
 ros2 run openflex_gui openflex_gui
 ```
 
+### 真机与仿真推理环境
+
+顶部“运行模式”会决定推理启动链路：
+
+- **真机模式**直接使用当前机器的 ROS 2/OpenFlex 工作区和 `lerobot-infer-openflex.py`。真机推理不读取 Isaac Sim 配置，也不需要填写“OpenFleX underlay”。
+- **仿真模式**才会启动 Isaac Sim，并要求在仿真控制页填写目标机器上的 ROS setup、OpenFleX underlay、Isaac 仿真仓库和 Isaac Sim 安装目录，全部必须是绝对路径。
+
+切换模式后请重启对应的传感器和推理任务，避免复用另一模式的运行进程。模型推理页会根据所选 checkpoint 自动解析输入传感器；只有当前模式所需的 ROS 话题就绪后，“开始推理”才会启用。
+
 整机控制区域还提供“启动整机控制+VR”和“停止整机控制+VR”。组合启动不会启用或禁用 CAN；它启动整机控制后每 5 秒检查控制器状态，控制器就绪后启动 VR。VR 默认使用已勾选的“VR 控制底盘速度”选项。
 
 ## 前置条件
