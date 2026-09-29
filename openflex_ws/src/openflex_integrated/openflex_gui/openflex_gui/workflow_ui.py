@@ -398,21 +398,29 @@ def workflow_styles(night=False):
         if night else ('#eef2f7', '#ffffff', '#203149', '#63748b', '#d6e0ed', '#ffffff')
     )
     return f'''
-        QWidget#dataCollectionPage, QWidget#dataManagementPage, QScrollArea#dataCollectionScroll,
+        QWidget#dataCollectionPage, QWidget#dataManagementPage, QWidget#inferencePage,
+        QScrollArea#dataCollectionScroll, QScrollArea#inferenceScroll,
         QScrollArea#dataCollectionScroll > QWidget > QWidget {{ background: {bg}; }}
+        QScrollArea#inferenceScroll > QWidget > QWidget {{ background: {bg}; }}
         QFrame[workflowCard="true"] {{
             background: {card_bg}; border: 1px solid {border}; border-radius: 10px;
         }}
         QWidget#sensorsPage QLabel, QWidget#dataCollectionPage QLabel,
-        QWidget#dataManagementPage QLabel, QWidget#dataManagementPage QGroupBox {{ color: {text}; }}
+        QWidget#dataManagementPage QLabel, QWidget#dataManagementPage QGroupBox,
+        QWidget#inferencePage QLabel {{ color: {text}; }}
         QLabel#workflowCopy, QLabel#dataOutputPreview, QLabel#dataProfileDescription,
         QLabel#dataProfileDependencies, QLabel#dataShortcutHint,
-        QLabel#dataConditionSummary, QLabel#dataCollectionStatus {{
+        QLabel#dataConditionSummary, QLabel#dataCollectionStatus,
+        QLabel#inferenceHint, QLabel#inferenceSensorStatus,
+        QLabel#inferenceSensorDetail, QLabel#inferenceActionSummary {{
             color: {muted}; font-size: 12px;
         }}
+        QLabel#cardTitle {{ color: {text}; font-size: 14px; font-weight: 700; }}
         QWidget#sensorsPage QLineEdit, QWidget#dataCollectionPage QLineEdit,
+        QWidget#inferencePage QLineEdit,
         QWidget#sensorsPage QComboBox, QWidget#dataCollectionPage QComboBox,
-        QWidget#dataCollectionPage QSpinBox {{
+        QWidget#dataCollectionPage QSpinBox, QWidget#inferencePage QComboBox,
+        QWidget#inferencePage QSpinBox {{
             min-height: 34px; padding: 0 9px; color: {text}; background: {field_bg};
             border: 1px solid {border}; border-radius: 6px; font-size: 12px;
         }}
@@ -430,10 +438,15 @@ def workflow_styles(night=False):
         QWidget#dataCollectionPage QSpinBox::up-arrow,
         QWidget#dataCollectionPage QSpinBox::down-arrow {{ width: 9px; height: 9px; }}
         QWidget#dataCollectionPage QLineEdit:focus,
-        QWidget#dataCollectionPage QSpinBox:focus {{ border-color: #3d7ef0; }}
+        QWidget#dataCollectionPage QSpinBox:focus,
+        QWidget#inferencePage QLineEdit:focus,
+        QWidget#inferencePage QSpinBox:focus {{ border-color: #3d7ef0; }}
         QWidget#dataCollectionPage QSpinBox:disabled,
         QWidget#dataCollectionPage QLineEdit:disabled,
         QWidget#dataCollectionPage QComboBox:disabled,
+        QWidget#inferencePage QSpinBox:disabled,
+        QWidget#inferencePage QLineEdit:disabled,
+        QWidget#inferencePage QComboBox:disabled,
         QWidget#sensorsPage QComboBox:disabled {{ color: {muted}; background: {bg}; }}
         QToolButton#disclosureToggle {{
             color: {text}; background: transparent; border: none;
@@ -441,6 +454,7 @@ def workflow_styles(night=False):
         }}
         QToolButton#disclosureToggle:hover {{ color: #3d7ef0; }}
         QLabel#dataSavedCount {{ font-size: 32px; font-weight: 700; color: {text}; }}
+        QLabel#inferenceSavedCount {{ font-size: 32px; font-weight: 700; color: {text}; }}
         QLabel#dataCollectionProgress {{ color: {text}; font-size: 16px; font-weight: 700; }}
         QWidget#dataCollectionPage QLabel[dataConditionLabel="true"] {{
             padding: 6px 8px; color: {muted}; background: {field_bg};
@@ -449,10 +463,16 @@ def workflow_styles(night=False):
         QProgressBar#dataProgressBar {{ border: none; border-radius: 3px; background: {border}; }}
         QProgressBar#dataProgressBar::chunk {{ background: #3d7ef0; border-radius: 3px; }}
         QWidget#sensorsPage QLabel[state="ready"],
-        QWidget#dataCollectionPage QLabel[state="ready"] {{ color: #2f80ed; }}
+        QWidget#dataCollectionPage QLabel[state="ready"],
+        QWidget#inferencePage QLabel[state="ready"] {{ color: #2f80ed; }}
         QWidget#sensorsPage QLabel[state="missing"],
-        QWidget#dataCollectionPage QLabel[state="missing"] {{ color: {'#f5bc73' if night else '#a95c10'}; }}
+        QWidget#dataCollectionPage QLabel[state="missing"],
+        QWidget#inferencePage QLabel[state="missing"],
+        QWidget#inferencePage QLabel[state="starting"] {{ color: {'#f5bc73' if night else '#a95c10'}; }}
         QWidget#dataCollectionPage QLabel[state="unknown"],
-        QWidget#dataCollectionPage QLabel[state="unused"] {{ color: {muted}; }}
+        QWidget#dataCollectionPage QLabel[state="unused"],
+        QWidget#inferencePage QLabel[state="unused"] {{ color: {muted}; }}
+        QProgressBar#inferenceProgressBar {{ border: none; border-radius: 3px; background: {border}; }}
+        QProgressBar#inferenceProgressBar::chunk {{ background: #3d7ef0; border-radius: 3px; }}
         QLabel#dataActionSummary[warning="true"] {{ color: {'#ffc078' if night else '#a95c10'}; }}
     '''

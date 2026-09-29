@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (
     QComboBox,
     QFrame,
     QGroupBox,
+    QGridLayout,
     QLabel,
     QLineEdit,
     QTextEdit,
@@ -458,11 +459,66 @@ class MainWindowUiTest(unittest.TestCase):
         self.window._data_source_rates = {"camera_head": 0.0}
 
         ready = self.window._refresh_inference_sensor_readiness(
-            {"/cam_head/color/image"}
+            {"/cam_head/color/image", "/joint_states"}
         )
 
         self.assertTrue(ready)
         self.assertTrue(self.window._inference_sensor_ready)
+
+    def test_inference_progress_tracks_episode_target_and_recorder_markers(self):
+        self.window.inference_episodes_spin.setValue(4)
+
+        self.assertIn("0 / 4 集", self.window.inference_progress.text())
+        self.window._update_inference_progress_from_output(
+            "OPENFLEX_PROGRESS phase=recording saved=1 current=2 total=4"
+        )
+
+        self.assertIn("1 / 4 集", self.window.inference_progress.text())
+        self.assertIn("第 2 集", self.window.inference_progress.text())
+        self.assertIn("推理中", self.window.inference_progress.text())
+
+    def test_inference_sensor_conditions_show_starting_then_missing(self):
+        self.window._inference_sensor_requirements = {
+            "cameras": {"head"}, "tactile": set(), "lidar": False,
+        }
+        self.window._inference_sensor_prepare_active = True
+
+        self.window._refresh_inference_sensor_readiness({})
+        camera = self.window.inference_sensor_condition_labels["camera"]
+        self.assertEqual(camera.property("state"), "starting")
+        self.assertIn("启动中", camera.text())
+
+        self.window._inference_sensor_prepare_active = False
+        self.window._refresh_inference_sensor_readiness({})
+        self.assertEqual(camera.property("state"), "missing")
+        self.assertIn("未就绪", camera.text())
+
+    def test_inference_radar_and_localization_are_checked_separately(self):
+        self.window._inference_sensor_requirements = {
+            "cameras": set(), "tactile": set(), "lidar": True,
+        }
+
+        self.window._refresh_inference_sensor_readiness({"/joint_states"})
+        self.assertEqual(
+            self.window.inference_sensor_condition_labels["radar"].property("state"),
+            "missing",
+        )
+        self.assertEqual(
+            self.window.inference_sensor_condition_labels["localization"].property("state"),
+            "missing",
+        )
+
+        self.window._refresh_inference_sensor_readiness({
+            "/joint_states", "/livox/lidar", "/livox/imu", "/fastlio2/lio_pose",
+        })
+        self.assertEqual(
+            self.window.inference_sensor_condition_labels["radar"].property("state"),
+            "ready",
+        )
+        self.assertEqual(
+            self.window.inference_sensor_condition_labels["localization"].property("state"),
+            "ready",
+        )
 
     def test_inference_preflight_separates_automatic_checks_from_manual_safety(self):
         self.assertIsNone(self.window.findChild(QGroupBox, "inferencePreflightCard"))
@@ -746,33 +802,69 @@ class MainWindowUiTest(unittest.TestCase):
         )
         self.assertLessEqual(avatar.geometry().right(), topbar.width() - 8)
 
-    def test_inference_page_is_top_down_and_does_not_fake_runtime_support(self):
+    def test_inference_page_matches_collection_workflow_without_fake_runtime_support(self):
         page = self.window.findChild(QWidget, "inferencePage")
         self.assertIsNotNone(page)
         self.assertIsInstance(page.layout(), QVBoxLayout)
-        expected_sections = {
+        expected_cards = {
             "inferenceModelCard",
             "inferenceTaskCard",
             "inferenceSensorsCard",
             "inferenceRuntimeCard",
-            "inferenceLogCard",
         }
-        section_names = [
-            page.layout().itemAt(index).widget().objectName()
-            for index in range(page.layout().count())
-            if page.layout().itemAt(index).widget()
-            and page.layout().itemAt(index).widget().objectName() in expected_sections
-        ]
+        for card_name in expected_cards:
+            card = self.window.findChild(QWidget, card_name)
+            self.assertIsNotNone(card, card_name)
+            self.assertTrue(card.property("workflowCard"), card_name)
+        content = self.window.findChild(QWidget, "inferenceContent")
+        self.assertIsNotNone(content)
+        self.assertIsInstance(content.layout(), QVBoxLayout)
+        self.assertIsNone(self.window.findChild(QFrame, "inferenceActionBar"))
+        self.assertIsInstance(self.window.inference_runtime_card.parentWidget(), QWidget)
         self.assertEqual(
-            section_names,
-            [
-                "inferenceModelCard",
-                "inferenceSensorsCard",
-                "inferenceTaskCard",
-                "inferenceRuntimeCard",
-                "inferenceLogCard",
-            ],
+            [content.layout().itemAt(index).widget().objectName()
+             for index in range(content.layout().count())
+             if content.layout().itemAt(index).widget() is not None],
+            ["inferenceModelCard", "inferenceTaskCard", "inferenceSensorsCard",
+             "inferenceRuntimeCard", "inferenceLogCard"],
         )
+        self.assertEqual(
+            set(self.window.inference_sensor_condition_labels),
+            {"model", "wholebody", "camera", "tactile", "radar", "localization"},
+        )
+        self.assertIsInstance(self.window.inference_sensor_check_grid, QGridLayout)
+        self.assertEqual(self.window.inference_sensor_check_grid.columnCount(), 2)
+        self.assertIsNotNone(self.window.findChild(QPushButton, "inferenceSensorCloseButton"))
+        runtime_controls = self.window.inference_runtime_card.findChildren(
+            QPushButton, "inferenceStartButton"
+        )
+        self.assertEqual(len(runtime_controls), 1)
+        runtime_layout = self.window.inference_runtime_card.layout()
+        self.assertEqual(
+            runtime_layout.itemAt(runtime_layout.count() - 1).layout(),
+            self.window.inference_controls_layout,
+        )
+        self.assertLess(
+            runtime_layout.indexOf(self.window.inference_saved_count),
+            runtime_layout.indexOf(self.window.inference_controls_layout),
+        )
+        task_grid = self.window.inference_task_card.layout().itemAt(1).layout()
+        for widget in (
+            self.window.inference_device_combo,
+            self.window.inference_episodes_spin,
+            self.window.inference_episode_time_spin,
+            self.window.inference_fps_spin,
+        ):
+            self.assertEqual(task_grid.getItemPosition(task_grid.indexOf(widget))[0], 6)
+        self.assertEqual(
+            task_grid.getItemPosition(task_grid.indexOf(self.window.inference_topology_combo))[3],
+            7,
+        )
+        self.assertEqual(
+            task_grid.getItemPosition(task_grid.indexOf(self.window.inference_task_edit))[3],
+            4,
+        )
+        self.assertTrue(self.window.findChild(QFrame, "inferenceLogCard").property("standardLogPanel"))
 
         topology = self.window.findChild(QComboBox, "inferenceTopologyCombo")
         self.assertIsNotNone(topology)
@@ -783,9 +875,10 @@ class MainWindowUiTest(unittest.TestCase):
         )
         self.assertIn("本机异步", topology.itemText(1))
         self.assertIn("远程异步", topology.itemText(2))
+        self.assertFalse(topology.view().isRowHidden(1))
+        self.assertFalse(topology.view().isRowHidden(2))
         self.assertIsNotNone(self.window.findChild(QLineEdit, "inferenceModelPath"))
         self.assertIsNotNone(self.window.findChild(QLabel, "inferenceDetectedModel"))
-
         host = self.window.findChild(QLineEdit, "inferenceServerHost")
         topology.setCurrentIndex(1)
         self.assertTrue(host.isHidden())
@@ -799,9 +892,6 @@ class MainWindowUiTest(unittest.TestCase):
             if label.property("standardLogTitle")
         )
         self.assertEqual(inference_log_title.text(), "推理日志")
-        for section_name in expected_sections - {"inferenceLogCard"}:
-            section = self.window.findChild(QGroupBox, section_name)
-            self.assertFalse(section.title()[:1].isdigit(), section.title())
         status = self.window.findChild(QLabel, "inferenceRuntimeStatus")
         self.assertIn("仿真模式", status.text())
         self.assertFalse(self.window.inference_start_button.isEnabled())
@@ -809,6 +899,20 @@ class MainWindowUiTest(unittest.TestCase):
             button = self.window.findChild(QPushButton, name)
             self.assertIsNotNone(button)
             self.assertFalse(button.isEnabled())
+
+    def test_inference_close_stops_only_sensors_started_by_inference(self):
+        self.window._inference_started_real_sensors = {"camera", "fast_lio"}
+        with patch.object(self.window, "_on_stop_camera_viewer") as stop_camera, \
+                patch.object(self.window, "_on_stop_lidar_viewer") as stop_lidar, \
+                patch.object(self.window, "_on_stop_tactile") as stop_tactile, \
+                patch.object(self.window, "_on_stop_fast_lio") as stop_fast_lio:
+            self.window._on_close_inference_sensors()
+
+        stop_camera.assert_called_once_with()
+        stop_fast_lio.assert_called_once_with()
+        stop_lidar.assert_not_called()
+        stop_tactile.assert_not_called()
+        self.assertFalse(self.window._inference_started_real_sensors)
 
     def test_all_page_logs_share_one_panel_style_and_clear_behavior(self):
         log_panels = (

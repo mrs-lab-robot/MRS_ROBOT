@@ -665,6 +665,9 @@ class MainWindow(QMainWindow):
         self._simulation_record_stop_requested = False
         self._simulation_inference_preflight_passed = False
         self._inference_sensor_prepare_queue = []
+        self._inference_sensor_close_queue = []
+        self._inference_owned_simulation_sensor_ids = set()
+        self._inference_started_real_sensors = set()
         self._inference_sensor_prepare_active = False
         self._inference_sensor_requirements = None
         self._inference_sensor_ready = False
@@ -2728,12 +2731,21 @@ class MainWindow(QMainWindow):
                     f"{output or '控制接口暂不可用'}"
                 )
             elif isinstance(operation, dict) and operation.get('kind') == 'inference_prepare':
+                self._inference_owned_simulation_sensor_ids.discard(
+                    operation.get('sensor_id')
+                )
                 self._inference_sensor_prepare_queue.clear()
                 self._inference_sensor_prepare_active = False
                 self.inference_sensor_prepare_button.setEnabled(True)
+                self._refresh_inference_sensor_readiness()
                 self.inference_sensor_status.setText(
                     f"仿真传感器 {operation['sensor_id']} 创建失败，请检查传感器日志。"
                 )
+            elif isinstance(operation, dict) and operation.get('kind') == 'inference_close':
+                self.inference_sensor_status.setText(
+                    f"仿真传感器 {operation['sensor_id']} 销毁失败，请检查传感器日志。"
+                )
+                QTimer.singleShot(100, self._start_next_simulation_inference_close)
             elif not self._simulation_sensor_ready:
                 self.sim_sensor_core_status.setText(
                     '等待机器人与传感器控制接口就绪…'
@@ -2816,6 +2828,18 @@ class MainWindow(QMainWindow):
                 )
             else:
                 QTimer.singleShot(100, self._start_next_simulation_inference_sensor)
+        elif (
+            isinstance(operation, dict)
+            and operation.get('kind') == 'inference_close'
+        ):
+            sensor_id = operation.get('sensor_id')
+            if self._simulation_sensor_states.get(sensor_id) not in {'inactive', 'unavailable'}:
+                self.inference_sensor_status.setText(
+                    f'仿真传感器 {sensor_id} 未能确认销毁，请检查日志。'
+                )
+            else:
+                self._inference_owned_simulation_sensor_ids.discard(sensor_id)
+            QTimer.singleShot(100, self._start_next_simulation_inference_close)
 
     def _simulation_tasks_busy(self) -> bool:
         return any(runner.is_running for runner in self._simulation_task_runners())
@@ -2838,6 +2862,8 @@ class MainWindow(QMainWindow):
             or self._inference_sensor_prepare_active
         )
         real_record_running = self._process_running(self._proc_data_collection)
+        if hasattr(self, 'inference_sensor_condition_labels'):
+            self._refresh_inference_sensor_readiness()
 
         self.btn_simulation_vr_start.setEnabled(
             simulation_active and not vr_running and not task_busy
@@ -2853,7 +2879,9 @@ class MainWindow(QMainWindow):
                 simulation_active and not task_busy
             )
         if hasattr(self, 'inference_start_button'):
-            checkpoint_selected = bool(self._inference_selected_model_path)
+            checkpoint_selected = bool(
+                self._inference_selected_model_path and self._inference_sensor_requirements
+            )
             inference_allowed = (
                 inference_runtime_active and checkpoint_selected and not vr_running and not record_running
                 and not real_record_running
@@ -4834,8 +4862,8 @@ class MainWindow(QMainWindow):
         page = QWidget()
         page.setObjectName('inferencePage')
         root = QVBoxLayout(page)
-        root.setContentsMargins(28, 24, 28, 28)
-        root.setSpacing(12)
+        root.setContentsMargins(28, 22, 28, 20)
+        root.setSpacing(14)
 
         header = QFrame()
         header.setObjectName('inferenceHeader')
@@ -4853,12 +4881,26 @@ class MainWindow(QMainWindow):
         header_layout.addLayout(title_stack, 1)
         root.addWidget(header)
 
-        model_card = QGroupBox('模型配置')
+        content = QWidget()
+        content.setObjectName('inferenceContent')
+        content_layout = QVBoxLayout(content)
+        content_layout.setContentsMargins(0, 0, 4, 0)
+        content_layout.setSpacing(12)
+
+        model_card = QFrame()
         self.inference_model_card = model_card
         model_card.setObjectName('inferenceModelCard')
-        model_layout = QGridLayout(model_card)
+        model_card.setProperty('workflowCard', True)
+        model_card_layout = QVBoxLayout(model_card)
+        model_card_layout.setContentsMargins(14, 12, 14, 14)
+        model_card_layout.setSpacing(10)
+        model_title = QLabel('模型配置')
+        model_title.setObjectName('cardTitle')
+        model_card_layout.addWidget(model_title)
+        model_layout = QGridLayout()
         model_layout.setHorizontalSpacing(10)
         model_layout.setVerticalSpacing(8)
+        model_card_layout.addLayout(model_layout)
         model_layout.addWidget(QLabel('模型目录'), 0, 0)
         self.inference_model_path_edit = QLineEdit(os.path.join(_WORKSPACE_DIR, 'outputs'))
         self.inference_model_path_edit.setObjectName('inferenceModelPath')
@@ -4923,18 +4965,23 @@ class MainWindow(QMainWindow):
         model_hint.setObjectName('inferenceHint')
         model_hint.setWordWrap(True)
         model_layout.addWidget(model_hint, 4, 0, 1, 4)
-        root.addWidget(model_card)
 
-        sensor_card = QGroupBox('传感启动')
+        sensor_card = QFrame()
         sensor_card.setObjectName('inferenceSensorsCard')
+        sensor_card.setProperty('workflowCard', True)
         sensor_layout = QVBoxLayout(sensor_card)
+        sensor_layout.setContentsMargins(14, 12, 14, 14)
         sensor_layout.setSpacing(8)
-        sensor_hint = QLabel('只启动当前 checkpoint 需要的输入，不启动整机控制。')
+        self.inference_sensors_card = sensor_card
+        sensor_title = QLabel('推理检查')
+        sensor_title.setObjectName('cardTitle')
+        sensor_layout.addWidget(sensor_title)
+        sensor_hint = QLabel('检查模型、整机控制及当前 checkpoint 所需的输入传感器。')
         sensor_hint.setObjectName('inferenceHint')
         sensor_hint.setWordWrap(True)
         sensor_layout.addWidget(sensor_hint)
         sensor_actions = QHBoxLayout()
-        self.inference_sensor_prepare_button = self._button('启动传感器', 'primary')
+        self.inference_sensor_prepare_button = self._button('启动所需传感器', 'primary')
         self.inference_sensor_prepare_button.setObjectName('inferenceSensorPrepareButton')
         self.inference_sensor_prepare_button.setToolTip(
             '启动或创建推理需要的传感器，不启动整机控制'
@@ -4946,39 +4993,63 @@ class MainWindow(QMainWindow):
         self.inference_sensor_status.setObjectName('inferenceSensorStatus')
         self.inference_sensor_status.setWordWrap(True)
         sensor_actions.addWidget(self.inference_sensor_prepare_button)
+        self.inference_sensor_close_button = self._button('一键关闭', 'secondary')
+        self.inference_sensor_close_button.setObjectName('inferenceSensorCloseButton')
+        self.inference_sensor_close_button.setToolTip('仅关闭本页启动的传感器，不影响原有运行中的设备')
+        self.inference_sensor_close_button.clicked.connect(self._on_close_inference_sensors)
+        sensor_actions.addWidget(self.inference_sensor_close_button)
         sensor_actions.addWidget(self.inference_sensor_status, 1)
         sensor_layout.addLayout(sensor_actions)
         self.inference_sensor_condition_labels = {}
-        condition_grid = QGridLayout()
-        condition_grid.setHorizontalSpacing(12)
-        condition_grid.setVerticalSpacing(4)
-        for column, (key, title) in enumerate((
-            ('camera', '相机消息'),
-            ('tactile', '触觉消息'),
-            ('localization', '雷达/定位消息'),
-        )):
+        condition_layout = QGridLayout()
+        self.inference_sensor_check_grid = condition_layout
+        condition_layout.setHorizontalSpacing(10)
+        condition_layout.setVerticalSpacing(8)
+        for key, title in (
+            ('model', '模型 / Checkpoint'),
+            ('wholebody', '整机控制'),
+            ('camera', '相机'),
+            ('tactile', '触觉'),
+            ('radar', '雷达'),
+            ('localization', '定位'),
+        ):
+            condition_row = QFrame()
+            condition_row.setObjectName(f'inferenceCheckCard{key.title()}')
+            condition_row.setProperty('workflowCard', True)
+            condition_row_layout = QHBoxLayout(condition_row)
+            condition_row_layout.setContentsMargins(10, 6, 10, 6)
             condition_title = QLabel(title)
             condition_title.setObjectName('cardCopy')
+            condition_row_layout.addWidget(condition_title, 1)
             condition_state = QLabel('等待 checkpoint')
             condition_state.setObjectName(f'inferenceSensorCondition{key.title()}')
-            condition_state.setStyleSheet('color: #9aa4b2;')
+            condition_state.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+            condition_state.setProperty('state', 'unknown')
             self.inference_sensor_condition_labels[key] = condition_state
-            condition_grid.addWidget(condition_title, 0, column)
-            condition_grid.addWidget(condition_state, 1, column)
-        sensor_layout.addLayout(condition_grid)
+            condition_row_layout.addWidget(condition_state)
+            row, column = divmod(len(self.inference_sensor_condition_labels) - 1, 2)
+            condition_layout.addWidget(condition_row, row, column)
+        sensor_layout.addLayout(condition_layout)
         self.inference_sensor_detail = QLabel('等待选择 checkpoint')
         self.inference_sensor_detail.setObjectName('inferenceSensorDetail')
         self.inference_sensor_detail.setWordWrap(True)
         sensor_layout.addWidget(self.inference_sensor_detail)
-        root.addWidget(sensor_card)
 
-        task_card = QGroupBox('推理配置')
+        task_card = QFrame()
         self.inference_task_card = task_card
         self.inference_topology_card = task_card
         task_card.setObjectName('inferenceTaskCard')
-        task_layout = QGridLayout(task_card)
+        task_card.setProperty('workflowCard', True)
+        task_card_layout = QVBoxLayout(task_card)
+        task_card_layout.setContentsMargins(14, 12, 14, 14)
+        task_card_layout.setSpacing(10)
+        task_title = QLabel('推理配置')
+        task_title.setObjectName('cardTitle')
+        task_card_layout.addWidget(task_title)
+        task_layout = QGridLayout()
         task_layout.setHorizontalSpacing(10)
         task_layout.setVerticalSpacing(8)
+        task_card_layout.addLayout(task_layout)
         task_layout.addWidget(QLabel('推理名称'), 0, 0)
         self.inference_name_edit = QLineEdit('inference_run')
         self.inference_name_edit.setObjectName('inferenceName')
@@ -4988,14 +5059,14 @@ class MainWindow(QMainWindow):
         self.inference_task_edit = QLineEdit()
         self.inference_task_edit.setObjectName('inferenceTask')
         self.inference_task_edit.setPlaceholderText('例如：pick up the object')
-        task_layout.addWidget(self.inference_task_edit, 0, 4, 1, 2)
+        task_layout.addWidget(self.inference_task_edit, 0, 4, 1, 4)
         task_layout.addWidget(QLabel('运行拓扑'), 1, 0)
         self.inference_topology_combo = QComboBox()
         self.inference_topology_combo.setObjectName('inferenceTopologyCombo')
         self.inference_topology_combo.addItem('本机同步', 'sync_local')
         self.inference_topology_combo.addItem('本机异步', 'async_local')
         self.inference_topology_combo.addItem('远程异步', 'async_remote')
-        task_layout.addWidget(self.inference_topology_combo, 1, 1, 1, 5)
+        task_layout.addWidget(self.inference_topology_combo, 1, 1, 1, 7)
         self.inference_server_host_label = QLabel('服务主机')
         task_layout.addWidget(self.inference_server_host_label, 2, 0)
         self.inference_server_host_edit = QLineEdit('127.0.0.1')
@@ -5008,11 +5079,11 @@ class MainWindow(QMainWindow):
         self.inference_server_port_spin.setObjectName('inferenceServerPort')
         self.inference_server_port_spin.setRange(1, 65535)
         self.inference_server_port_spin.setValue(8080)
-        task_layout.addWidget(self.inference_server_port_spin, 2, 4, 1, 2)
+        task_layout.addWidget(self.inference_server_port_spin, 2, 4, 1, 4)
         task_layout.addWidget(QLabel('评估数据集 ID'), 3, 0)
         self.inference_dataset_edit = QLineEdit('local/eval_openflex_policy')
         self.inference_dataset_edit.setObjectName('inferenceDatasetRepo')
-        task_layout.addWidget(self.inference_dataset_edit, 3, 1, 1, 5)
+        task_layout.addWidget(self.inference_dataset_edit, 3, 1, 1, 7)
         task_layout.addWidget(QLabel('评估数据目录'), 4, 0)
         self.inference_output_edit = QLineEdit(os.path.join(_WORKSPACE_DIR, 'datasets', 'inference'))
         self.inference_output_edit.setObjectName('inferenceOutputDirectory')
@@ -5021,8 +5092,8 @@ class MainWindow(QMainWindow):
         output_browse.setFixedWidth(36)
         output_browse.setToolTip('选择评估数据保存目录')
         output_browse.clicked.connect(self._choose_inference_output_dir)
-        task_layout.addWidget(self.inference_output_edit, 4, 1, 1, 4)
-        task_layout.addWidget(output_browse, 4, 5)
+        task_layout.addWidget(self.inference_output_edit, 4, 1, 1, 6)
+        task_layout.addWidget(output_browse, 4, 7)
         self.inference_save_checkbox = QCheckBox('保存评估数据')
         self.inference_save_checkbox.setObjectName('inferenceSaveData')
         self.inference_save_checkbox.setChecked(True)
@@ -5032,40 +5103,47 @@ class MainWindow(QMainWindow):
         self.inference_push_checkbox.setObjectName('inferencePushToHub')
         self.inference_push_checkbox.setChecked(False)
         task_layout.addWidget(self.inference_push_checkbox, 5, 2, 1, 3)
-        task_layout.addWidget(QLabel('策略设备'), 5, 5)
+        task_layout.addWidget(QLabel('策略设备'), 6, 0)
         self.inference_device_combo = QComboBox()
         self.inference_device_combo.setObjectName('inferenceDevice')
         self.inference_device_combo.addItems(['自动选择', 'CPU', 'CUDA'])
-        task_layout.addWidget(self.inference_device_combo, 6, 0)
-        task_layout.addWidget(QLabel('回合数'), 6, 1)
+        task_layout.addWidget(self.inference_device_combo, 6, 1)
+        task_layout.addWidget(QLabel('回合数'), 6, 2)
         self.inference_episodes_spin = QSpinBox()
         self.inference_episodes_spin.setObjectName('inferenceEpisodes')
         self.inference_episodes_spin.setRange(1, 1000)
         self.inference_episodes_spin.setValue(1)
-        task_layout.addWidget(self.inference_episodes_spin, 6, 2)
-        task_layout.addWidget(QLabel('单回合时长 (s)'), 6, 3)
+        task_layout.addWidget(self.inference_episodes_spin, 6, 3)
+        task_layout.addWidget(QLabel('单回合时长 (s)'), 6, 4)
         self.inference_episode_time_spin = QSpinBox()
         self.inference_episode_time_spin.setObjectName('inferenceEpisodeTime')
         self.inference_episode_time_spin.setRange(1, 3600)
         self.inference_episode_time_spin.setValue(120)
-        task_layout.addWidget(self.inference_episode_time_spin, 6, 4)
-        task_layout.addWidget(QLabel('FPS'), 6, 5)
+        task_layout.addWidget(self.inference_episode_time_spin, 6, 5)
+        task_layout.addWidget(QLabel('FPS'), 6, 6)
         self.inference_fps_spin = QSpinBox()
         self.inference_fps_spin.setObjectName('inferenceFps')
         self.inference_fps_spin.setRange(1, 120)
         self.inference_fps_spin.setValue(15)
-        task_layout.addWidget(self.inference_fps_spin, 7, 0)
-        root.addWidget(task_card)
+        task_layout.addWidget(self.inference_fps_spin, 6, 7)
+        content_layout.addWidget(model_card)
+        content_layout.addWidget(task_card)
+        content_layout.addWidget(sensor_card)
 
-        runtime_card = QGroupBox('推理状态')
+        runtime_card = QFrame()
         self.inference_runtime_card = runtime_card
         runtime_card.setObjectName('inferenceRuntimeCard')
+        runtime_card.setProperty('workflowCard', True)
         runtime_layout = QVBoxLayout(runtime_card)
+        runtime_layout.setContentsMargins(14, 12, 14, 14)
+        runtime_layout.setSpacing(8)
+        runtime_title = QLabel('推理进度')
+        runtime_title.setObjectName('cardTitle')
+        runtime_layout.addWidget(runtime_title)
         self.inference_runtime_status = QLabel('请选择模型并启动所需传感器。')
         self.inference_runtime_status.setObjectName('inferenceRuntimeStatus')
         self.inference_runtime_status.setWordWrap(True)
         runtime_layout.addWidget(self.inference_runtime_status)
-        runtime_actions = QHBoxLayout()
         self.inference_start_button = self._button('开始推理', 'primary')
         self.inference_start_button.setObjectName('inferenceStartButton')
         self.inference_pause_button = self._button('暂停', 'secondary')
@@ -5080,13 +5158,23 @@ class MainWindow(QMainWindow):
             self.inference_stop_button,
         ):
             button.setEnabled(False)
-            runtime_actions.addWidget(button)
         self.inference_start_button.clicked.connect(self._on_start_simulation_inference)
         self.inference_pause_button.clicked.connect(self._on_pause_simulation_inference)
         self.inference_resume_button.clicked.connect(self._on_resume_simulation_inference)
         self.inference_stop_button.clicked.connect(self._on_stop_simulation_inference)
-        runtime_actions.addStretch(1)
-        runtime_layout.addLayout(runtime_actions)
+        inference_controls = QHBoxLayout()
+        inference_controls.setSpacing(8)
+        for button in (
+            self.inference_start_button, self.inference_pause_button,
+            self.inference_resume_button, self.inference_stop_button,
+        ):
+            inference_controls.addWidget(button)
+        inference_controls.addStretch(1)
+        self.inference_controls_layout = inference_controls
+        self.inference_saved_count = QLabel('0 / 1')
+        self.inference_saved_count.setObjectName('inferenceSavedCount')
+        runtime_layout.addWidget(QLabel('已完成回合'))
+        runtime_layout.addWidget(self.inference_saved_count)
         self.inference_progress = QLabel('0 / 0 集 · 未开始')
         self.inference_progress.setObjectName('inferenceProgress')
         runtime_layout.addWidget(self.inference_progress)
@@ -5095,14 +5183,20 @@ class MainWindow(QMainWindow):
         self.inference_progress_bar.setTextVisible(False)
         self.inference_progress_bar.setFixedHeight(7)
         runtime_layout.addWidget(self.inference_progress_bar)
-        root.addWidget(runtime_card)
+        runtime_layout.addLayout(inference_controls)
+        content_layout.addWidget(runtime_card)
 
         log_card, self.inference_log, _ = self._build_log_panel(
             '推理日志', 'inferenceLogCard', 'inferenceLog',
             '传感器、策略进程和数据输出会显示在这里。',
         )
         self.inference_log.append('[界面] 推理页已就绪；请选择模型和 checkpoint。')
-        root.addWidget(log_card, 1)
+        content_layout.addWidget(log_card)
+        inference_scroll = self._scroll_page(content)
+        inference_scroll.setObjectName('inferenceScroll')
+        inference_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        root.addWidget(inference_scroll, 1)
+
         for widget in (
             self.inference_task_edit, self.inference_dataset_edit,
             self.inference_name_edit,
@@ -5117,6 +5211,7 @@ class MainWindow(QMainWindow):
             signal = getattr(widget, 'valueChanged', None) or getattr(widget, 'currentIndexChanged', None) or getattr(widget, 'toggled', None)
             if signal is not None:
                 signal.connect(self._invalidate_simulation_inference_preflight)
+        self.inference_episodes_spin.valueChanged.connect(self._reset_inference_progress)
         self.inference_model_path_edit.editingFinished.connect(
             self._refresh_inference_model_catalog
         )
@@ -5219,6 +5314,7 @@ class MainWindow(QMainWindow):
             self.inference_detected_model.setText('请选择模型和 checkpoint')
             self.inference_input_summary.setText('等待选择 checkpoint')
             self.inference_sensor_detail.setText('等待选择 checkpoint')
+            self._refresh_inference_sensor_readiness()
             self._refresh_simulation_task_buttons()
             return
         for model_path in entry['checkpoints']:
@@ -5241,6 +5337,7 @@ class MainWindow(QMainWindow):
             self.inference_detected_model.setText('请选择 checkpoint')
             self.inference_input_summary.setText('等待选择 checkpoint')
             self.inference_sensor_detail.setText('等待选择 checkpoint')
+            self._refresh_inference_sensor_readiness()
             self._refresh_simulation_task_buttons()
             return
         try:
@@ -5251,6 +5348,7 @@ class MainWindow(QMainWindow):
             self.inference_detected_model.setText(f'checkpoint 配置读取失败：{exc}')
             self.inference_input_summary.setText('配置无效，无法启动传感器')
             self.inference_sensor_detail.setText('配置无效')
+            self._refresh_inference_sensor_readiness()
             self._refresh_simulation_task_buttons()
             return
         self._inference_sensor_requirements = requirements
@@ -5286,6 +5384,8 @@ class MainWindow(QMainWindow):
         saved = self._inference_saved_episodes
         current = self._inference_current_episode
         current_text = '已完成' if total and saved >= total else f'第 {current} 集' if current else '未开始'
+        if hasattr(self, 'inference_saved_count'):
+            self.inference_saved_count.setText(f'{saved} / {total}')
         self.inference_progress.setText(f'{saved} / {total} 集 · {current_text}（{phase}）')
         self.inference_progress_bar.setRange(0, max(total, 1))
         self.inference_progress_bar.setValue(min(saved, max(total, 1)))
@@ -5326,7 +5426,7 @@ class MainWindow(QMainWindow):
                     else '远程异步（尚未接入仿真执行器）'
                 )
                 item.setEnabled(False)
-                topology.view().setRowHidden(index, True)
+                topology.view().setRowHidden(index, False)
             else:
                 item.setText({
                     'sync_local': '本机同步 · 策略与机器人在同一台机器',
@@ -5386,20 +5486,40 @@ class MainWindow(QMainWindow):
             if card is not None:
                 card.setEnabled(enabled)
 
-    def _set_inference_sensor_condition(self, key: str, ready: bool | None, detail: str = ''):
+    def _set_inference_sensor_condition(
+        self, key: str, ready: bool | None, detail: str = '', *, starting: bool = False
+    ):
         label = self.inference_sensor_condition_labels[key]
         if ready is None:
-            text, color = '未使用', '#63748b'
+            text, state = '未启用', 'unused'
         elif ready:
-            text, color = '已就绪', '#2eae67'
+            text, state = '已就绪', 'ready'
+        elif starting:
+            text, state = '启动中', 'starting'
         else:
-            text, color = '等待消息', '#d89b18'
-        label.setText(f'{text}{detail}')
-        label.setStyleSheet(f'color: {color};')
+            text, state = '未就绪', 'missing'
+        label.setText(f'● {text}{detail}')
+        label.setProperty('state', state)
+        label.setStyleSheet('')
+        label.style().unpolish(label)
+        label.style().polish(label)
 
     def _refresh_inference_sensor_readiness(self, topics: set[str] | None = None):
         requirements = self._inference_sensor_requirements
-        if not requirements or not hasattr(self, 'inference_sensor_condition_labels'):
+        if not hasattr(self, 'inference_sensor_condition_labels'):
+            return False
+        topics = set(self._topic_snapshot) if topics is None else set(topics)
+        model_ready = bool(requirements)
+        wholebody_ready = self._process_running(self._proc_bringup) or '/joint_states' in topics
+        self._set_inference_sensor_condition(
+            'model', model_ready,
+            '（已选择 checkpoint）' if model_ready else '',
+        )
+        self._set_inference_sensor_condition('wholebody', wholebody_ready)
+        if not requirements:
+            for key in ('camera', 'tactile', 'radar', 'localization'):
+                self._set_inference_sensor_condition(key, None)
+            self._inference_sensor_ready = False
             return False
         if self.runtime_mode == 'simulation':
             camera_ready = all(
@@ -5407,26 +5527,46 @@ class MainWindow(QMainWindow):
                 for key in requirements['cameras']
             )
             tactile_ready = not requirements['tactile']
+            radar_ready = (
+                not requirements['lidar']
+                or self._simulation_sensor_states.get('lidar') == 'active'
+            )
             localization_ready = (
                 not requirements['lidar']
                 or all(self._simulation_sensor_states.get(sensor_id) == 'active'
                        for sensor_id in ('lidar', 'imu'))
             )
             self._set_inference_sensor_condition(
-                'camera', camera_ready, '（已创建，待消息检查）' if camera_ready else ''
+                'camera',
+                camera_ready if requirements['cameras'] else None,
+                '（已创建，待消息检查）' if camera_ready and requirements['cameras'] else '',
+                starting=self._inference_sensor_prepare_active,
             )
             self._set_inference_sensor_condition(
-                'tactile', tactile_ready,
-                '（Isaac Sim 未提供）' if requirements['tactile'] else ''
+                'tactile', tactile_ready if requirements['tactile'] else None,
+                '（Isaac Sim 未提供）' if requirements['tactile'] else '',
+                starting=self._inference_sensor_prepare_active,
             )
             self._set_inference_sensor_condition(
-                'localization', localization_ready,
-                '（已创建，待消息检查）' if localization_ready and requirements['lidar'] else ''
+                'radar', radar_ready if requirements['lidar'] else None,
+                starting=self._inference_sensor_prepare_active,
             )
-            self._inference_sensor_ready = camera_ready and tactile_ready and localization_ready
+            self._set_inference_sensor_condition(
+                'localization', localization_ready if requirements['lidar'] else None,
+                '（已创建，待消息检查）' if localization_ready and requirements['lidar'] else '',
+                starting=self._inference_sensor_prepare_active,
+            )
+            self._inference_sensor_ready = (
+                model_ready and wholebody_ready and camera_ready
+                and tactile_ready and radar_ready and localization_ready
+            )
+            if self._inference_sensor_ready:
+                self.inference_sensor_status.setText('所需仿真传感器已就绪，可开始推理。')
+            elif self._inference_sensor_prepare_active:
+                self.inference_sensor_status.setText('正在启动所需仿真传感器…')
+            else:
+                self.inference_sensor_status.setText('等待所需仿真传感器就绪。')
             return self._inference_sensor_ready
-
-        topics = set(self._topic_snapshot) if topics is None else set(topics)
 
         def stream_ready(topic: str) -> bool:
             return topic in topics
@@ -5439,6 +5579,7 @@ class MainWindow(QMainWindow):
             stream_ready(self.tactile_controls[key]['topic'])
             for key in requirements['tactile']
         )
+        radar_ready = not requirements['lidar'] or '/livox/lidar' in topics
         localization_ready = (
             not requirements['lidar']
             or (
@@ -5447,12 +5588,30 @@ class MainWindow(QMainWindow):
                 and any(topic.startswith('/fastlio2/lio_') for topic in topics)
             )
         )
-        self._set_inference_sensor_condition('camera', camera_ready)
-        self._set_inference_sensor_condition('tactile', tactile_ready if requirements['tactile'] else None)
-        self._set_inference_sensor_condition('localization', localization_ready if requirements['lidar'] else None)
-        self._inference_sensor_ready = camera_ready and tactile_ready and localization_ready
+        self._set_inference_sensor_condition(
+            'camera', camera_ready if requirements['cameras'] else None,
+            starting=self._inference_sensor_prepare_active,
+        )
+        self._set_inference_sensor_condition(
+            'tactile', tactile_ready if requirements['tactile'] else None,
+            starting=self._inference_sensor_prepare_active,
+        )
+        self._set_inference_sensor_condition(
+            'radar', radar_ready if requirements['lidar'] else None,
+            starting=self._inference_sensor_prepare_active,
+        )
+        self._set_inference_sensor_condition(
+            'localization', localization_ready if requirements['lidar'] else None,
+            starting=self._inference_sensor_prepare_active,
+        )
+        self._inference_sensor_ready = (
+            model_ready and wholebody_ready and camera_ready
+            and tactile_ready and radar_ready and localization_ready
+        )
         if self._inference_sensor_ready:
             self.inference_sensor_status.setText('所需 ROS 话题已发现，可开始推理。')
+        elif self._inference_sensor_prepare_active:
+            self.inference_sensor_status.setText('正在启动所需传感器，并等待 ROS 输入消息…')
         elif not self._inference_sensor_prepare_active:
             self.inference_sensor_status.setText('等待所需 ROS 话题出现在当前 Domain。')
         return self._inference_sensor_ready
@@ -5474,6 +5633,7 @@ class MainWindow(QMainWindow):
         )
         self._inference_sensor_prepare_active = True
         self.inference_sensor_prepare_button.setEnabled(False)
+        self._refresh_inference_sensor_readiness()
         if self.runtime_mode == 'simulation':
             self._prepare_simulation_inference_sensors()
             return
@@ -5582,21 +5742,26 @@ class MainWindow(QMainWindow):
         self.inference_sensor_status.setText(
             f'按 checkpoint：相机 {selected_text}；触觉 {tactile_text}；{lio_text}'
         )
-        for key in self.inference_sensor_condition_labels:
-            self._set_inference_sensor_condition(key, None)
+        self._refresh_inference_sensor_readiness()
 
     def _prepare_real_inference_sensors(self):
         requirements = self._inference_sensor_requirements or {}
         started = []
         if requirements.get('cameras') and not self._camera_process_running():
             self._on_start_camera_ros()
-            started.append('相机')
+            if self._camera_process_running():
+                self._inference_started_real_sensors.add('camera')
+                started.append('相机')
         if requirements.get('lidar') and not self._process_running(self._proc_lidar):
             self._on_start_lidar_viewer()
-            started.append('雷达')
+            if self._process_running(self._proc_lidar):
+                self._inference_started_real_sensors.add('lidar')
+                started.append('雷达')
         if requirements.get('tactile') and not self._process_running(self._proc_tactile):
             self._on_start_tactile()
-            started.append('触觉')
+            if self._process_running(self._proc_tactile):
+                self._inference_started_real_sensors.add('tactile')
+                started.append('触觉')
         waiting = '；等待 ROS 话题后启动 FAST-LIO…' if requirements.get('fast_lio') else ''
         self.inference_sensor_status.setText(
             '已请求启动：' + '、'.join(started or ['已有传感器进程运行']) + waiting
@@ -5607,6 +5772,8 @@ class MainWindow(QMainWindow):
         requirements = self._inference_sensor_requirements or {}
         if requirements.get('fast_lio') and not self._process_running(self._proc_fast_lio):
             self._on_start_fast_lio()
+            if self._process_running(self._proc_fast_lio):
+                self._inference_started_real_sensors.add('fast_lio')
         required = (
             (not requirements.get('cameras') or self._camera_process_running())
             and (not requirements.get('lidar') or self._process_running(self._proc_lidar))
@@ -5619,16 +5786,81 @@ class MainWindow(QMainWindow):
         if not required:
             self.inference_sensor_status.setText('部分传感器进程未就绪，请查看“传感启动”日志后重试。')
 
+    def _on_close_inference_sensors(self):
+        if self._inference_sensor_prepare_active:
+            self.inference_sensor_status.setText('传感器启动流程尚未结束，请稍后再关闭。')
+            return
+        if self.runtime_mode == 'simulation':
+            if self.simulation_sensor_runner.is_running:
+                self.inference_sensor_status.setText('传感器生命周期请求运行中，请稍后再关闭。')
+                return
+            self._inference_sensor_close_queue = [
+                sensor_id for sensor_id in reversed(tuple(self.sim_sensor_controls))
+                if sensor_id in self._inference_owned_simulation_sensor_ids
+                and self._simulation_sensor_states.get(sensor_id) not in {'inactive', 'unavailable'}
+            ]
+            if not self._inference_sensor_close_queue:
+                self.inference_sensor_status.setText('没有由本页启动且仍在运行的仿真传感器。')
+                return
+            self.inference_sensor_status.setText('正在关闭本页启动的仿真传感器…')
+            self._start_next_simulation_inference_close()
+            return
+
+        owned = set(self._inference_started_real_sensors)
+        self._inference_started_real_sensors.clear()
+        if 'fast_lio' in owned:
+            self._on_stop_fast_lio()
+        if 'tactile' in owned:
+            self._on_stop_tactile()
+        if 'lidar' in owned:
+            self._on_stop_lidar_viewer()
+        if 'camera' in owned:
+            self._on_stop_camera_viewer()
+        self.inference_sensor_status.setText(
+            '已请求关闭本页启动的传感器。' if owned else '没有由本页启动且仍在运行的传感器。'
+        )
+        self._refresh_inference_sensor_readiness()
+
+    def _start_next_simulation_inference_close(self):
+        if self.simulation_sensor_runner.is_running:
+            return
+        if not self._inference_sensor_close_queue:
+            remaining = {
+                sensor_id for sensor_id in self._inference_owned_simulation_sensor_ids
+                if self._simulation_sensor_states.get(sensor_id) not in {'inactive', 'unavailable'}
+            }
+            self._inference_owned_simulation_sensor_ids.intersection_update(remaining)
+            self.inference_sensor_status.setText(
+                '本页启动的仿真传感器已关闭。' if not remaining
+                else '部分仿真传感器未能关闭，可检查日志后重试。'
+            )
+            self._refresh_inference_sensor_readiness()
+            return
+        sensor_id = self._inference_sensor_close_queue.pop(0)
+        try:
+            command = IsaacSimCommandBuilder.build_sensor_lifecycle(
+                self._simulation_config(), sensor_id, 'destroy'
+            )
+            self._start_simulation_sensor_request(
+                {'kind': 'inference_close', 'sensor_id': sensor_id, 'action': 'destroy'},
+                command,
+            )
+        except (ValueError, RuntimeError, OSError) as exc:
+            self.inference_sensor_status.setText(f'关闭仿真传感器 {sensor_id} 失败：{exc}')
+            QTimer.singleShot(100, self._start_next_simulation_inference_close)
+
     def _prepare_simulation_inference_sensors(self):
         if not self._isaacsim_launch_is_active() or not self._simulation_sensor_ready:
             self._inference_sensor_prepare_active = False
             self.inference_sensor_prepare_button.setEnabled(True)
+            self._refresh_inference_sensor_readiness()
             self.inference_sensor_status.setText('请先启动 Isaac Sim，并等待仿真传感器接口就绪。')
             return
         requirements = self._inference_sensor_requirements or {}
         if requirements.get('tactile'):
             self._inference_sensor_prepare_active = False
             self.inference_sensor_prepare_button.setEnabled(True)
+            self._refresh_inference_sensor_readiness()
             self.inference_sensor_status.setText(
                 '该 checkpoint 使用触觉输入，但当前 Isaac Sim 未提供触觉传感器。'
             )
@@ -5658,12 +5890,15 @@ class MainWindow(QMainWindow):
             command = IsaacSimCommandBuilder.build_sensor_lifecycle(
                 self._simulation_config(), sensor_id, 'create'
             )
+            self._inference_owned_simulation_sensor_ids.add(sensor_id)
             self._start_simulation_sensor_request(
                 {'kind': 'inference_prepare', 'sensor_id': sensor_id, 'action': 'create'}, command
             )
         except (ValueError, RuntimeError, OSError) as exc:
+            self._inference_owned_simulation_sensor_ids.discard(sensor_id)
             self._inference_sensor_prepare_active = False
             self.inference_sensor_prepare_button.setEnabled(True)
+            self._refresh_inference_sensor_readiness()
             self.inference_sensor_status.setText(f'创建仿真传感器失败：{exc}')
 
     def _on_start_simulation_inference(self):
@@ -5731,9 +5966,7 @@ class MainWindow(QMainWindow):
 
     def _on_simulation_inference_finished(self, code: int):
         self._inference_paused = False
-        if code == 0 and self._inference_total_episodes:
-            self._inference_saved_episodes = self._inference_total_episodes
-            self._inference_current_episode = self._inference_total_episodes
+        if code == 0:
             self._set_inference_progress('已完成')
         elif code in (130, -2):
             self._set_inference_progress('已停止')
