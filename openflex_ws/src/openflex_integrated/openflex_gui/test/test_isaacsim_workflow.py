@@ -13,6 +13,7 @@ from openflex_gui.isaacsim_workflow import (
     IsaacSimCommandBuilder,
     IsaacSimConfig,
     IsaacSimRunner,
+    SIMULATION_TARGETS,
 )
 
 
@@ -80,6 +81,12 @@ class FakeProcess:
 
 
 class IsaacSimWorkflowTest(unittest.TestCase):
+
+    def test_6000_profile_defaults_to_the_renamed_sim_repository(self):
+        self.assertEqual(
+            SIMULATION_TARGETS["workstation-6000ada"]["repo_root"],
+            "/home/1024201092WYH/Robot/MRS_ROBOT_sim",
+        )
     def setUp(self):
         self.temp_dir = tempfile.TemporaryDirectory()
         self.root = Path(self.temp_dir.name)
@@ -186,7 +193,7 @@ class IsaacSimWorkflowTest(unittest.TestCase):
         )
 
     def test_preflight_accepts_ros_packages_in_a_separate_workspace_from_asset_repo(self):
-        robot_repo = self.root / "Robot" / "isaacsim_robot"
+        robot_repo = self.root / "Robot" / "MRS_ROBOT_sim"
         (robot_repo / "isaac_sim_core").mkdir(parents=True)
         workspace_install = self.root / "Robot" / "openflex_ws" / "install"
         workspace_setup = workspace_install / "setup.bash"

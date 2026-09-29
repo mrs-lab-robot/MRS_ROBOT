@@ -22,7 +22,7 @@ SIMULATION_TARGETS = {
         "name": "6000 Ada 工作站", "local": False,
         "host": "100.100.2.30", "user": "1024201092WYH",
         "underlay_setup": "/home/1024201092WYH/Robot/openflex_ws/install/setup.bash",
-        "repo_root": "/home/1024201092WYH/Robot/isaacsim_robot",
+        "repo_root": "/home/1024201092WYH/Robot/MRS_ROBOT_sim",
         "vla_workspace": "/home/1024201092WYH/openflex_all/openflex_ws",
         "lerobot_python": "/home/1024201092WYH/.conda/envs/lerobot/bin/python",
         "dataset_root": "/home/1024201092WYH/openflex_all/datasets/lerobot",

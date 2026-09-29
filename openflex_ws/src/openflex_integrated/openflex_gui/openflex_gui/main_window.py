@@ -2182,7 +2182,7 @@ class MainWindow(QMainWindow):
         self.sim_underlay_edit.setPlaceholderText('/绝对路径/OpenFleX工作空间/install/setup.bash')
         self.sim_repo_edit = QLineEdit()
         self.sim_repo_edit.setObjectName('simulationRepoRoot')
-        self.sim_repo_edit.setPlaceholderText('/绝对路径/isaacsim_robot')
+        self.sim_repo_edit.setPlaceholderText('/绝对路径/MRS_ROBOT_sim')
         self.sim_isaac_edit = QLineEdit()
         self.sim_isaac_edit.setObjectName('simulationIsaacPath')
         self.sim_isaac_edit.setPlaceholderText('/绝对路径/isaacsim-6.0')

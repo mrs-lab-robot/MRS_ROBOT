@@ -688,7 +688,7 @@ class MainWindowUiTest(unittest.TestCase):
         for field, value in (
             (self.window.sim_ros_setup_edit, "/opt/ros/humble/setup.bash"),
             (self.window.sim_underlay_edit, "/home/test/openflex_ws/install/setup.bash"),
-            (self.window.sim_repo_edit, "/home/test/isaacsim_robot"),
+            (self.window.sim_repo_edit, "/home/test/MRS_ROBOT_sim"),
             (self.window.sim_isaac_edit, "/home/test/isaacsim-6.0"),
         ):
             field.setText(value)
@@ -719,7 +719,7 @@ class MainWindowUiTest(unittest.TestCase):
         )
         self.assertEqual(
             self.window.sim_repo_edit.text(),
-            "/home/1024201092WYH/Robot/isaacsim_robot",
+            "/home/1024201092WYH/Robot/MRS_ROBOT_sim",
         )
 
     def test_headless_remote_display_field_explains_its_rtx_rendering_requirement(self):
