@@ -35,6 +35,7 @@ YAW_MIN = -1.5708
 YAW_MAX = 1.5708
 PITCH_MIN = -1.086
 PITCH_MAX = 0.403
+DEFAULT_HEAD_POSE_TIMEOUT_SEC = 1.0
 
 
 def quat_inverse(x, y, z, w):
@@ -75,6 +76,12 @@ def euler_from_quaternion_yxz(x, y, z, w):
 
 def clamp(value, lo, hi):
     return max(lo, min(hi, value))
+
+
+def is_pose_fresh(pose_age_sec, timeout_sec):
+    if pose_age_sec is None:
+        return False
+    return timeout_sec <= 0.0 or pose_age_sec <= timeout_sec
 
 
 def resolve_command_bounds(lower, upper, margin_deg):
@@ -134,7 +141,8 @@ class HeadTeleopNode(Node):
         self.declare_parameter('startup_home_enabled', True)
         self.declare_parameter('startup_home_step_deg', 1.0)
         self.declare_parameter('startup_home_tolerance_deg', 1.0)
-        self.declare_parameter('head_pose_timeout_sec', 0.3)
+        self.declare_parameter(
+            'head_pose_timeout_sec', DEFAULT_HEAD_POSE_TIMEOUT_SEC)
 
         control_rate = self.get_parameter('control_rate').value
         button_b_topic = self.get_parameter('button_b_topic').value
@@ -152,6 +160,7 @@ class HeadTeleopNode(Node):
 
         # The VR side owns the latched enable state carried by the B topic.
         self.vr_control_requested = False
+        self.button_b_pressed = False
         self.control_request_generation = 0
         self.control_request_pose_sequence = 0
 
@@ -247,10 +256,15 @@ class HeadTeleopNode(Node):
             self.last_head_pose_time = time.monotonic()
 
     def _button_b_cb(self, msg: Bool):
+        # The Pico bridge publishes the physical button level (press and
+        # release), while head control is a toggle. Change the latched request
+        # only on the rising edge so releasing B does not immediately stop it.
         with self.mutex:
-            requested = bool(msg.data)
-            if requested != self.vr_control_requested:
-                self.vr_control_requested = requested
+            pressed = bool(msg.data)
+            rising_edge = pressed and not self.button_b_pressed
+            self.button_b_pressed = pressed
+            if rising_edge:
+                self.vr_control_requested = not self.vr_control_requested
                 self.control_request_generation += 1
                 self.control_request_pose_sequence = self.head_pose_sequence
 
@@ -376,10 +390,7 @@ class HeadTeleopNode(Node):
         if last_head_pose_time is not None:
             pose_age = time.monotonic() - last_head_pose_time
 
-        pose_is_fresh = (
-            pose_age is not None and
-            (head_pose_timeout_sec <= 0.0 or pose_age <= head_pose_timeout_sec)
-        )
+        pose_is_fresh = is_pose_fresh(pose_age, head_pose_timeout_sec)
 
         if self.control_enabled and not pose_is_fresh:
             self._stop_and_hold(cur_yaw, cur_pitch)

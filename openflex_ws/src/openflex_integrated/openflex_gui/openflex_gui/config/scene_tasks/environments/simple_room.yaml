@@ -1,0 +1,19 @@
+schema_version: 1
+id: simple_room
+name: 导航避障场景
+description: 加载专属导航障碍物和黄色目标标记；切换到其他环境时两者都会一起卸载。
+backend: isaacsim
+assets:
+  - asset: sim_runtime/assets/environments/openflex_navigation_obstacles.usda
+    prim_name: MRS_NavigationObstacles
+    role: background
+    pose: {x: 0.0, y: 0.0, z: 0.0}
+  - asset: sim_runtime/assets/environments/openflex_waypoint.usda
+    prim_name: MRS_Waypoint
+    role: task_object
+    pose: {x: -0.65, y: 0.0, z: 0.08}
+    randomization:
+      enabled: true
+      x_m: [-0.9, -0.5]
+      y_m: [-0.45, 0.45]
+      yaw_deg: [-180, 180]

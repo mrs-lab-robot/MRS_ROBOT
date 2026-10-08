@@ -184,6 +184,10 @@ class OpenFlexFollowerRos2Config(RobotConfig):
     # Optional VLA-facing 柔电触觉 YAML. When unset, the existing observation
     # and dataset schemas remain unchanged.
     tactile_config: str | None = None
+    # JSON descriptors for Isaac Sim USD prims that are resampled and moved
+    # through the local REST API at each dataset episode reset.
+    environment_reset_assets: list[dict] | None = None
+    environment_reset_api_url: str = "http://127.0.0.1:8085"
 
     # Safety: clip per-joint relative steps (radians). If None, no clipping.
     max_relative_target: float | dict[str, float] | None = None

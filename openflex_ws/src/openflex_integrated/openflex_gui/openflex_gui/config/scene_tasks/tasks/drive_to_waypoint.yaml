@@ -1,0 +1,9 @@
+schema_version: 1
+id: drive_to_waypoint
+name: 底盘移动到标记
+environment_id: simple_room
+target_component: MRS_Waypoint
+collection_label: 使用 OpenFleX 底盘移动到黄色标记附近并停稳
+description: 在专属障碍物场景中通过 VR 遥操作驾驶底盘接近黄色球形目标。
+goal: 底盘到达黄色标记附近并保持静止；当前作为示教文本标签，不自动判定成功。
+required_cameras: [head]

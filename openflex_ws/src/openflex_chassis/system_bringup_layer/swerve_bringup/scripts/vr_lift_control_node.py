@@ -12,6 +12,7 @@ path used by the RViz panel:
 import rclpy
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
+from geometry_msgs.msg import PoseStamped
 from std_msgs.msg import Bool, Float64
 
 
@@ -23,6 +24,7 @@ class VRLiftControlNode(Node):
 
         self.declare_parameter("button_x_topic", "/pico_left_controller/button_x")
         self.declare_parameter("button_y_topic", "/pico_left_controller/button_y")
+        self.declare_parameter("left_controller_pose_topic", "/pico_left_controller/pose")
         self.declare_parameter("jog_command_topic", "/lift_manual_position_controller/jog_command")
         self.declare_parameter("lift_speed", 0.05)
         self.declare_parameter("profile_speed", 0.05)
@@ -30,6 +32,7 @@ class VRLiftControlNode(Node):
 
         self.button_x_topic = self.get_parameter("button_x_topic").value
         self.button_y_topic = self.get_parameter("button_y_topic").value
+        self.left_controller_pose_topic = self.get_parameter("left_controller_pose_topic").value
         self.jog_command_topic = self.get_parameter("jog_command_topic").value
         self.lift_speed = float(self.get_parameter("lift_speed").value)
         self.profile_speed = float(self.get_parameter("profile_speed").value)
@@ -46,6 +49,15 @@ class VRLiftControlNode(Node):
 
         self.create_subscription(Bool, self.button_x_topic, self.button_x_callback, 10)
         self.create_subscription(Bool, self.button_y_topic, self.button_y_callback, 10)
+        # Buttons arrive as edge events (press/release), not a periodic level.
+        # Use the streamed controller pose as the connection heartbeat so a
+        # held button is not mistaken for a dropped VR connection.
+        self.create_subscription(
+            PoseStamped,
+            self.left_controller_pose_topic,
+            self._left_controller_pose_callback,
+            10,
+        )
 
         estop_qos = QoSProfile(
             depth=1,
@@ -83,6 +95,9 @@ class VRLiftControlNode(Node):
             self.button_y_pressed = pressed
             self.get_logger().info("Y Button PRESSED - lift up" if pressed else "Y Button RELEASED")
             self.sync_motion_state()
+
+    def _left_controller_pose_callback(self, _msg: PoseStamped):
+        self.last_vr_data_time = self.get_clock().now()
 
     def estop_callback(self, msg: Bool):
         was_active = self.estop_active
@@ -150,12 +165,12 @@ def main(args=None):
     try:
         rclpy.spin(node)
     except KeyboardInterrupt:
-        node.get_logger().info("Keyboard interrupt - shutting down")
+        print("Keyboard interrupt - shutting down", flush=True)
     finally:
         if node.active_direction != 0:
             node.publish_jog_command(0.0)
         node.destroy_node()
-        rclpy.shutdown()
+        rclpy.try_shutdown()
 
 
 if __name__ == "__main__":

@@ -58,7 +58,7 @@ ros2 launch openarmx_head_teleop_vr_pico head_teleop_vr_pico.launch.py
 | `startup_home_enabled` | `true` | 启用启动回零 |
 | `startup_home_step_deg` | `1.0` | 回零每周期步进大小（度） |
 | `startup_home_tolerance_deg` | `1.0` | 回零完成容差（度） |
-| `head_pose_timeout_sec` | `0.3` | VR 头部位姿超时后保持当前位置（秒） |
+| `head_pose_timeout_sec` | `1.0` | 容忍短暂位姿丢包；超时后保持当前位置（秒） |
 | `publish_visualization_tf` | `false` | 发布调试 TF 坐标系 |
 
 ## 订阅话题
@@ -66,7 +66,7 @@ ros2 launch openarmx_head_teleop_vr_pico head_teleop_vr_pico.launch.py
 | 话题 | 类型 | 描述 |
 |------|------|------|
 | `/pico_head/pose` | `geometry_msgs/PoseStamped` | VR 头显方向 |
-| `/pico_right_controller/button_b` | `std_msgs/Bool` | B 键，用于开启/关闭控制 |
+| `/pico_right_controller/button_b` | `std_msgs/Bool` | B 键按下沿切换头部控制；松开不关闭 |
 | `/pico_left_controller/rate` | `std_msgs/Float32` | 速度模式 (0.0=慢, 1.0=快) |
 | `/joint_states` | `sensor_msgs/JointState` | 当前头部关节位置 |
 | `/vr_estop_active` | `std_msgs/Bool` | 紧急停止（transient local QoS） |

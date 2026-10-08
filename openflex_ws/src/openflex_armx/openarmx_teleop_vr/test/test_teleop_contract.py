@@ -36,6 +36,7 @@ class TeleopContractTest(unittest.TestCase):
         self.assertEqual(OpenArmXTeleopVRNode._normalize_robot_type("unknown"), "gripper")
         self.assertTrue(OpenArmXTeleopVRNode._command_includes_gripper("auto", "gripper"))
         self.assertFalse(OpenArmXTeleopVRNode._command_includes_gripper("auto", "hand"))
+        self.assertTrue(OpenArmXTeleopVRNode._command_includes_gripper("gripper", "hand"))
 
     def test_o6_command_does_not_append_gripper(self):
         node = object.__new__(OpenArmXTeleopVRNode)

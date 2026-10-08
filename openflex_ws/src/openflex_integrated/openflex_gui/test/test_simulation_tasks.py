@@ -1,8 +1,15 @@
 import json
+import inspect
+import base64
+import signal
 import shlex
 import subprocess
 import sys
+import tempfile
 import unittest
+from dataclasses import replace
+from pathlib import Path
+from unittest.mock import patch
 
 from openflex_gui.isaacsim_workflow import IsaacSimConfig
 from openflex_gui.simulation_tasks import (
@@ -10,6 +17,7 @@ from openflex_gui.simulation_tasks import (
     SimulationTaskConfig,
     SimulationTaskRunner,
 )
+from openflex_gui.arena_teleop import ArenaTeleopCommandBuilder
 
 
 class SimulationTaskCommandBuilderTest(unittest.TestCase):
@@ -48,6 +56,272 @@ class SimulationTaskCommandBuilderTest(unittest.TestCase):
         self.assertIn("import torch, lerobot", script)
         self.assertIn("/home/1024201092WYH/.conda/envs/lerobot/bin/python", script)
 
+    def test_runtime_check_prepends_optional_le_robot_pythonpath_after_ros_overlays(self):
+        pythonpath = "/home/robot/openflex_ws/.cache/lerobot_runtime_py310/site-packages"
+        config = replace(self.config, lerobot_pythonpath=pythonpath)
+
+        command = SimulationTaskCommandBuilder.build_environment_check(config)
+        script = shlex.split(command.arguments[-1])[-1]
+        export = f"export PYTHONPATH={pythonpath}:${{PYTHONPATH:-}}"
+
+        self.assertIn(export, script)
+        self.assertLess(
+            script.index("source /home/1024201092WYH/openflex_all/openflex_ws/install/setup.bash"),
+            script.index(export),
+        )
+        self.assertLess(script.index(export), script.index("import torch, lerobot"))
+
+    def test_arena_capture_command_uses_existing_kit_episode_panel(self):
+        command = ArenaTeleopCommandBuilder.build_arena_capture(
+            "/workspace/MRS_ROBOT_arena", device="cuda:0"
+        )
+
+        self.assertEqual(command.program, "/usr/bin/setsid")
+        self.assertIn("scripts/teleop_vr_openflex.py", command.arguments[-1])
+        self.assertIn("--viz kit", command.arguments[-1])
+        self.assertIn("--record-dir outputs/datasets", command.arguments[-1])
+        self.assertIn("--control-host 127.0.0.1 --control-port 24105", command.arguments[-1])
+        self.assertIn("--record-image-hz 15", command.arguments[-1])
+        self.assertIn("--synthetic-vr", command.arguments[-1])
+        self.assertNotIn("gui_launcher", command.arguments[-1])
+
+    def test_arena_capture_command_can_select_external_vr_without_synthetic_input(self):
+        command = ArenaTeleopCommandBuilder.build_arena_capture(
+            "/workspace/MRS_ROBOT_arena", synthetic_vr=False
+        )
+
+        self.assertNotIn("--synthetic-vr", command.arguments[-1])
+
+    def test_arena_capture_command_can_enable_camera_streaming(self):
+        command = ArenaTeleopCommandBuilder.build_arena_capture(
+            "/workspace/MRS_ROBOT_arena", enable_cameras=True
+        )
+
+        self.assertIn("--enable_cameras", command.arguments[-1])
+
+    def test_remote_arena_capture_applies_shared_runtime_options_and_private_udp_routes(self):
+        command = ArenaTeleopCommandBuilder.build_arena_capture(
+            "/home/robot/MRS_ROBOT_sim/arena_benchmark",
+            python_path="/home/robot/.venv/bin/python",
+            record_dir="/data/arena episodes",
+            headless=True,
+            render_hz=45,
+            physics_hz=90,
+            arena_client_address="100.100.2.81",
+            remote_profile={
+                "host": "100.100.2.20",
+                "user": "robot",
+                "port": 2202,
+                "key_path": "/home/y/.ssh/arena",
+            },
+        )
+
+        self.assertEqual(command.program, "ssh")
+        self.assertIn("-tt", command.arguments)
+        self.assertIn("-L", command.arguments)
+        self.assertIn("127.0.0.1:24105:127.0.0.1:24105", command.arguments)
+        self.assertIn("-i", command.arguments)
+        self.assertIn("/home/y/.ssh/arena", command.arguments)
+        self.assertIn("robot@100.100.2.20", command.arguments)
+        remote_script = shlex.split(command.arguments[-1])[2]
+        self.assertIn("--headless", remote_script)
+        self.assertIn("--render-hz 45", remote_script)
+        self.assertIn("--physics-hz 90", remote_script)
+        self.assertIn("--record-dir '/data/arena episodes'", remote_script)
+        self.assertIn("--command-host 0.0.0.0", remote_script)
+        self.assertIn("--state-host 100.100.2.81", remote_script)
+        self.assertIn("--camera-stream-host 100.100.2.81", remote_script)
+
+    def test_arena_capture_passes_only_selected_reset_randomization_as_json(self):
+        randomization = {
+            "objects": {
+                "banana": {
+                    "position_xy_m": [-0.02, 0.02],
+                    "yaw_deg": [-15.0, 15.0],
+                }
+            },
+            "light": {
+                "prim_path": "/World/Light",
+                "intensity": [1000.0, 1800.0],
+            },
+        }
+        command = ArenaTeleopCommandBuilder.build_arena_capture(
+            "/workspace/MRS_ROBOT_arena",
+            reset_randomization=randomization,
+        )
+
+        script = command.arguments[-1]
+        self.assertIn("--reset-randomization-json", script)
+        self.assertIn("position_xy_m", script)
+        self.assertIn("/World/Light", script)
+
+    def test_arena_capture_rejects_render_rate_above_physics_rate_before_start(self):
+        with self.assertRaisesRegex(ValueError, "不能高于物理频率"):
+            ArenaTeleopCommandBuilder.build_arena_capture(
+                "/workspace/MRS_ROBOT_sim/arena_benchmark",
+                render_hz=60,
+                physics_hz=30,
+            )
+
+    def test_remote_arena_preflight_checks_target_paths_without_launching_kit(self):
+        command = ArenaTeleopCommandBuilder.build_preflight(
+            arena_root="/home/robot/MRS_ROBOT_sim/arena_benchmark",
+            python_path="/home/robot/.venv/arena/bin/python",
+            remote_profile={"host": "100.100.2.20", "user": "robot", "port": 22},
+        )
+
+        self.assertEqual(command.program, "ssh")
+        self.assertIn("-T", command.arguments)
+        remote_script = shlex.split(command.arguments[-1])[2]
+        self.assertIn("test -f scripts/teleop_vr_openflex.py", remote_script)
+        self.assertIn("test -x /home/robot/.venv/arena/bin/python", remote_script)
+        self.assertIn("import isaaclab.app", remote_script)
+        self.assertNotIn("run_native_isaac.sh scripts/teleop_vr_openflex.py", remote_script)
+
+    def test_arena_capture_command_passes_the_selected_task_yaml(self):
+        task_yaml = "/workspace/Arena configs/robolab/tasks/banana_in_bowl.yaml"
+
+        command = ArenaTeleopCommandBuilder.build_arena_capture(
+            "/workspace/MRS_ROBOT_sim/arena_benchmark",
+            task_yaml_path=task_yaml,
+        )
+
+        self.assertIn("--task-yaml", command.arguments[-1])
+        self.assertIn(shlex.quote(task_yaml), command.arguments[-1])
+
+    def test_arena_capture_command_loads_a_selected_scene_without_a_task(self):
+        scene_yaml = "/workspace/Arena configs/robolab/scenes/banana_bowl.yaml"
+
+        command = ArenaTeleopCommandBuilder.build_arena_capture(
+            "/workspace/MRS_ROBOT_sim/arena_benchmark",
+            scene_yaml_path=scene_yaml,
+        )
+
+        self.assertIn("--scene-yaml", command.arguments[-1])
+        self.assertIn(shlex.quote(scene_yaml), command.arguments[-1])
+        self.assertNotIn("--task-yaml", command.arguments[-1])
+
+    def test_simulation_video_forwarder_command_streams_only_selected_camera_topics(self):
+        command = SimulationTaskCommandBuilder.build_video_forwarders(
+            self.config, ("head", "right")
+        )
+        script = shlex.split(command.arguments[-1])[-1]
+
+        self.assertEqual(command.program, "ssh")
+        self.assertIn("-tt", command.arguments)
+        self.assertIn("/cam_head/color/image", script)
+        self.assertIn("udp_port:=5600", script)
+        self.assertIn("/cam_right/color/image", script)
+        self.assertIn("udp_port:=5602", script)
+        self.assertNotIn("/cam_left/color/image", script)
+        self.assertNotIn("/cam_base/color/image", script)
+        self.assertIn("openarmx_head_vision_h264", script)
+        self.assertIn('FORWARDER_EXECUTABLE="$FORWARDER_PREFIX/lib/openarmx_head_vision_h264/vr_video_forwarder"', script)
+        self.assertIn('"$FORWARDER_EXECUTABLE" --ros-args', script)
+        self.assertNotIn("ros2 run openarmx_head_vision_h264", script)
+        self.assertIn("视频接收端", script)
+        self.assertIn("hostname -I", script)
+        self.assertIn("awk '{print \"  \" $4 \" dev \" $2}'", script)
+        self.assertIn("source /home/1024201092WYH/Robot/openflex_ws/install/setup.bash", script)
+        self.assertNotIn("openflex_all/openflex_ws/install/setup.bash", script)
+        self.assertIn("http://127.0.0.1:8086/v1/sensors", script)
+        self.assertIn("ros2 topic echo --once", script)
+        self.assertIn("wait -n", script)
+        self.assertIn("trap 'stop_forwarders; exit 130' INT TERM", script)
+
+        syntax = subprocess.run(
+            ["bash", "-n"], input=script, text=True, capture_output=True, check=False
+        )
+        self.assertEqual(syntax.returncode, 0, syntax.stderr)
+
+    def test_simulation_video_forwarder_rejects_empty_or_unknown_camera_selection(self):
+        for cameras in ((), ("depth",)):
+            with self.subTest(cameras=cameras):
+                with self.assertRaisesRegex(ValueError, "相机"):
+                    SimulationTaskCommandBuilder.build_video_forwarders(self.config, cameras)
+
+    def test_arena_capture_command_uses_selected_python_environment(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            arena_root = Path(temp_dir) / "Arena project"
+            scripts = arena_root / "scripts"
+            scripts.mkdir(parents=True)
+            (scripts / "teleop_vr_openflex.py").touch()
+            launcher = scripts / "run_native_isaac.sh"
+            launcher.write_text('#!/usr/bin/env bash\nprintf "%s\\n" "$MRS_ARENA_PYTHON"\n')
+            launcher.chmod(0o755)
+            python_path = "/opt/Isaac Sim/bin/python with spaces"
+
+            command = ArenaTeleopCommandBuilder.build_arena_capture(
+                str(arena_root), device="cuda:0", python_path=python_path
+            )
+            result = subprocess.run(
+                ["/bin/bash", "-c", command.arguments[-1]],
+                text=True,
+                capture_output=True,
+                check=False,
+            )
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.strip(), python_path)
+
+    def test_arena_ros_bridge_command_builds_only_vr_relay_not_robot_bringup(self):
+        command = ArenaTeleopCommandBuilder.build_ros_bridge(
+            "/workspace/MRS_ROBOT_arena",
+            "/workspace/openflex_ws/install/setup.bash",
+            ros_setup="/machine/ros/setup.bash",
+        )
+        script = command.arguments[-1]
+
+        self.assertEqual(command.program, "/usr/bin/setsid")
+        self.assertIn("source /machine/ros/setup.bash", script)
+        self.assertIn("source /workspace/openflex_ws/install/setup.bash", script)
+        self.assertIn("colcon build --base-paths integrations/ros2/mrs_robot_arena_bridge", script)
+        self.assertIn("sim_runtime/teleoperation/src", script)
+        self.assertIn("exec ros2 launch mrs_robot_arena_bridge arena_vr_teleop.launch.py", script)
+        self.assertNotIn("bringup", script.lower())
+        result = subprocess.run(["bash", "-n"], input=script, text=True, capture_output=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_arena_ros_bridge_exposes_ros_only_on_localhost_in_selected_domain(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            arena_root = Path(temp_dir) / "Arena project"
+            bridge_source = arena_root / "integrations/ros2/mrs_robot_arena_bridge"
+            bridge_source.mkdir(parents=True)
+            ros_setup = Path(temp_dir) / "ros setup.bash"
+            openflex_setup = Path(temp_dir) / "openflex setup.bash"
+            ros_setup.touch()
+            openflex_setup.touch()
+            (arena_root / "integrations/ros2/install").mkdir(parents=True)
+            (arena_root / "integrations/ros2/install/setup.bash").touch()
+            fake_bin = Path(temp_dir) / "bin"
+            fake_bin.mkdir()
+            fake_colcon = fake_bin / "colcon"
+            fake_colcon.write_text("#!/bin/sh\nexit 0\n")
+            fake_colcon.chmod(0o755)
+            fake_ros2 = fake_bin / "ros2"
+            fake_ros2.write_text(
+                "#!/bin/sh\nprintf '%s:%s' \"$ROS_DOMAIN_ID\" \"$ROS_LOCALHOST_ONLY\"\n"
+            )
+            fake_ros2.chmod(0o755)
+
+            command = ArenaTeleopCommandBuilder.build_ros_bridge(
+                str(arena_root),
+                str(openflex_setup),
+                ros_setup=str(ros_setup),
+                ros_domain_id=222,
+            )
+            environment = dict(__import__("os").environ, PATH=f"{fake_bin}:/usr/bin:/bin")
+            result = subprocess.run(
+                [command.program, *command.arguments],
+                text=True,
+                capture_output=True,
+                env=environment,
+                check=False,
+            )
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "222:1")
+
     def test_vr_teleop_is_a_separate_long_running_simulation_ros_task(self):
         command = SimulationTaskCommandBuilder.build_vr_teleop(self.config)
 
@@ -58,6 +332,28 @@ class SimulationTaskCommandBuilderTest(unittest.TestCase):
         self.assertIn("ROS PC IP Address", command.arguments[-1])
         self.assertIn("5100/UDP", command.arguments[-1])
         self.assertIn("ROS_DOMAIN_ID=49", command.arguments[-1])
+
+    def test_simulated_vr_starts_the_real_isaac_teleop_stack_with_local_synthetic_input(self):
+        command = SimulationTaskCommandBuilder.build_simulated_vr(self.config)
+        script = command.arguments[-1]
+
+        self.assertEqual(command.program, "ssh")
+        self.assertIn("-tt", command.arguments)
+        self.assertIn("ros2 launch openflex_isaac_bringup vr_teleop.launch.py", script)
+        self.assertIn("listen_address:=127.0.0.1", script)
+        self.assertIn("stop_existing_vr:=false", script)
+        self.assertIn("simulated_vr_input.py", script)
+        self.assertEqual(
+            script.count("ros2 node list --no-daemon --spin-time 2"),
+            2,
+            "simulated VR duplicate detection and readiness must bypass stale ROS CLI daemons",
+        )
+        self.assertIn("/openarmx_teleop_vr_node", script)
+        self.assertIn("/openarmx_head_teleop_vr_pico_node", script)
+        syntax = subprocess.run(
+            ["bash", "-n"], input=script, text=True, capture_output=True, check=False
+        )
+        self.assertEqual(syntax.returncode, 0, syntax.stderr)
 
     def test_record_preflight_checks_sensor_and_teleop_topics_on_the_target(self):
         command = SimulationTaskCommandBuilder.build_record_preflight(
@@ -89,6 +385,65 @@ class SimulationTaskCommandBuilderTest(unittest.TestCase):
         self.assertIn("camera_head", script)
         self.assertIn("传感器未创建", script)
 
+    def test_record_preflight_supports_selected_cameras_tactile_and_runtime_schema(self):
+        payload = base64.b64encode(b"schema: runtime\n").decode("ascii")
+        command = SimulationTaskCommandBuilder.build_record_preflight(
+            self.config,
+            schema_path="/remote/schema.yaml",
+            camera_path="/remote/camera.yaml",
+            camera_topics=(
+                "/cam_head/color/image",
+            ),
+            sensor_ids=("camera_head",),
+            additional_topics=("/tactile/l_l_inner/frame",),
+            runtime_files=(("/remote/.cache/runtime.yaml", payload),),
+            require_lio=False,
+        )
+        script = shlex.split(command.arguments[-1])[-1]
+
+        self.assertIn("/cam_head/color/image", script)
+        self.assertIn("/tactile/l_l_inner/frame", script)
+        self.assertIn("/remote/.cache/runtime.yaml", script)
+        self.assertIn("base64 --decode", script)
+        self.assertIn("camera_head", script)
+        self.assertNotIn("/cam_left/color/image", script)
+        self.assertNotIn("/fastlio2/lio_odom", script)
+        self.assertIn("/joint_states", script)
+        self.assertIn("/pico_left_controller/pose", script)
+        self.assertIn("lerobot_record_openflex.py", script)
+        self.assertNotIn("camera_left", script)
+
+    def test_record_preflight_bypasses_stale_ros_cli_daemon_for_live_topic_discovery(self):
+        checks = "\n".join(
+            SimulationTaskCommandBuilder._topic_checks(("/joint_states",))
+        )
+
+        self.assertIn("ros2 topic list --no-daemon", checks)
+        self.assertIn(
+            'ros2 topic info --no-daemon --spin-time 2 "$REQUIRED_TOPIC"', checks
+        )
+
+    def test_record_command_includes_selected_tactile_config_and_materializes_it_remotely(self):
+        payload = base64.b64encode(b"sensors: {}\n").decode("ascii")
+        command = SimulationTaskCommandBuilder.build_record(
+            self.config,
+            schema_path="/remote/schema.yaml",
+            camera_path="/remote/camera.yaml",
+            dataset_repo_id="owner/tactile_data",
+            dataset_path="/remote/datasets/tactile_data",
+            task="tactile grasp",
+            episodes=1,
+            fps=10,
+            episode_time_s=10,
+            reset_time_s=5,
+            tactile_config_path="/remote/.cache/tactile.yaml",
+            runtime_files=(("/remote/.cache/tactile.yaml", payload),),
+        )
+        script = shlex.split(command.arguments[-1])[-1]
+
+        self.assertIn("--robot.tactile_config=/remote/.cache/tactile.yaml", script)
+        self.assertIn("base64 --decode > /remote/.cache/tactile.yaml", script)
+
     def test_topic_preflight_requires_a_live_publisher_not_just_a_graph_name(self):
         checks = SimulationTaskCommandBuilder._topic_checks(("/joint_states",))
         script = "\n".join(checks)
@@ -96,14 +451,88 @@ class SimulationTaskCommandBuilderTest(unittest.TestCase):
         self.assertIn("ros2 topic info", script)
         self.assertIn("Publisher count:", script)
 
+    def _run_topic_check_with_publisher_after(self, ready_after):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            fake_bin = Path(temp_dir) / "bin"
+            fake_bin.mkdir()
+            fake_ros2 = fake_bin / "ros2"
+            fake_ros2.write_text(
+                "#!/usr/bin/env bash\n"
+                "if [ \"$1\" = topic ] && [ \"$2\" = list ]; then\n"
+                "  printf '%s\\n' /joint_states\n"
+                "  exit 0\n"
+                "fi\n"
+                "if [ \"$1\" = topic ] && [ \"$2\" = info ]; then\n"
+                "  attempt=0\n"
+                "  if [ -f \"$ROS2_INFO_ATTEMPTS\" ]; then\n"
+                "    attempt=$(<\"$ROS2_INFO_ATTEMPTS\")\n"
+                "  fi\n"
+                "  attempt=$((attempt + 1))\n"
+                "  printf '%s' \"$attempt\" > \"$ROS2_INFO_ATTEMPTS\"\n"
+                "  publisher_count=0\n"
+                "  if [ \"$attempt\" -ge \"$ROS2_READY_AFTER\" ]; then\n"
+                "    publisher_count=1\n"
+                "  fi\n"
+                "  printf 'Type: sensor_msgs/msg/JointState\\nPublisher count: %s\\nSubscription count: 0\\n' \"$publisher_count\"\n"
+                "  exit 0\n"
+                "fi\n"
+                "exit 2\n",
+                encoding="utf-8",
+            )
+            fake_ros2.chmod(0o755)
+            attempts_path = Path(temp_dir) / "info_attempts"
+            script = "\n".join((
+                "set -e",
+                *SimulationTaskCommandBuilder._topic_checks(("/joint_states",)),
+                "printf '%s\\n' TOPIC_CHECK_OK",
+            ))
+            environment = dict(
+                __import__("os").environ,
+                PATH=f"{fake_bin}:/usr/bin:/bin",
+                ROS2_INFO_ATTEMPTS=str(attempts_path),
+                ROS2_READY_AFTER=str(ready_after),
+            )
+            result = subprocess.run(
+                ["/bin/bash", "-c", script],
+                text=True,
+                capture_output=True,
+                env=environment,
+                check=False,
+            )
+            attempts = int(attempts_path.read_text(encoding="utf-8"))
+
+        return result, attempts
+
+    def test_topic_preflight_retries_a_transient_empty_publisher_count(self):
+        result, attempts = self._run_topic_check_with_publisher_after(2)
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("TOPIC_CHECK_OK", result.stdout)
+        self.assertEqual(attempts, 2)
+
+    def test_topic_preflight_stops_after_bounded_publisher_discovery_retries(self):
+        result, attempts = self._run_topic_check_with_publisher_after(100)
+
+        self.assertEqual(result.returncode, 8, result.stdout + result.stderr)
+        self.assertIn("/joint_states (无发布者)", result.stdout + result.stderr)
+        self.assertGreater(attempts, 1)
+        self.assertLessEqual(attempts, 12)
+
     def test_live_topic_probe_is_bounded_and_checks_topics_in_small_parallel_batches(self):
         script = "\n".join(SimulationTaskCommandBuilder._live_topic_checks((
             "/joint_states", "/pico_left_controller/pose", "/cmd_vel",
         )))
 
         self.assertIn("xargs -P 4 -n 1 sh -c", script)
-        self.assertIn('timeout 3s ros2 topic echo --once "$0"', script)
+        self.assertIn('timeout 8s ros2 topic echo --once "$0"', script)
         self.assertIn('MISSING_LIVE_STREAMS="$(printf', script)
+
+    def test_live_topic_probe_allows_slow_simulated_camera_streams_to_warm_up(self):
+        script = "\n".join(SimulationTaskCommandBuilder._live_topic_checks((
+            "/cam_head/color/image", "/cam_left/color/image",
+        )))
+
+        self.assertIn('timeout 8s ros2 topic echo --once "$0"', script)
 
     def test_record_preflight_remote_script_has_valid_bash_syntax(self):
         command = SimulationTaskCommandBuilder.build_record_preflight(
@@ -124,7 +553,7 @@ class SimulationTaskCommandBuilderTest(unittest.TestCase):
         )
         script = shlex.split(command.arguments[-1])[-1]
 
-        self.assertIn("timeout 3s ros2 topic echo --once", script)
+        self.assertIn("timeout 8s ros2 topic echo --once", script)
         self.assertIn("/pico_left_controller/pose", script)
         self.assertIn("/pico_right_controller/pose", script)
         self.assertIn("Pico 位姿和机器人动作命令", script)
@@ -203,6 +632,51 @@ class SimulationTaskCommandBuilderTest(unittest.TestCase):
         self.assertIn("if [ -e", script)
         self.assertNotIn("rm -rf", script)
         self.assertNotIn("shutil.rmtree", script)
+
+    def test_record_builder_accepts_environment_assets_for_episode_resets(self):
+        self.assertIn(
+            "environment_reset_assets",
+            inspect.signature(SimulationTaskCommandBuilder.build_record).parameters,
+            "the selected task's reset variation must reach the LeRobot robot config",
+        )
+
+    @unittest.skipUnless(
+        "environment_reset_assets" in inspect.signature(
+            SimulationTaskCommandBuilder.build_record
+        ).parameters,
+        "record builder does not accept environment reset assets yet",
+    )
+    def test_record_command_passes_reset_assets_to_robot_episode_hook(self):
+        assets = [{
+            "usd_path": "/home/robot/MRS_ROBOT_sim/sim_runtime/assets/environments/openflex_pick_cube.usda",
+            "prim_name": "MRS_TargetCube",
+            "pose": {"x": 0.45, "y": 0.0, "z": 0.78},
+            "randomization": {
+                "enabled": True,
+                "x_m": [0.25, 0.65],
+                "y_m": [-0.25, 0.25],
+                "yaw_deg": [-180, 180],
+            },
+        }]
+        command = SimulationTaskCommandBuilder.build_record(
+            self.config,
+            schema_path="/home/robot/schema.yaml",
+            camera_path="/home/robot/cameras.yaml",
+            dataset_repo_id="robot/cube_reset",
+            dataset_path="/home/robot/datasets/cube_reset",
+            task="Pick up the cube",
+            episodes=2,
+            fps=15,
+            episode_time_s=20,
+            reset_time_s=5,
+            environment_reset_assets=assets,
+        )
+        script = shlex.split(command.arguments[-1])[-1]
+
+        self.assertIn("--robot.environment_reset_assets=", script)
+        self.assertIn("MRS_TargetCube", script)
+        self.assertIn("/home/robot/MRS_ROBOT_sim/sim_runtime/assets/environments/openflex_pick_cube.usda", script)
+        self.assertIn("--robot.environment_reset_api_url=http://127.0.0.1:8085", script)
 
     def test_inference_command_runs_checkpoint_on_sim_host_and_saves_eval_data(self):
         command = SimulationTaskCommandBuilder.build_inference(
@@ -360,6 +834,7 @@ class FakeProcess:
         self.readyReadStandardOutput = FakeSignal()
         self.finished = FakeSignal()
         self.errorOccurred = FakeSignal()
+        self.started = FakeSignal()
         self._state = QProcess.NotRunning
         self.program = ""
         self.arguments = []
@@ -384,6 +859,7 @@ class FakeProcess:
         from PySide6.QtCore import QProcess
 
         self._state = QProcess.Running
+        self.started.emit()
 
     def state(self):
         return self._state
@@ -442,6 +918,61 @@ class SimulationTaskRunnerTest(unittest.TestCase):
         self.runner.stop()
 
         self.assertEqual(self.process.writes, [b"\x03"])
+
+    def test_runner_can_start_managed_local_command_without_simulation_ssh_config(self):
+        command = ArenaTeleopCommandBuilder.build_arena_capture("/workspace/MRS_ROBOT_arena")
+
+        self.runner.start_local(command, "/workspace/MRS_ROBOT_arena")
+
+        self.assertTrue(self.runner.is_running)
+        self.assertIs(self.runner.process, self.process)
+        self.assertEqual(self.process.program, command.program)
+        self.assertEqual(self.process.arguments, command.arguments)
+
+    def test_arena_runner_reports_starting_then_running_after_process_start(self):
+        self.runner.report_starting = True
+        states = []
+        self.runner.state_changed.connect(states.append)
+        command = ArenaTeleopCommandBuilder.build_arena_capture("/workspace/Arena")
+
+        self.runner.start_local(command, "/workspace/Arena")
+
+        self.assertEqual(states, ["starting", "running"])
+
+    def test_runner_can_manage_a_remote_arena_ssh_process_with_interrupt_stop(self):
+        command = ArenaTeleopCommandBuilder.build_arena_capture(
+            "/home/robot/arena",
+            record_dir="/data/arena/hdf5",
+            remote_profile={"host": "100.100.2.20", "user": "robot", "port": 22},
+            arena_client_address="100.100.2.81",
+        )
+
+        self.runner.start_remote(command)
+        self.runner.stop()
+
+        self.assertTrue(self.runner.is_running)
+        self.assertEqual(self.process.program, "ssh")
+        self.assertEqual(self.process.writes, [b"\x03"])
+
+    def test_local_stop_signals_launcher_only_for_graceful_child_shutdown(self):
+        command = ArenaTeleopCommandBuilder.build_ros_bridge(
+            "/workspace/MRS_ROBOT_arena",
+            "/workspace/openflex_ws/install/setup.bash",
+            ros_setup="/machine/ros/setup.bash",
+        )
+        self.runner.start_local(command, "/workspace/MRS_ROBOT_arena")
+
+        with (
+            patch("openflex_gui.simulation_tasks.os.kill") as kill,
+            patch("openflex_gui.simulation_tasks.os.killpg") as killpg,
+            patch("openflex_gui.simulation_tasks.os.getpgid") as getpgid,
+            patch("openflex_gui.simulation_tasks.QTimer.singleShot"),
+        ):
+            self.runner.stop()
+
+        kill.assert_called_once_with(12345, signal.SIGINT)
+        killpg.assert_not_called()
+        getpgid.assert_not_called()
 
     def test_runner_clears_process_after_remote_task_finishes(self):
         from PySide6.QtCore import QProcess

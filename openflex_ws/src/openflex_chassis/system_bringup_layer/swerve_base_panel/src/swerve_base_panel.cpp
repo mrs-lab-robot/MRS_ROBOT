@@ -507,7 +507,10 @@ void SwerveBasePanel::onCommandTimer()
 void SwerveBasePanel::onRosSpinTimer()
 {
   if (node_ != nullptr) {
-    rclcpp::spin_some(node_);
+    const auto context = node_->get_node_base_interface()->get_context();
+    if (context != nullptr && context->is_valid()) {
+      rclcpp::spin_some(node_);
+    }
   }
 }
 

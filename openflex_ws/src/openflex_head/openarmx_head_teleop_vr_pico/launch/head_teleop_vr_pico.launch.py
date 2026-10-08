@@ -41,7 +41,7 @@ def generate_launch_description():
         DeclareLaunchArgument('startup_home_enabled', default_value='true'),
         DeclareLaunchArgument('startup_home_step_deg', default_value='1.0'),
         DeclareLaunchArgument('startup_home_tolerance_deg', default_value='1.0'),
-        DeclareLaunchArgument('head_pose_timeout_sec', default_value='0.3'),
+        DeclareLaunchArgument('head_pose_timeout_sec', default_value='1.0'),
         DeclareLaunchArgument('publish_visualization_tf', default_value='false'),
 
         Node(

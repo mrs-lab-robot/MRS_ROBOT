@@ -7,6 +7,7 @@
 #include <functional>
 #include <mutex>
 #include <string>
+#include <vector>
 
 #include <QDialog>
 #include <QFrame>
@@ -24,6 +25,7 @@
 #include "rclcpp/rclcpp.hpp"
 #include "rclcpp/parameter_client.hpp"
 #include "lift_slide_msgs/msg/motor_status.hpp"
+#include "sensor_msgs/msg/joint_state.hpp"
 #include "std_msgs/msg/float64.hpp"
 #include "std_msgs/msg/float64_multi_array.hpp"
 #include "std_msgs/msg/string.hpp"
@@ -147,7 +149,6 @@ private Q_SLOTS:
 private:
   void setupUi();
   void setupRos();
-  void ensureFloatingWindow();
   void postToUi(std::function<void()> fn);
   void resetManualMotionState();
   void requestHoming(HomingAction action);
@@ -166,11 +167,13 @@ private:
   void driverHomingStateCallback(const std_msgs::msg::String::SharedPtr msg);
   void driverLimitSwitchStateCallback(const std_msgs::msg::String::SharedPtr msg);
   void motorStatusCallback(const lift_slide_msgs::msg::MotorStatus::SharedPtr msg);
+  void jointStatesCallback(const sensor_msgs::msg::JointState::SharedPtr msg);
 
   rclcpp::Node::SharedPtr node_;
   rclcpp::Subscription<std_msgs::msg::String>::SharedPtr driver_homing_state_sub_;
   rclcpp::Subscription<std_msgs::msg::String>::SharedPtr limit_switch_state_sub_;
   rclcpp::Subscription<lift_slide_msgs::msg::MotorStatus>::SharedPtr motor_status_sub_;
+  rclcpp::Subscription<sensor_msgs::msg::JointState>::SharedPtr joint_states_sub_;
   rclcpp::Publisher<std_msgs::msg::Float64>::SharedPtr speed_cmd_pub_;
   rclcpp::Publisher<std_msgs::msg::Float64MultiArray>::SharedPtr manual_step_pub_;
   rclcpp::Publisher<std_msgs::msg::Float64>::SharedPtr manual_jog_pub_;
@@ -239,8 +242,11 @@ private:
   std::atomic<bool> joint_valid_{false};
 
   std::string joint_name_{"lift_joint"};
+  std::string joint_states_topic_{"/joint_states"};
+  bool simulation_mode_{false};
   double display_min_height_{-0.750};
   double display_max_height_{0.400};
+  std::vector<QWidget *> hardware_only_widgets_;
 
   std::atomic<bool> limit_switch_online_{false};
   bool limit_home_{false};
@@ -269,8 +275,6 @@ private:
   std::chrono::steady_clock::time_point last_joint_update_time_;
   std::chrono::steady_clock::time_point last_motion_update_time_;
 
-  bool floating_window_applied_{false};
-  int floating_window_retry_count_{0};
 };
 
 }  // namespace lift_slide_panel

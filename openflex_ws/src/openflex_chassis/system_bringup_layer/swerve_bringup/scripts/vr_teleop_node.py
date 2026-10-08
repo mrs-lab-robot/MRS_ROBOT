@@ -556,7 +556,7 @@ def main(args=None):
     try:
         rclpy.spin(node)
     except (KeyboardInterrupt, rclpy.executors.ExternalShutdownException):
-        node.get_logger().info('Keyboard interrupt - shutting down')
+        print('Keyboard interrupt - shutting down', flush=True)
     finally:
         # 停止底盘
         try:

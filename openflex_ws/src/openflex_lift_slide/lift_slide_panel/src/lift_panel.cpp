@@ -2,13 +2,14 @@
 
 #include <algorithm>
 #include <array>
+#include <cctype>
 #include <cmath>
+#include <cstdlib>
 #include <exception>
 #include <string>
 
 #include <pluginlib/class_list_macros.hpp>
 #include <QDialog>
-#include <QDockWidget>
 #include <QMessageBox>
 #include <QScrollArea>
 #include <QMetaObject>
@@ -64,6 +65,24 @@ QString homingActionText(HomingAction action)
     default:
       return QStringLiteral("回零");
   }
+}
+
+bool environmentBool(const char * value, bool fallback)
+{
+  if (value == nullptr) {
+    return fallback;
+  }
+  std::string normalized(value);
+  std::transform(
+    normalized.begin(), normalized.end(), normalized.begin(),
+    [](unsigned char character) {return static_cast<char>(std::tolower(character));});
+  if (normalized == "1" || normalized == "true" || normalized == "yes" || normalized == "on") {
+    return true;
+  }
+  if (normalized == "0" || normalized == "false" || normalized == "no" || normalized == "off") {
+    return false;
+  }
+  return fallback;
 }
 }  // namespace
 
@@ -130,7 +149,6 @@ void LiftPanel::onInitialize()
   repeat_move_timer_ = new QTimer(this);
   connect(repeat_move_timer_, &QTimer::timeout, this, &LiftPanel::onRepeatMove);
 
-  QTimer::singleShot(0, this, [this]() { ensureFloatingWindow(); });
 }
 
 void LiftPanel::setupUi()
@@ -199,6 +217,8 @@ void LiftPanel::setupUi()
   sep->setStyleSheet("color:#CCC;font-size:11px;");
   title_bar->addWidget(sep);
   title_bar->addWidget(drive_status_indicator_);
+  hardware_only_widgets_.push_back(sep);
+  hardware_only_widgets_.push_back(drive_status_indicator_);
   root->addLayout(title_bar);
 
   // ─── Separator ───
@@ -252,7 +272,10 @@ void LiftPanel::setupUi()
   zero_state_label_ = new QLabel(QStringLiteral("零点:未设置"));
   zero_state_label_->setStyleSheet("font-size:11px;font-weight:bold;color:#888;");
   lamp_bar->addWidget(zero_state_label_);
-  root->addLayout(lamp_bar);
+  auto * lamp_bar_widget = new QWidget();
+  lamp_bar_widget->setLayout(lamp_bar);
+  root->addWidget(lamp_bar_widget);
+  hardware_only_widgets_.push_back(lamp_bar_widget);
 
   // ─── Separator ───
   auto * line2 = new QFrame();
@@ -260,6 +283,7 @@ void LiftPanel::setupUi()
   line2->setStyleSheet("color:#E0E0E0;");
   line2->setFixedHeight(1);
   root->addWidget(line2);
+  hardware_only_widgets_.push_back(line2);
 
   // ─── Drive control row ───
   auto * drive_row = new QHBoxLayout();
@@ -285,7 +309,10 @@ void LiftPanel::setupUi()
   drive_row->addWidget(reset_button_);
   drive_row->addStretch();
   drive_row->addWidget(drive_state_label_);
-  root->addLayout(drive_row);
+  auto * drive_row_widget = new QWidget();
+  drive_row_widget->setLayout(drive_row);
+  root->addWidget(drive_row_widget);
+  hardware_only_widgets_.push_back(drive_row_widget);
 
   // ─── Speed display + gear button ───
   auto * speed_row = new QHBoxLayout();
@@ -308,12 +335,14 @@ void LiftPanel::setupUi()
   auto * dir_row = new QHBoxLayout();
   dir_row->setSpacing(6);
   up_button_ = new QPushButton(QStringLiteral("\u25B2 上移"));
+  up_button_->setObjectName("liftUpButton");
   up_button_->setStyleSheet(
     "QPushButton{background:#059669;color:white;font-weight:bold;border:none;"
     "border-radius:6px;padding:12px 0;font-size:13px;}"
     "QPushButton:hover{background:#047857;}"
     "QPushButton:disabled{background:#E5E7EB;color:#9CA3AF;}");
   down_button_ = new QPushButton(QStringLiteral("\u25BC 下移"));
+  down_button_->setObjectName("liftDownButton");
   down_button_->setStyleSheet(
     "QPushButton{background:#059669;color:white;font-weight:bold;border:none;"
     "border-radius:6px;padding:12px 0;font-size:13px;}"
@@ -329,6 +358,7 @@ void LiftPanel::setupUi()
   line3->setStyleSheet("color:#E0E0E0;");
   line3->setFixedHeight(1);
   root->addWidget(line3);
+  hardware_only_widgets_.push_back(line3);
 
   // ─── Homing row (compact) ───
   auto * homing_row = new QHBoxLayout();
@@ -354,7 +384,10 @@ void LiftPanel::setupUi()
   homing_row->addWidget(return_home_button_);
   homing_row->addWidget(stop_homing_button_);
   homing_row->addStretch();
-  root->addLayout(homing_row);
+  auto * homing_row_widget = new QWidget();
+  homing_row_widget->setLayout(homing_row);
+  root->addWidget(homing_row_widget);
+  hardware_only_widgets_.push_back(homing_row_widget);
 
   // ─── Detail / feedback label ───
   detail_label_ = new QLabel(QStringLiteral("就绪"));
@@ -374,6 +407,7 @@ void LiftPanel::setupUi()
     "QPushButton:pressed{background:#991B1B;}"
     "QPushButton:disabled{background:#E5E7EB;color:#9CA3AF;border-color:#E5E7EB;}");
   root->addWidget(estop_button_);
+  hardware_only_widgets_.push_back(estop_button_);
 
   // ─── Scroll wrapper ───
   auto * content = new QWidget();
@@ -431,76 +465,70 @@ void LiftPanel::setupRos()
     "lift_slide_panel",
     rclcpp::NodeOptions().use_global_arguments(true));
 
-  node_->declare_parameter<double>("pos_min", -0.750);
-  node_->declare_parameter<double>("pos_max", 0.400);
+  node_->declare_parameter<bool>(
+    "simulation_mode",
+    environmentBool(std::getenv("OPENFLEX_LIFT_SIMULATION_MODE"), false));
+  simulation_mode_ = node_->get_parameter("simulation_mode").as_bool();
+  const char * joint_topic_env = std::getenv("OPENFLEX_LIFT_JOINT_STATES_TOPIC");
+  const std::string joint_topic_default =
+    joint_topic_env != nullptr && joint_topic_env[0] != '\0' ? joint_topic_env : "/joint_states";
+  node_->declare_parameter<std::string>("joint_states_topic", joint_topic_default);
+  joint_states_topic_ = node_->get_parameter("joint_states_topic").as_string();
+  node_->declare_parameter<double>("pos_min", simulation_mode_ ? -0.65 : -0.750);
+  node_->declare_parameter<double>("pos_max", simulation_mode_ ? 0.30 : 0.400);
   display_min_height_ = node_->get_parameter("pos_min").as_double();
   display_max_height_ = node_->get_parameter("pos_max").as_double();
 
-  // 创建速度命令发布器（发布到 lift_state_controller 的速度话题）
-  speed_cmd_pub_ = node_->create_publisher<std_msgs::msg::Float64>(
-    "/lift_state_controller/profile_speed_cmd",
-    rclcpp::SystemDefaultsQoS());
+  if (simulation_mode_) {
+    for (auto * widget : hardware_only_widgets_) {
+      if (widget != nullptr) {
+        widget->hide();
+      }
+    }
+    drive_enabled_known_ = true;
+    drive_enabled_ = true;
+    limit_switch_online_.store(false);
+    joint_states_sub_ = node_->create_subscription<sensor_msgs::msg::JointState>(
+      joint_states_topic_,
+      rclcpp::SensorDataQoS(),
+      std::bind(&LiftPanel::jointStatesCallback, this, std::placeholders::_1));
+  } else {
+    // 真机面板保留驱动使能、限位、回零及急停语义。
+    speed_cmd_pub_ = node_->create_publisher<std_msgs::msg::Float64>(
+      "/lift_state_controller/profile_speed_cmd",
+      rclcpp::SystemDefaultsQoS());
 
-  driver_homing_state_sub_ = node_->create_subscription<std_msgs::msg::String>(
-    "/lift_slide_driver/homing_state",
-    rclcpp::QoS(1).reliable(),
-    std::bind(&LiftPanel::driverHomingStateCallback, this, std::placeholders::_1));
+    driver_homing_state_sub_ = node_->create_subscription<std_msgs::msg::String>(
+      "/lift_slide_driver/homing_state",
+      rclcpp::QoS(1).reliable(),
+      std::bind(&LiftPanel::driverHomingStateCallback, this, std::placeholders::_1));
 
-  limit_switch_state_sub_ = node_->create_subscription<std_msgs::msg::String>(
-    "/lift_slide_driver/limit_switch_state",
-    rclcpp::QoS(1).reliable(),
-    std::bind(&LiftPanel::driverLimitSwitchStateCallback, this, std::placeholders::_1));
+    limit_switch_state_sub_ = node_->create_subscription<std_msgs::msg::String>(
+      "/lift_slide_driver/limit_switch_state",
+      rclcpp::QoS(1).reliable(),
+      std::bind(&LiftPanel::driverLimitSwitchStateCallback, this, std::placeholders::_1));
 
-  motor_status_sub_ = node_->create_subscription<lift_slide_msgs::msg::MotorStatus>(
-    "/lift_slide_driver/motor_status",
-    rclcpp::SensorDataQoS(),
-    std::bind(&LiftPanel::motorStatusCallback, this, std::placeholders::_1));
+    motor_status_sub_ = node_->create_subscription<lift_slide_msgs::msg::MotorStatus>(
+      "/lift_slide_driver/motor_status",
+      rclcpp::SensorDataQoS(),
+      std::bind(&LiftPanel::motorStatusCallback, this, std::placeholders::_1));
 
-  start_homing_client_ = node_->create_client<std_srvs::srv::Trigger>(
-    "/lift_slide_driver/start_homing");
-  return_home_client_ = node_->create_client<std_srvs::srv::Trigger>(
-    "/lift_slide_driver/return_home");
-  enable_client_ = node_->create_client<std_srvs::srv::Trigger>(
-    "/lift_slide_driver/enable");
-  quick_stop_client_ = node_->create_client<std_srvs::srv::Trigger>(
-    "/lift_slide_driver/quick_stop");
+    start_homing_client_ = node_->create_client<std_srvs::srv::Trigger>(
+      "/lift_slide_driver/start_homing");
+    return_home_client_ = node_->create_client<std_srvs::srv::Trigger>(
+      "/lift_slide_driver/return_home");
+    enable_client_ = node_->create_client<std_srvs::srv::Trigger>(
+      "/lift_slide_driver/enable");
+    quick_stop_client_ = node_->create_client<std_srvs::srv::Trigger>(
+      "/lift_slide_driver/quick_stop");
+  }
+
   manual_step_pub_ = node_->create_publisher<std_msgs::msg::Float64MultiArray>(
     "/lift_manual_position_controller/step_command", rclcpp::SystemDefaultsQoS());
   manual_jog_pub_ = node_->create_publisher<std_msgs::msg::Float64>(
     "/lift_manual_position_controller/jog_command", rclcpp::SystemDefaultsQoS());
 
   last_joint_update_time_ = std::chrono::steady_clock::now();
-}
-
-void LiftPanel::ensureFloatingWindow()
-{
-  if (floating_window_applied_) {
-    return;
-  }
-
-  QWidget * parent_widget = this;
-  QDockWidget * dock_widget = nullptr;
-  while (parent_widget != nullptr) {
-    dock_widget = qobject_cast<QDockWidget *>(parent_widget);
-    if (dock_widget != nullptr) {
-      break;
-    }
-    parent_widget = parent_widget->parentWidget();
-  }
-
-  if (dock_widget == nullptr) {
-    if (floating_window_retry_count_ < 20) {
-      ++floating_window_retry_count_;
-      QTimer::singleShot(150, this, [this]() { ensureFloatingWindow(); });
-    }
-    return;
-  }
-
-  floating_window_applied_ = true;
-  if (!dock_widget->isFloating()) {
-    dock_widget->setFloating(true);
-  }
-  dock_widget->resize(420, 580);
 }
 
 void LiftPanel::driverHomingStateCallback(const std_msgs::msg::String::SharedPtr msg)
@@ -681,6 +709,29 @@ void LiftPanel::motorStatusCallback(const lift_slide_msgs::msg::MotorStatus::Sha
     limit_not_ = msg->upper_limit_switch;
     limit_switch_online_.store(true);
   }
+}
+
+void LiftPanel::jointStatesCallback(const sensor_msgs::msg::JointState::SharedPtr msg)
+{
+  const auto joint = std::find(msg->name.begin(), msg->name.end(), joint_name_);
+  if (joint == msg->name.end()) {
+    return;
+  }
+  const auto index = static_cast<std::size_t>(std::distance(msg->name.begin(), joint));
+  if (index >= msg->position.size() || !std::isfinite(msg->position[index])) {
+    return;
+  }
+
+  joint_position_.store(msg->position[index]);
+  joint_velocity_.store(
+    index < msg->velocity.size() && std::isfinite(msg->velocity[index])
+    ? msg->velocity[index] : 0.0);
+  joint_valid_.store(true);
+  last_joint_update_time_ = std::chrono::steady_clock::now();
+
+  // 仿真控制器没有真机驱动使能接口，收到有效关节反馈即视为可发位置命令。
+  drive_enabled_known_ = true;
+  drive_enabled_ = true;
 }
 
 void LiftPanel::requestHoming(HomingAction action)
@@ -1329,6 +1380,9 @@ bool LiftPanel::isCommunicationOk() const
 
 bool LiftPanel::canOperate() const
 {
+  if (simulation_mode_) {
+    return isCommunicationOk() && !driver_homing_active_;
+  }
   return isCommunicationOk() && drive_enabled_known_ && drive_enabled_ && !driver_homing_active_;
 }
 
@@ -1343,6 +1397,11 @@ void LiftPanel::updateButtons()
   }
 
   const bool comm_ok = isCommunicationOk();
+  if (simulation_mode_) {
+    up_button_->setEnabled(comm_ok && !driver_homing_active_);
+    down_button_->setEnabled(comm_ok && !driver_homing_active_);
+    return;
+  }
   const bool drive_ready = drive_enabled_known_ && drive_enabled_;
   const bool manual_allowed = canOperate();
   const bool limits_online = limit_switch_online_.load();
@@ -1598,7 +1657,10 @@ void LiftPanel::onRepeatMove()
 void LiftPanel::onUiTimer()
 {
   if (node_ != nullptr) {
-    rclcpp::spin_some(node_);
+    const auto context = node_->get_node_base_interface()->get_context();
+    if (context != nullptr && context->is_valid()) {
+      rclcpp::spin_some(node_);
+    }
   }
 
   updateMotionValueLabels();

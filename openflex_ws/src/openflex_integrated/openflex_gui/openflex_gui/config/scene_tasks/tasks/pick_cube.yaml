@@ -1,0 +1,9 @@
+schema_version: 1
+id: pick_cube
+name: 桌面方块抓取
+environment_id: tabletop_cube
+target_component: MRS_TargetCube
+collection_label: 使用 OpenFleX 双臂夹持桌面方块并尝试抬离桌面
+description: 在固定桌面上抓取一个带 PhysX 刚体属性的 5 cm 方块。
+goal: 夹持方块并抬离桌面；当前作为示教文本标签，不自动判定抓取成功。
+required_cameras: [head, left, right]

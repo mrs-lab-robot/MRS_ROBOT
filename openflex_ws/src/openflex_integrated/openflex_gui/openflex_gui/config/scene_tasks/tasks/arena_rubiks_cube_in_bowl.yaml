@@ -1,0 +1,13 @@
+schema_version: 1
+id: arena_rubiks_cube_in_bowl
+name: 将魔方放入碗中（Arena Robolab）
+environment_id: arena_rubiks_cube_bowl
+target_component: MRS_ArenaRubiksCube
+collection_label: 使用 OpenFlex 双臂抓取桌面魔方并放入碗中
+description: 取自 IsaacLab-Arena robolab/tasks/rubiks_cube.yaml；USD 资产使用上游 maple table、Rubik's cube 和 bowl。
+goal: 抓起魔方并放入桌面上的碗中；当前作为 LeRobot 示教文本标签，不自动判定成功。
+required_cameras: [head, left, right]
+source:
+  project: IsaacLab-Arena
+  task_yaml: robolab/tasks/rubiks_cube.yaml
+  scene_yaml: robolab/scenes/rubiks_cube_bowl.yaml

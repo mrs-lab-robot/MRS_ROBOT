@@ -1,0 +1,29 @@
+schema_version: 1
+id: arena_rubiks_cube_bowl
+name: Arena Robolab · 魔方放入碗中
+description: 基于 IsaacLab-Arena 的 maple table、Rubik's cube 和 bowl USDA/USD 资产构成桌面操作场景。
+backend: isaacsim
+source:
+  project: IsaacLab-Arena
+  scene_yaml: robolab/scenes/rubiks_cube_bowl.yaml
+  task_yaml: robolab/tasks/rubiks_cube.yaml
+  placement: OpenFlex 适配位姿；不调用 Arena 的关系求解器。
+assets:
+  - asset: https://omniverse-content-staging.s3-us-west-2.amazonaws.com/Assets/Isaac/6.0/Isaac/IsaacLab/Arena/assets/object_library/srl_robolab_assets/scenes/maple_table.usda
+    prim_name: MRS_ArenaRubiksTable
+    role: background
+    pose: {x: 1.05, y: 0.0, z: 0.697}
+  - asset: https://omniverse-content-staging.s3-us-west-2.amazonaws.com/Assets/Isaac/6.0/Isaac/IsaacLab/Arena/assets/object_library/srl_robolab_assets/objects/hot3d/rubiks_cube.usd
+    prim_name: MRS_ArenaRubiksCube
+    role: task_object
+    pose: {x: 1.05, y: 0.16, z: 0.76}
+    randomization:
+      enabled: true
+      x_m: [0.9, 1.2]
+      y_m: [0.08, 0.28]
+      z_m: [0.72, 0.82]
+      yaw_deg: [-180, 180]
+  - asset: https://omniverse-content-staging.s3-us-west-2.amazonaws.com/Assets/Isaac/6.0/Isaac/IsaacLab/Arena/assets/object_library/srl_robolab_assets/objects/ycb/bowl.usd
+    prim_name: MRS_ArenaRubiksBowl
+    role: destination
+    pose: {x: 1.05, y: -0.16, z: 0.76}

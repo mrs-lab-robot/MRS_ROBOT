@@ -1,0 +1,19 @@
+schema_version: 1
+id: tabletop_cube
+name: 桌面方块
+description: 固定桌面与动态方块；可在桌面范围内随机化方块位置和朝向。
+backend: isaacsim
+assets:
+  - asset: sim_runtime/assets/environments/openflex_tabletop.usda
+    prim_name: MRS_Tabletop
+    role: background
+    pose: {x: 1.05, y: 0.0, z: 0.0}
+  - asset: sim_runtime/assets/environments/openflex_pick_cube.usda
+    prim_name: MRS_TargetCube
+    role: task_object
+    pose: {x: 1.05, y: 0.0, z: 0.78}
+    randomization:
+      enabled: true
+      x_m: [0.85, 1.25]
+      y_m: [-0.25, 0.25]
+      yaw_deg: [-180, 180]

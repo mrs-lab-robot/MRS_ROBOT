@@ -11,23 +11,10 @@ import signal
 
 from PySide6.QtCore import QObject, QProcess, QProcessEnvironment, QTimer, Signal
 
+from .simulation_machine_profiles import load_simulation_profiles
 
-SIMULATION_TARGETS = {
-    "local": {"name": "本机", "local": True, "host": "", "user": ""},
-    "workstation-4090": {
-        "name": "4090 工作站", "local": False,
-        "host": "100.100.2.20", "user": "1024201092WYH",
-    },
-    "workstation-6000ada": {
-        "name": "6000 Ada 工作站", "local": False,
-        "host": "100.100.2.30", "user": "1024201092WYH",
-        "underlay_setup": "/home/1024201092WYH/Robot/openflex_ws/install/setup.bash",
-        "repo_root": "/home/1024201092WYH/Robot/MRS_ROBOT_sim",
-        "vla_workspace": "/home/1024201092WYH/openflex_all/openflex_ws",
-        "lerobot_python": "/home/1024201092WYH/.conda/envs/lerobot/bin/python",
-        "dataset_root": "/home/1024201092WYH/openflex_all/datasets/lerobot",
-    },
-}
+
+SIMULATION_TARGETS = load_simulation_profiles()
 VALID_SENSOR_PROFILES = frozenset({"none"})
 FORCE_STOP_TIMEOUT_MS = 8000
 _VULKAN_NVIDIA_PROBE = r'''import ctypes
@@ -107,7 +94,9 @@ class IsaacSimConfig:
     underlay_setup: str
     repo_root: str
     isaac_path: str
-    ros_domain_id: int = 49
+    isaac_ros2_utils_setup: str = ""
+    ros_domain_id: int = 0
+    ros_localhost_only: bool = True
     sensor_profile: str = "none"
     headless: bool = True
     render_hz: int = 30
@@ -135,10 +124,18 @@ class IsaacSimCommandBuilder:
         script = cls._runtime_script(config) + "\n" + "\n".join((
             'test -d "$ISAACSIM_ROBOT_ROOT/isaac_sim_core" || { echo "Isaac Sim 资产目录不存在" >&2; exit 2; }',
             'test -x "$ISAACSIM_PATH/python.sh" || { echo "Isaac Sim python.sh 不存在或不可执行" >&2; exit 2; }',
-            'VULKAN_LOADER=""; for candidate in "$ISAACSIM_PATH"/extscache/omni.gpu_foundation-*/bin/deps/libvulkan.so.1; do if [ -f "$candidate" ]; then VULKAN_LOADER="$candidate"; break; fi; done; test -n "$VULKAN_LOADER" || { echo "找不到 Isaac Sim 自带的 Vulkan loader，无法验证 RTX 渲染设备" >&2; exit 5; }',
+            'ISAACSIM_PACKAGE_ROOT="$("$ISAACSIM_PATH/python.sh" -c \'import pathlib, isaacsim; print(pathlib.Path(isaacsim.__file__).resolve().parent)\' 2>/dev/null | tail -n 1)"',
+            'if [ ! -d "$ISAACSIM_PACKAGE_ROOT" ]; then ISAACSIM_PACKAGE_ROOT="$ISAACSIM_PATH"; fi',
+            'VULKAN_LOADER=""; for root in "$ISAACSIM_PATH" "$ISAACSIM_PACKAGE_ROOT"; do for candidate in "$root"/extscache/omni.gpu_foundation-*/bin/deps/libvulkan.so.1; do if [ -f "$candidate" ]; then VULKAN_LOADER="$candidate"; break 2; fi; done; done; test -n "$VULKAN_LOADER" || { echo "找不到 Isaac Sim 自带的 Vulkan loader，无法验证 RTX 渲染设备" >&2; exit 5; }',
             f'"$ISAACSIM_PATH/python.sh" -c {shlex.quote(_VULKAN_NVIDIA_PROBE)} "$VULKAN_LOADER" || {{ echo "Isaac Sim Vulkan 未枚举到 NVIDIA GPU；相机和 RTX 雷达无法输出数据，请检查 NVIDIA 驱动/Vulkan ICD" >&2; exit 5; }}',
+            'ros2 pkg prefix --share isaac_ros2_scripts >/dev/null || { echo "找不到 isaac_ros2_scripts（由 isaac_ros2_utils/isaac_ros2_scripts 提供）；请检查机器配置中的 Isaac ROS 工具 underlay，或构建并 source 该包所在工作区" >&2; exit 3; }',
             'PACKAGE_SHARE="$(ros2 pkg prefix --share openflex_isaac_bringup)" || { echo "找不到 openflex_isaac_bringup；请先构建并 source 仿真工作空间" >&2; exit 3; }',
             'test -f "$PACKAGE_SHARE/launch/sim.launch.py" || { echo "openflex_isaac_bringup 安装中缺少 sim.launch.py" >&2; exit 3; }',
+            'DESCRIPTION_SHARE="$(ros2 pkg prefix --share openflex_isaac_description)" || { echo "找不到 openflex_isaac_description；请先构建仿真工作空间的描述包" >&2; exit 3; }',
+            'BRINGUP_PREFIX="$(dirname "$(dirname "$PACKAGE_SHARE")")"',
+            'if [ "$(basename "$BRINGUP_PREFIX")" = openflex_isaac_bringup ]; then EXPECTED_DESCRIPTION_SHARE="$(dirname "$BRINGUP_PREFIX")/openflex_isaac_description/share/openflex_isaac_description"; else EXPECTED_DESCRIPTION_SHARE="$BRINGUP_PREFIX/share/openflex_isaac_description"; fi',
+            'if [ "$DESCRIPTION_SHARE" != "$EXPECTED_DESCRIPTION_SHARE" ]; then echo "openflex_isaac_description 未解析到与仿真 bringup 相同的安装空间（所选仿真仓库）；实际：$DESCRIPTION_SHARE；预期：$EXPECTED_DESCRIPTION_SHARE" >&2; exit 3; fi',
+            'test -f "$DESCRIPTION_SHARE/urdf/openflex_robot.urdf.xacro" || { echo "仿真描述包缺少 urdf/openflex_robot.urdf.xacro；请重新构建仿真工作空间" >&2; exit 3; }',
             'echo "ISAACSIM_PREFLIGHT_OK $PACKAGE_SHARE"',
         ))
         return cls._command(config, script, tty=False)
@@ -163,6 +160,33 @@ class IsaacSimCommandBuilder:
         script = cls._runtime_script(config) + "\n" + " ".join(
             shlex.quote(argument) for argument in launch_arguments
         )
+        return cls._command(config, script, tty=not config.local)
+
+    @classmethod
+    def build_rviz(
+        cls,
+        config: IsaacSimConfig,
+        *,
+        show_cameras: bool = False,
+        show_lidar: bool = False,
+    ) -> IsaacSimCommand:
+        """Launch the simulation RViz UI independently from the Isaac Sim process."""
+        cls._validate(config)
+        script = cls._rviz_runtime_script(config) + "\n" + "\n".join((
+            'BRINGUP_SHARE="$(ros2 pkg prefix --share openflex_isaac_bringup)" || { echo "找不到 openflex_isaac_bringup；请先构建并 source 仿真工作空间" >&2; exit 3; }',
+            'test -f "$BRINGUP_SHARE/launch/rviz_only.launch.py" || { echo "仿真工作空间缺少 rviz_only.launch.py" >&2; exit 3; }',
+            'test -f "$BRINGUP_SHARE/rviz/robot_control_only.rviz" || { echo "仿真工作空间缺少机器人控制 RViz 配置" >&2; exit 3; }',
+            'test -f "$BRINGUP_SHARE/plugins/rviz_panel_plugin.xml" || { echo "仿真工作空间缺少相机/雷达 RViz 面板插件；请重新构建 openflex_isaac_bringup" >&2; exit 3; }',
+            'PANEL_SHARE="$(ros2 pkg prefix --share lift_slide_panel)" || { echo "找不到 lift_slide_panel；请先构建并 source 修改后的 OpenFleX 工作空间" >&2; exit 3; }',
+            'test -f "$PANEL_SHARE/config/plugin_description.xml" || { echo "lift_slide_panel 插件描述未安装" >&2; exit 3; }',
+            'echo "RVIZ_PREFLIGHT_OK $BRINGUP_SHARE"',
+            'exec ros2 launch openflex_isaac_bringup rviz_only.launch.py '
+            'simulation_mode:=true joint_states_topic:=/joint_states '
+            'position_command_topic:=/lift_position_controller/commands '
+            f'ros_domain_id:={config.ros_domain_id} ros_localhost_only:=1 '
+            f'show_cameras:={str(show_cameras).lower()} '
+            f'show_lidar:={str(show_lidar).lower()}',
+        ))
         return cls._command(config, script, tty=not config.local)
 
     @classmethod
@@ -193,6 +217,67 @@ class IsaacSimCommandBuilder:
         ))
         return cls._command(config, script, tty=False)
 
+    @classmethod
+    def build_localization(cls, config: IsaacSimConfig, mode: str) -> IsaacSimCommand:
+        """Run FAST-LIO on the sim host without colliding with the wheel-odom relay."""
+        cls._validate(config)
+        if mode not in {"navigation", "mapping"}:
+            raise ValueError("定位模式必须是 navigation 或 mapping")
+
+        sensor_url = shlex.quote(cls._sensor_url(config))
+        sensor_probe = (
+            "import json,sys; state=json.loads(sys.argv[1]); sensors=state.get('sensors',{}); "
+            "missing=[key for key in ('lidar','imu') if sensors.get(key,{}).get('state')!='active' "
+            "or not sensors.get(key,{}).get('active',False)]; "
+            "print('仿真雷达/IMU 尚未就绪: '+', '.join(missing) if missing else 'SIM_LIDAR_IMU_OK'); "
+            "sys.exit(1 if missing or not state.get('ready') else 0)"
+        )
+        script = cls._runtime_script(config)
+        script += "\n" + "\n".join((
+            'FAST_LIVO_SHARE="$(ros2 pkg prefix --share fast_livo)" '
+            '|| { echo "当前仿真 ROS underlay 未安装 fast_livo" >&2; exit 6; }',
+            'test -f "$FAST_LIVO_SHARE/launch/swerve_lio.launch.py" '
+            '|| { echo "fast_livo 缺少 swerve_lio.launch.py" >&2; exit 6; }',
+            f'test -f "$FAST_LIVO_SHARE/config/livo_{mode}.yaml" '
+            '|| { echo "fast_livo 缺少所选定位参数" >&2; exit 6; }',
+            f'test -f "$FAST_LIVO_SHARE/config/bridge_{mode}.yaml" '
+            '|| { echo "fast_livo 缺少所选桥接参数" >&2; exit 6; }',
+            f'SENSOR_STATE="$(curl --fail --silent --show-error --max-time 5 {sensor_url})" '
+            '|| { echo "无法读取仿真雷达/IMU 状态" >&2; exit 8; }',
+            f"python3 -c {shlex.quote(sensor_probe)} \"$SENSOR_STATE\"",
+            'TOPICS="$(ros2 topic list)" || { echo "无法连接仿真 ROS 2 Domain" >&2; exit 8; }',
+            'for REQUIRED_TOPIC in /livox/lidar /livox/imu; do',
+            '  if ! printf "%s\\n" "$TOPICS" | grep -Fxq -- "$REQUIRED_TOPIC"; then',
+            '    echo "FAST-LIO 输入话题不存在：$REQUIRED_TOPIC" >&2; exit 8',
+            '  fi',
+            '  TOPIC_INFO="$(ros2 topic info "$REQUIRED_TOPIC" 2>/dev/null || true)"',
+            '  PUBLISHER_COUNT="$(printf "%s\\n" "$TOPIC_INFO" | sed -n "s/^Publisher count: //p" | head -n 1)"',
+            '  if ! [ "${PUBLISHER_COUNT:-0}" -ge 1 ] 2>/dev/null; then',
+            '    echo "FAST-LIO 输入话题没有发布者：$REQUIRED_TOPIC" >&2; exit 8',
+            '  fi',
+            '  case "$REQUIRED_TOPIC" in',
+            '    /livox/lidar) EXPECTED_TYPE="livox_ros_driver2/msg/CustomMsg" ;;',
+            '    /livox/imu) EXPECTED_TYPE="sensor_msgs/msg/Imu" ;;',
+            '  esac',
+            '  TOPIC_TYPE="$(printf "%s\\n" "$TOPIC_INFO" | sed -n "s/^Type: //p" | head -n 1)"',
+            '  if [ "$TOPIC_TYPE" != "$EXPECTED_TYPE" ]; then',
+            '    echo "FAST-LIO 输入话题 ROS 类型不匹配：$REQUIRED_TOPIC 需要 $EXPECTED_TYPE，实际 ${TOPIC_TYPE:-未知}" >&2; exit 8',
+            '  fi',
+            'done',
+            f'SIM_BRIDGE_CONFIG="$(mktemp)"',
+            f'cp "$FAST_LIVO_SHARE/config/bridge_{mode}.yaml" "$SIM_BRIDGE_CONFIG"',
+            "sed -E -i 's/^([[:space:]]*)lio_odom_topic:[[:space:]]*.*/\\1lio_odom_topic: lio_odom_estimated/' \"$SIM_BRIDGE_CONFIG\"",
+            'trap \'exit 130\' INT TERM',
+            'trap \'rm -f "$SIM_BRIDGE_CONFIG"\' EXIT',
+            'echo "FAST-LIO 估计话题：/fastlio2/lio_odom_estimated（与 /fastlio2/lio_odom 仿真兼容转发隔离）"',
+            f'ros2 launch fast_livo swerve_lio.launch.py namespace:=fastlio2 '
+            f'core_params_file:="$FAST_LIVO_SHARE/config/livo_{mode}.yaml" '
+            'bridge_params_file:="$SIM_BRIDGE_CONFIG" &',
+            'SIM_LOCALIZATION_PID=$!',
+            'wait "$SIM_LOCALIZATION_PID"',
+        ))
+        return cls._command(config, script, tty=not config.local)
+
     @staticmethod
     def _sensor_url(config: IsaacSimConfig, sensor_id: str | None = None) -> str:
         suffix = "/v1/sensors"
@@ -202,8 +287,8 @@ class IsaacSimCommandBuilder:
 
     @classmethod
     def _validate_sensor_api(cls, config: IsaacSimConfig) -> None:
-        if config.target_id not in SIMULATION_TARGETS:
-            raise ValueError("请选择本机、4090 工作站或 6000 Ada 工作站")
+        if not re.fullmatch(r"[a-z][a-z0-9_-]{0,62}", config.target_id):
+            raise ValueError("仿真机器配置 ID 格式无效")
         if not 1 <= config.port <= 65535 or not 1 <= config.sensor_control_port <= 65535:
             raise ValueError("SSH 与传感器控制端口必须在 1 到 65535 之间")
         if config.local:
@@ -228,14 +313,15 @@ class IsaacSimCommandBuilder:
             "set -e",
             f'test -f {ros_setup} || {{ echo "ROS setup.bash 不存在" >&2; exit 2; }}',
             f"source {ros_setup}",
+            *cls._optional_isaac_ros2_utils_source(config),
             f'test -f {underlay_setup} || {{ echo "OpenFleX underlay setup.bash 不存在" >&2; exit 2; }}',
             f"source {underlay_setup}",
-            f'if [ -d {shlex.quote(config.repo_root + "/install")} ]; then test -f {shlex.quote(config.repo_root + "/install/setup.bash")} || {{ echo "Isaac 仿真 install 目录缺少 setup.bash" >&2; exit 2; }}; source {shlex.quote(config.repo_root + "/install/setup.bash")}; fi',
+            f'if [ -d {shlex.quote(config.repo_root + "/install")} ]; then test -f {shlex.quote(config.repo_root + "/install/local_setup.bash")} || {{ echo "Isaac 仿真 install 目录缺少 local_setup.bash" >&2; exit 2; }}; source {shlex.quote(config.repo_root + "/install/local_setup.bash")}; fi',
             'for device in /dev/dri/renderD*; do [ -e "$device" ] || continue; if [ ! -r "$device" ] || [ ! -w "$device" ]; then echo "Isaac RTX 渲染设备无读写权限：$device；请将运行账号加入 render 组并重新登录" >&2; exit 4; fi; done',
             f"export ISAACSIM_ROBOT_ROOT={repo_root}",
             f"export ISAACSIM_PATH={isaac_path}",
             f"export ROS_DOMAIN_ID={config.ros_domain_id}",
-            "export ROS_LOCALHOST_ONLY=1",
+            f"export ROS_LOCALHOST_ONLY={1 if config.ros_localhost_only else 0}",
             "export RMW_IMPLEMENTATION=rmw_fastrtps_cpp",
             "unset ROS_DISCOVERY_SERVER",
             f"cd {repo_root}",
@@ -250,8 +336,52 @@ class IsaacSimCommandBuilder:
                     'export XAUTHORITY="$HOME/.Xauthority"',
                 ))
         elif not config.headless:
-            lines.append(f"export DISPLAY={shlex.quote(config.display)}")
+            lines.append(
+                f'export DISPLAY="${{DISPLAY:-{shlex.quote(config.display)}}}"'
+            )
         return "\n".join(lines)
+
+    @classmethod
+    def _rviz_runtime_script(cls, config: IsaacSimConfig) -> str:
+        ros_setup = shlex.quote(config.ros_setup)
+        underlay_setup = shlex.quote(config.underlay_setup)
+        repo_root = shlex.quote(config.repo_root)
+        repo_setup = shlex.quote(str(PurePosixPath(config.repo_root) / "install/local_setup.bash"))
+        lines = [
+            "set -e",
+            f'test -f {ros_setup} || {{ echo "ROS setup.bash 不存在" >&2; exit 2; }}',
+            f"source {ros_setup}",
+            *cls._optional_isaac_ros2_utils_source(config),
+            f'test -f {underlay_setup} || {{ echo "OpenFleX underlay setup.bash 不存在" >&2; exit 2; }}',
+            f"source {underlay_setup}",
+            f'test -f {repo_setup} || {{ echo "仿真仓库 install/local_setup.bash 不存在；请先构建仿真工作空间" >&2; exit 2; }}',
+            f"source {repo_setup}",
+            f"export ROS_DOMAIN_ID={config.ros_domain_id}",
+            "export ROS_LOCALHOST_ONLY=1",
+            "export RMW_IMPLEMENTATION=rmw_fastrtps_cpp",
+            "unset ROS_DISCOVERY_SERVER",
+            f"cd {repo_root}",
+        ]
+        if config.local and config.display.strip():
+            lines.append(
+                f'export DISPLAY="${{DISPLAY:-{shlex.quote(config.display)}}}"'
+            )
+        elif not config.local and config.display.strip():
+            lines.append(f"export DISPLAY={shlex.quote(config.display)}")
+        if not config.local:
+            lines.append('export XAUTHORITY="$HOME/.Xauthority"')
+        return "\n".join(lines)
+
+    @staticmethod
+    def _optional_isaac_ros2_utils_source(config: IsaacSimConfig) -> list[str]:
+        path = config.isaac_ros2_utils_setup.strip()
+        if not path:
+            return []
+        quoted_path = shlex.quote(path)
+        return [
+            f'test -f {quoted_path} || {{ echo "Isaac ROS 工具 underlay setup.bash 不存在" >&2; exit 2; }}',
+            f"source {quoted_path}",
+        ]
 
     @classmethod
     def _command(cls, config: IsaacSimConfig, script: str, *, tty: bool) -> IsaacSimCommand:
@@ -275,8 +405,8 @@ class IsaacSimCommandBuilder:
 
     @classmethod
     def _validate(cls, config: IsaacSimConfig) -> None:
-        if config.target_id not in SIMULATION_TARGETS:
-            raise ValueError("请选择本机、4090 工作站或 6000 Ada 工作站")
+        if not re.fullmatch(r"[a-z][a-z0-9_-]{0,62}", config.target_id):
+            raise ValueError("仿真机器配置 ID 格式无效")
         if not 1 <= config.port <= 65535:
             raise ValueError("SSH 端口必须在 1 到 65535 之间")
         if not 1 <= config.sensor_control_port <= 65535:
@@ -289,6 +419,10 @@ class IsaacSimCommandBuilder:
         ):
             if not value.strip() or not PurePosixPath(value.strip()).is_absolute():
                 raise ValueError(f"{name}必须填写绝对路径")
+        if config.isaac_ros2_utils_setup.strip() and not PurePosixPath(
+            config.isaac_ros2_utils_setup.strip()
+        ).is_absolute():
+            raise ValueError("Isaac ROS 工具 underlay 必须填写绝对路径")
         if config.local:
             if config.host or config.user:
                 raise ValueError("本机目标不应填写 SSH 主机或用户名")

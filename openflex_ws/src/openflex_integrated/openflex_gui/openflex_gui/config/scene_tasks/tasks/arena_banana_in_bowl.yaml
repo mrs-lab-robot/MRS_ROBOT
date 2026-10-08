@@ -1,0 +1,13 @@
+schema_version: 1
+id: arena_banana_in_bowl
+name: 将香蕉放入碗中（Arena Robolab）
+environment_id: arena_banana_bowl
+target_component: MRS_ArenaBanana
+collection_label: 使用 OpenFlex 双臂抓取桌面香蕉并放入碗中
+description: 取自 IsaacLab-Arena robolab/tasks/banana_in_bowl.yaml；USD 资产使用上游 maple table、banana 和 bowl。
+goal: 抓起香蕉并放入桌面上的碗中；当前作为 LeRobot 示教文本标签，不自动判定成功。
+required_cameras: [head, left, right]
+source:
+  project: IsaacLab-Arena
+  task_yaml: robolab/tasks/banana_in_bowl.yaml
+  scene_yaml: robolab/scenes/banana_bowl.yaml

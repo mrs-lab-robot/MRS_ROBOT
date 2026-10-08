@@ -3,6 +3,23 @@
 /openflex_ws/build/
 /openflex_ws/install/
 /openflex_ws/log/
+/openflex_ws/.cache/lerobot_runtime_py310/
+
+# Local build variants and large training data (keep files locally, never commit)
+/build_workdisk/
+/install/
+/log_workdisk/
+/openflex_ws/build_*/
+/openflex_ws/install_*/
+/openflex_ws/log_*/
+/openflex_ws/datasets/
+/openflex_ws/outputs/
+/.codex/
+/.vscode/
+/MRS_ROBOT_sim/
+
+# Per-machine paths, hosts, and SSH configuration stay local
+/openflex_ws/src/openflex_integrated/openflex_gui/openflex_gui/config/simulation_machines/*.yaml
 
 # Python test and bytecode caches
 __pycache__/

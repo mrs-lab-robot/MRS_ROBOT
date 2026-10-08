@@ -34,6 +34,7 @@ from .config import OpenFlexFollowerRos2Config
 from .ros2_camera import Ros2Camera, Ros2CameraConfig
 from .ros2_interface import OpenFlexRos2Interface
 from .tactile import TactileConfig, load_tactile_config
+from .environment_reset import apply_environment_reset
 from .schema import (
     CameraConfigData,
     Schema,
@@ -901,6 +902,16 @@ class OpenFlexFollowerRos2(Robot):
             self._arm_smoother.reset()
 
     def begin_reset(self) -> None:
+        if self.config.environment_reset_assets:
+            updated = apply_environment_reset(
+                self.config.environment_reset_assets,
+                self.config.environment_reset_api_url,
+            )
+            logger.info(
+                "Applied %d randomized Isaac Sim task asset(s) before the next episode: %s",
+                len(updated),
+                [asset["prim_name"] for asset in updated],
+            )
         if self.config.relative_odom:
             self._odom_origin = None
             self._pending_odom_origin_reason = "reset"

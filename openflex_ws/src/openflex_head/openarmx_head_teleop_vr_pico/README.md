@@ -58,7 +58,7 @@ ros2 launch openarmx_head_teleop_vr_pico head_teleop_vr_pico.launch.py
 | `startup_home_enabled` | `true` | Enable startup homing to zero |
 | `startup_home_step_deg` | `1.0` | Homing step size per cycle (degrees) |
 | `startup_home_tolerance_deg` | `1.0` | Homing completion tolerance (degrees) |
-| `head_pose_timeout_sec` | `0.3` | Hold the current position after a VR head pose timeout (seconds) |
+| `head_pose_timeout_sec` | `1.0` | Tolerate brief pose packet gaps; hold position after timeout (seconds) |
 | `publish_visualization_tf` | `false` | Publish debug TF frame |
 
 ## Subscribed Topics
@@ -66,7 +66,7 @@ ros2 launch openarmx_head_teleop_vr_pico head_teleop_vr_pico.launch.py
 | Topic | Type | Description |
 |-------|------|-------------|
 | `/pico_head/pose` | `geometry_msgs/PoseStamped` | VR headset orientation |
-| `/pico_right_controller/button_b` | `std_msgs/Bool` | B button for toggle on/off |
+| `/pico_right_controller/button_b` | `std_msgs/Bool` | Rising edge toggles head control; release does not turn it off |
 | `/pico_left_controller/rate` | `std_msgs/Float32` | Speed mode (0.0=slow, 1.0=fast) |
 | `/joint_states` | `sensor_msgs/JointState` | Current head joint positions |
 | `/vr_estop_active` | `std_msgs/Bool` | Emergency stop (transient local QoS) |

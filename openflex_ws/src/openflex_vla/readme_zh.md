@@ -191,6 +191,10 @@ $HOME/.cache/huggingface/lerobot/YOUR_NAME/openflex_walk_and_grasp_001/
 2. 继续补录时保持 `repo_id`、`fps`、`schema_config` 不变，只改 `--resume=true`。
 3. 可根据具体场景修改数据组数`--dataset.num_episodes`
 
+每个成功保存的 LeRobot Episode 旁会写入 `openflex_episode_provenance/episode_XXXXXX.jsonl`，其中记录相同 LeRobot episode index、Episode UUID、任务/输入来源、采集配置哈希、观测采集时刻、数据集动作、送入 robot adapter 的命令，以及 adapter 返回的处理后目标。这里的时间是采集进程的单调时钟，不等同于 Isaac Sim 仿真时钟；adapter 返回也只表示软件处理结果，不证明 ROS/驱动或物理机器人已执行。
+
+正常完成但帧数不一致的 sidecar 会以 `.quarantined.jsonl` 保存；人工丢弃的 Episode 记为 `.discarded.jsonl`；进程异常退出留下 `.partial.jsonl`。Sidecar 当前只做结构完整性核对，不会自动标为训练合格或 Mimic 合格，后者还需要物体/末端状态及任务判据。
+
 键盘控制：
 
 ```text
@@ -664,4 +668,3 @@ nvidia-smi
 - depth 报错：RGB-only schema 不要开 depth；depth schema 必须 `enable_camera_depth:=true`。
 - 本地 eval 数据集已存在：推理脚本会自动追加时间戳。
 - `nvidias-smi` 是错拼，正确命令是 `nvidia-smi`。
-

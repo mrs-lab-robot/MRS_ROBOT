@@ -236,8 +236,17 @@ bool HeadJointSliderPanel::loadJointLimitsFromRobotDescription() {
       "/controller_manager", "/robot_state_publisher", "/move_group"};
 
   if (node_) {
+    const auto context = node_->get_node_base_interface()->get_context();
+    if (context == nullptr || !context->is_valid()) {
+      return false;
+    }
     std::set<std::string> candidate_set(candidate_nodes.begin(), candidate_nodes.end());
-    const auto graph_nodes = node_->get_node_graph_interface()->get_node_names_and_namespaces();
+    std::vector<std::pair<std::string, std::string>> graph_nodes;
+    try {
+      graph_nodes = node_->get_node_graph_interface()->get_node_names_and_namespaces();
+    } catch (const rclcpp::exceptions::RCLError &) {
+      return false;
+    }
     for (const auto &entry : graph_nodes) {
       const std::string &name = entry.first;
       const std::string &ns = entry.second;
@@ -267,7 +276,9 @@ bool HeadJointSliderPanel::loadJointLimitsFromRobotDescription() {
         continue;
       }
 
-      const auto params = param_client->get_parameters({"robot_description"});
+      // A remote parameter service can disappear after discovery. Keep this
+      // optional startup fallback bounded so the RViz UI thread never hangs.
+      const auto params = param_client->get_parameters({"robot_description"}, 700ms);
       if (params.empty()) {
         continue;
       }
@@ -322,7 +333,15 @@ void HeadJointSliderPanel::onInitialize() {
       });
 
   ros_spin_timer_ = new QTimer(this);
-  connect(ros_spin_timer_, &QTimer::timeout, this, [this]() { rclcpp::spin_some(node_); });
+  connect(ros_spin_timer_, &QTimer::timeout, this, [this]() {
+    if (node_ == nullptr) {
+      return;
+    }
+    const auto context = node_->get_node_base_interface()->get_context();
+    if (context != nullptr && context->is_valid()) {
+      rclcpp::spin_some(node_);
+    }
+  });
   ros_spin_timer_->start(50);
 
   status_timer_ = new QTimer(this);

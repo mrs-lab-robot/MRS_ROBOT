@@ -1,6 +1,8 @@
 """Build safe commands for LeRobot tasks running beside an Isaac Sim graph."""
 
 from dataclasses import dataclass
+import base64
+import json
 import os
 from pathlib import PurePosixPath
 import re
@@ -20,6 +22,12 @@ from .isaacsim_workflow import (
 _REPO_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*$")
 _CAMERA_TOPICS = tuple(
     f"/cam_{name}/color/image" for name in ("base", "head", "left", "right")
+)
+_VIDEO_CAMERAS = (
+    ("head", "vr_video_head", "/cam_head/color/image", 5600),
+    ("left", "vr_video_left", "/cam_left/color/image", 5601),
+    ("right", "vr_video_right", "/cam_right/color/image", 5602),
+    ("base", "vr_video_base", "/cam_base/color/image", 5603),
 )
 _RECORD_ACTION_TOPICS = (
     "/left_forward_position_controller/commands",
@@ -57,6 +65,7 @@ class SimulationTaskConfig:
     vla_workspace: str
     lerobot_python: str
     dataset_root: str
+    lerobot_pythonpath: str = ""
 
 
 class SimulationTaskCommandBuilder:
@@ -99,6 +108,129 @@ class SimulationTaskCommandBuilder:
         return cls._command(config, script, tty=True)
 
     @classmethod
+    def build_simulated_vr(cls, config: SimulationTaskConfig) -> IsaacSimCommand:
+        """Feed synthetic Pico ROS inputs through Isaac's normal VR teleop stack."""
+        script = cls._runtime_script(config)
+        input_script = str(
+            PurePosixPath(config.vla_workspace)
+            / "src/openflex_integrated/openflex_gui/openflex_gui/simulated_vr_input.py"
+        )
+        stack_nodes = (
+            "/pico_pose_bridge",
+            "/openarmx_teleop_vr_node",
+            "/openarmx_head_teleop_vr_pico_node",
+            "/vr_teleop_chassis",
+            "/vr_lift_control",
+        )
+        lines = [
+            f"SIMULATED_VR_INPUT_SCRIPT={shlex.quote(input_script)}",
+            'test -f "$SIMULATED_VR_INPUT_SCRIPT" || { echo "模拟 VR 输入脚本不存在" >&2; exit 6; }',
+            'EXISTING_NODES="$(ros2 node list --no-daemon --spin-time 2 2>/dev/null || true)"',
+            "for VR_NODE in " + shlex.join(stack_nodes) + "; do",
+            '  if printf "%s\\n" "$EXISTING_NODES" | grep -Fxq -- "$VR_NODE"; then',
+            '    echo "检测到已运行的 VR 节点 $VR_NODE；请先从仿真控制页停止现有 VR，再启动模拟输入。" >&2',
+            "    exit 7",
+            "  fi",
+            "done",
+            "VR_STACK_PID=",
+            "SIMULATED_INPUT_PID=",
+            "cleanup_simulated_vr() {",
+            "  trap - INT TERM EXIT",
+            '  for VR_PID in "$SIMULATED_INPUT_PID" "$VR_STACK_PID"; do',
+            '    if [ -n "$VR_PID" ]; then kill -INT "$VR_PID" 2>/dev/null || true; fi',
+            "  done",
+            '  [ -z "$SIMULATED_INPUT_PID" ] || wait "$SIMULATED_INPUT_PID" 2>/dev/null || true',
+            '  [ -z "$VR_STACK_PID" ] || wait "$VR_STACK_PID" 2>/dev/null || true',
+            "}",
+            "trap cleanup_simulated_vr EXIT",
+            "trap 'exit 130' INT TERM",
+            'ros2 launch openflex_isaac_bringup vr_teleop.launch.py listen_address:=127.0.0.1 stop_existing_vr:=false &',
+            "VR_STACK_PID=$!",
+            "VR_STACK_READY=false",
+            "for ATTEMPT in $(seq 1 90); do",
+            '  if ! kill -0 "$VR_STACK_PID" 2>/dev/null; then',
+            '    wait "$VR_STACK_PID" || exit $? ',
+            "  fi",
+            '  NODES="$(ros2 node list --no-daemon --spin-time 2 2>/dev/null || true)"',
+            "  VR_STACK_READY=true",
+            "  for VR_NODE in " + shlex.join(stack_nodes) + "; do",
+            '    if ! printf "%s\\n" "$NODES" | grep -Fxq -- "$VR_NODE"; then VR_STACK_READY=false; break; fi',
+            "  done",
+            '  [ "$VR_STACK_READY" = true ] && break',
+            "  sleep 0.5",
+            "done",
+            'if [ "$VR_STACK_READY" != true ]; then echo "Isaac VR 控制节点未在 45 秒内全部就绪。" >&2; exit 8; fi',
+            'python3 "$SIMULATED_VR_INPUT_SCRIPT" --ros-args -p publish_rate_hz:=30.0 &',
+            "SIMULATED_INPUT_PID=$!",
+            'echo "模拟 Pico 位姿和按键输入已启动；等待输入节点报告 SIMULATED_VR_INPUT_READY。"',
+            'if wait -n "$VR_STACK_PID" "$SIMULATED_INPUT_PID"; then',
+            "  CHILD_STATUS=0",
+            "else",
+            "  CHILD_STATUS=$?",
+            "fi",
+            'exit "$CHILD_STATUS"',
+        ]
+        script += "\n" + "\n".join(lines)
+        return cls._command(config, script, tty=True)
+
+    @classmethod
+    def build_video_forwarders(
+        cls, config: SimulationTaskConfig, camera_names: tuple[str, ...]
+    ) -> IsaacSimCommand:
+        """Forward selected Isaac camera topics to the VR headset over UDP."""
+        IsaacSimCommandBuilder._validate(config.simulation)
+        selected = set(camera_names)
+        if not selected or selected.difference(name for name, *_ in _VIDEO_CAMERAS):
+            raise ValueError("VR 图传必须选择至少一路有效相机")
+
+        cameras = tuple(camera for camera in _VIDEO_CAMERAS if camera[0] in selected)
+        topics = tuple(camera[2] for camera in cameras)
+        ports = ",".join(str(camera[3]) for camera in cameras)
+        script = IsaacSimCommandBuilder._runtime_script(config.simulation)
+        lines = [
+            f'echo "[VR 图传] 请在视频接收端使用下列可达的仿真主机 IPv4；UDP 端口：{ports}"',
+            "if command -v ip >/dev/null 2>&1; then ip -4 -o addr show scope global | awk '{print \"  \" $4 \" dev \" $2}'; else hostname -I; fi",
+            'FORWARDER_PREFIX="$(ros2 pkg prefix openarmx_head_vision_h264)" '
+            '|| { echo "仿真 ROS 环境缺少 openarmx_head_vision_h264" >&2; exit 6; }',
+            'FORWARDER_EXECUTABLE="$FORWARDER_PREFIX/lib/openarmx_head_vision_h264/vr_video_forwarder"',
+            'test -x "$FORWARDER_EXECUTABLE" '
+            '|| { echo "仿真 ROS 环境缺少 vr_video_forwarder 可执行文件" >&2; exit 6; }',
+            *cls._sensor_output_checks(
+                config, tuple(f"camera_{camera[0]}" for camera in cameras)
+            ),
+            *cls._topic_checks(topics),
+            *cls._image_topic_checks(topics),
+            "FORWARDER_PIDS=()",
+            "stop_forwarders() {",
+            '  trap - INT TERM',
+            '  for pid in "${FORWARDER_PIDS[@]}"; do kill -INT "$pid" 2>/dev/null || true; done',
+            '  for pid in "${FORWARDER_PIDS[@]}"; do wait "$pid" 2>/dev/null || true; done',
+            "}",
+            "trap 'stop_forwarders; exit 130' INT TERM",
+        ]
+        for name, node_name, topic, port in cameras:
+            lines.extend((
+                f'echo "VR 图传：{name}相机 {topic} -> UDP {port}"',
+                f'"$FORWARDER_EXECUTABLE" --ros-args -r __node:={node_name} '
+                f"-p image_topic:={shlex.quote(topic)} -p udp_port:={port} "
+                "-p flip_vertical:=false &",
+                'FORWARDER_PIDS+=("$!")',
+            ))
+        lines.extend((
+            "if wait -n \"${FORWARDER_PIDS[@]}\"; then",
+            "  wait_status=0",
+            "else",
+            "  wait_status=$?",
+            "fi",
+            "stop_forwarders",
+            'exit "$wait_status"',
+        ))
+        script += "\n" + "\n".join(lines)
+        # Keep the remote shell attached to a PTY so SimulationTaskRunner can
+        # stop it with Ctrl-C; local targets use the same command under setsid.
+        return cls._command(config, script, tty=True)
+
+    @classmethod
     def build_record_preflight(
         cls,
         config: SimulationTaskConfig,
@@ -106,6 +238,12 @@ class SimulationTaskCommandBuilder:
         schema_path: str,
         camera_path: str,
         dataset_path: str = "",
+        camera_topics: tuple[str, ...] = _CAMERA_TOPICS,
+        sensor_ids: tuple[str, ...] | None = None,
+        additional_topics: tuple[str, ...] = (),
+        runtime_files: tuple[tuple[str, str], ...] = (),
+        check_sensor_registry: bool = True,
+        require_lio: bool = True,
     ) -> IsaacSimCommand:
         schema_path = cls._absolute_target_path(schema_path, "Schema 配置")
         camera_path = cls._absolute_target_path(camera_path, "相机配置")
@@ -116,14 +254,47 @@ class SimulationTaskCommandBuilder:
                 f"test ! -e {shlex.quote(dataset_path)} || {{ echo '数据集目标已存在，请更换名称或保存路径' >&2; exit 7; }}",
             )
         script = cls._runtime_script(config)
+        camera_topics = tuple(camera_topics)
+        if any(not topic.startswith("/") or ".." in topic.split("/") for topic in camera_topics):
+            raise ValueError("相机话题必须是安全的绝对 ROS 话题名")
+        if any(
+            not topic.startswith("/") or ".." in topic.split("/")
+            for topic in (*camera_topics, *additional_topics)
+        ):
+            raise ValueError("采集传感器话题必须是安全的绝对 ROS 话题名")
+        required_topics = (
+            "/joint_states",
+            *(("/fastlio2/lio_odom",) if require_lio else ()),
+            *camera_topics,
+            *additional_topics,
+            *_RECORD_ACTION_TOPICS,
+        )
+        live_topics = (
+            "/joint_states",
+            *(("/fastlio2/lio_odom",) if require_lio else ()),
+            *camera_topics,
+            *additional_topics,
+            *_VR_POSE_TOPICS,
+            *_RECORD_ACTION_TOPICS,
+        )
         script += "\n" + "\n".join((
+            *cls._runtime_file_lines(runtime_files),
             f"test -f {shlex.quote(cls._record_script(config))} || {{ echo 'LeRobot 采集脚本不存在' >&2; exit 6; }}",
             f"test -f {shlex.quote(schema_path)} || {{ echo '仿真端 Schema 配置不存在' >&2; exit 6; }}",
             f"test -f {shlex.quote(camera_path)} || {{ echo '仿真端相机配置不存在' >&2; exit 6; }}",
             f"{shlex.quote(config.lerobot_python)} -c {shlex.quote(_LEROBOT_IMPORT_PROBE)}",
-            *cls._sensor_output_checks(config, tuple(f"camera_{name}" for name in ("base", "head", "left", "right"))),
-            *cls._topic_checks(_RECORD_TOPICS),
-            *cls._live_topic_checks(_RECORD_LIVE_TOPICS),
+            *(
+                cls._sensor_output_checks(
+                    config,
+                    sensor_ids or tuple(
+                        f"camera_{name}" for name in ("base", "head", "left", "right")
+                    ),
+                )
+                if check_sensor_registry
+                else ()
+            ),
+            *cls._topic_checks(required_topics),
+            *cls._live_topic_checks(live_topics),
             f"{shlex.quote(config.lerobot_python)} {shlex.quote(cls._record_script(config))} --help >/dev/null 2>&1 || {{ echo 'LeRobot 遥操作插件初始化失败；请检查仿真工作区安装' >&2; exit 6; }}",
             *dataset_check,
             'echo "SIMULATION_RECORD_PREFLIGHT_OK"',
@@ -144,6 +315,10 @@ class SimulationTaskCommandBuilder:
         fps: int,
         episode_time_s: int,
         reset_time_s: int,
+        environment_reset_assets: list[dict] | None = None,
+        environment_reset_api_url: str = "http://127.0.0.1:8085",
+        tactile_config_path: str = "",
+        runtime_files: tuple[tuple[str, str], ...] = (),
     ) -> IsaacSimCommand:
         schema_path = cls._absolute_target_path(schema_path, "Schema 配置")
         camera_path = cls._absolute_target_path(camera_path, "相机配置")
@@ -151,6 +326,11 @@ class SimulationTaskCommandBuilder:
         cls._validate_repo_id(dataset_repo_id)
         cls._validate_task(task)
         cls._validate_collection_values(episodes, fps, episode_time_s, reset_time_s)
+        if environment_reset_assets:
+            if not isinstance(environment_reset_assets, list):
+                raise ValueError("环境复位资产配置必须是列表")
+            if not environment_reset_api_url.startswith("http://127.0.0.1:"):
+                raise ValueError("环境复位 API 必须使用仿真主机本地回环地址")
 
         script_path = cls._record_script(config)
         command = [
@@ -178,9 +358,24 @@ class SimulationTaskCommandBuilder:
             f"--dataset.single_task={task.strip()}",
             "--resume=false",
         ]
+        if tactile_config_path.strip():
+            tactile_config_path = cls._absolute_target_path(
+                tactile_config_path, "触觉配置"
+            )
+            command.append(f"--robot.tactile_config={tactile_config_path}")
+        if environment_reset_assets:
+            command.extend((
+                "--robot.environment_reset_assets=" + json.dumps(
+                    environment_reset_assets,
+                    ensure_ascii=False,
+                    separators=(",", ":"),
+                ),
+                f"--robot.environment_reset_api_url={environment_reset_api_url}",
+            ))
         parent = str(PurePosixPath(dataset_path).parent)
         script = cls._runtime_script(config)
         script += "\n" + "\n".join((
+            *cls._runtime_file_lines(runtime_files),
             f"test -f {shlex.quote(schema_path)} || {{ echo '仿真端 Schema 配置不存在' >&2; exit 6; }}",
             f"test -f {shlex.quote(camera_path)} || {{ echo '仿真端相机配置不存在' >&2; exit 6; }}",
             f"if [ -e {shlex.quote(dataset_path)} ]; then echo '数据集目标已存在，请更换数据集名称或保存路径；不会自动删除已有数据。' >&2; exit 7; fi",
@@ -188,6 +383,23 @@ class SimulationTaskCommandBuilder:
             "exec " + shlex.join(command),
         ))
         return cls._command(config, script, tty=True)
+
+    @staticmethod
+    def _runtime_file_lines(runtime_files: tuple[tuple[str, str], ...]) -> tuple[str, ...]:
+        lines = []
+        for path, payload in runtime_files:
+            target = SimulationTaskCommandBuilder._absolute_target_path(
+                path, "运行时配置"
+            )
+            try:
+                base64.b64decode(payload, validate=True)
+            except (ValueError, TypeError) as exc:
+                raise ValueError("运行时配置内容必须是有效的 Base64") from exc
+            lines.extend((
+                f"mkdir -p {shlex.quote(str(PurePosixPath(target).parent))}",
+                f"printf %s {shlex.quote(payload)} | base64 --decode > {shlex.quote(target)}",
+            ))
+        return tuple(lines)
 
     @classmethod
     def build_inference_preflight(
@@ -363,6 +575,10 @@ class SimulationTaskCommandBuilder:
         script += "\n" + "\n".join((
             f"test -f {shlex.quote(workspace_setup)} || {{ echo 'OpenFlex VLA 工作区 install/setup.bash 不存在' >&2; exit 6; }}",
             f"source {shlex.quote(workspace_setup)}",
+            *(
+                (f"export PYTHONPATH={shlex.quote(config.lerobot_pythonpath)}:${{PYTHONPATH:-}}",)
+                if config.lerobot_pythonpath.strip() else ()
+            ),
             f"test -x {shlex.quote(config.lerobot_python)} || {{ echo 'LeRobot Python 不存在或不可执行' >&2; exit 6; }}",
             f"export LEROBOT_PYTHON={shlex.quote(config.lerobot_python)}",
             f"export HF_LEROBOT_HOME={shlex.quote(config.dataset_root)}",
@@ -392,7 +608,10 @@ class SimulationTaskCommandBuilder:
 
     @staticmethod
     def _topic_checks(topics: tuple[str, ...]) -> tuple[str, ...]:
-        lines = ['TOPICS="$(ros2 topic list)" || { echo "无法连接仿真 ROS 2 Domain" >&2; exit 8; }']
+        lines = [
+            'TOPICS="$(timeout 10s ros2 topic list --no-daemon --spin-time 3)" '
+            '|| { echo "无法连接仿真 ROS 2 Domain" >&2; exit 8; }'
+        ]
         missing_var = "MISSING_TOPICS"
         lines.append(f'{missing_var}=""')
         lines.append("for REQUIRED_TOPIC in " + shlex.join(topics) + "; do")
@@ -401,8 +620,13 @@ class SimulationTaskCommandBuilder:
             f'    {missing_var}="${{{missing_var}}} $REQUIRED_TOPIC"',
             "    continue",
             "  fi",
-            '  TOPIC_INFO="$(ros2 topic info "$REQUIRED_TOPIC" 2>/dev/null || true)"',
-            '  PUBLISHER_COUNT="$(printf "%s\\n" "$TOPIC_INFO" | sed -n "s/^Publisher count: //p" | head -n 1)"',
+            '  PUBLISHER_COUNT=0',
+            '  for ATTEMPT in 1 2 3 4 5 6 7 8 9 10 11 12; do',
+            '    TOPIC_INFO="$(ros2 topic info --no-daemon --spin-time 2 "$REQUIRED_TOPIC" 2>/dev/null || true)"',
+            '    PUBLISHER_COUNT="$(printf "%s\\n" "$TOPIC_INFO" | sed -n "s/^Publisher count: //p" | head -n 1)"',
+            '    if [ "${PUBLISHER_COUNT:-0}" -ge 1 ] 2>/dev/null; then break; fi',
+            '    if [ "$ATTEMPT" -lt 12 ]; then sleep 0.25; fi',
+            '  done',
             '  if ! [ "${PUBLISHER_COUNT:-0}" -ge 1 ] 2>/dev/null; then',
             f'    {missing_var}="${{{missing_var}}} $REQUIRED_TOPIC (无发布者)"',
             "  fi",
@@ -414,9 +638,25 @@ class SimulationTaskCommandBuilder:
         return tuple(lines)
 
     @staticmethod
+    def _image_topic_checks(topics: tuple[str, ...]) -> tuple[str, ...]:
+        lines = [
+            'MISSING_IMAGE_STREAMS=""',
+            "for IMAGE_TOPIC in " + shlex.join(topics) + "; do",
+            '  if ! timeout 5s ros2 topic echo --once "$IMAGE_TOPIC" >/dev/null 2>&1; then',
+            '    MISSING_IMAGE_STREAMS="$MISSING_IMAGE_STREAMS $IMAGE_TOPIC"',
+            "  fi",
+            "done",
+            'if [ -n "$MISSING_IMAGE_STREAMS" ]; then',
+            '  echo "仿真相机话题没有实时图像：$MISSING_IMAGE_STREAMS" >&2',
+            "  exit 8",
+            "fi",
+        ]
+        return tuple(lines)
+
+    @staticmethod
     def _live_topic_checks(topics: tuple[str, ...]) -> tuple[str, ...]:
         topic_probe = (
-            'timeout 3s ros2 topic echo --once "$0" >/dev/null 2>&1 '
+            'timeout 8s ros2 topic echo --once "$0" >/dev/null 2>&1 '
             '|| printf "%s\\n" "$0"'
         )
         missing_streams = (
@@ -520,6 +760,7 @@ class SimulationTaskRunner(QObject):
         self._process_factory = process_factory or (lambda: QProcess(self))
         self._process = None
         self._remote = False
+        self.report_starting = False
 
     @property
     def process(self):
@@ -532,20 +773,49 @@ class SimulationTaskRunner(QObject):
     def start(self, config: SimulationTaskConfig, command: IsaacSimCommand) -> None:
         if self.is_running:
             raise RuntimeError("仿真任务仍在运行")
+        if config.simulation.local:
+            self._start(command, config.simulation.repo_root, remote=False)
+        else:
+            self._start(command, None, remote=True)
+
+    def start_local(self, command: IsaacSimCommand, working_directory: str) -> None:
+        """Start an unrelated local simulation-sidecar under the same process supervisor."""
+        if self.is_running:
+            raise RuntimeError("仿真任务仍在运行")
+        if not working_directory.strip():
+            raise ValueError("本地任务工作目录不能为空")
+        self._start(command, working_directory, remote=False)
+
+    def start_remote(self, command: IsaacSimCommand) -> None:
+        """Start a remote SSH-managed process without an Isaac Sim task config."""
+        if self.is_running:
+            raise RuntimeError("仿真任务仍在运行")
+        if command.program != "ssh":
+            raise ValueError("远程任务必须由 SSH 命令启动")
+        self._start(command, None, remote=True)
+
+    def _start(self, command: IsaacSimCommand, working_directory: str | None, *, remote: bool) -> None:
         process = self._process_factory()
         self._process = process
-        self._remote = not config.simulation.local
+        self._remote = remote
         process.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
         process.readyReadStandardOutput.connect(self._read_output)
         process.finished.connect(self._on_finished)
         process.errorOccurred.connect(self._on_error)
-        if config.simulation.local:
-            process.setWorkingDirectory(config.simulation.repo_root)
+        started_signal = getattr(process, "started", None)
+        if self.report_starting and started_signal is not None:
+            started_signal.connect(self._on_started)
+        if not remote:
+            process.setWorkingDirectory(working_directory)
             process.setProcessEnvironment(QProcessEnvironment.systemEnvironment())
         process.setProgram(command.program)
         process.setArguments(command.arguments)
-        self.state_changed.emit("running")
+        self.state_changed.emit("starting" if self.report_starting else "running")
         process.start()
+
+    def _on_started(self) -> None:
+        if self.report_starting and self._process is not None:
+            self.state_changed.emit("running")
 
     def stop(self) -> None:
         process = self._process
@@ -558,7 +828,11 @@ class SimulationTaskRunner(QObject):
             pid = int(process.processId())
             if pid:
                 try:
-                    os.killpg(os.getpgid(pid), signal.SIGINT)
+                    # Let launch supervisors (for example, ros2 launch) forward
+                    # SIGINT and reap their children in order. Signalling the
+                    # whole group makes each ROS node handle the same interrupt
+                    # independently and can trigger duplicate rclpy shutdowns.
+                    os.kill(pid, signal.SIGINT)
                 except (ProcessLookupError, PermissionError, OSError):
                     process.terminate()
             else:

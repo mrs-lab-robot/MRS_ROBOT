@@ -432,6 +432,28 @@ def workflow_styles(night=False):
             background: {card_bg}; border: 1px solid {border}; border-radius: 7px;
             margin-top: 8px; padding-top: 8px;
         }}
+        QWidget#simulationConfigurationPage QGroupBox,
+        QWidget#sceneTaskPage QGroupBox,
+        QWidget#taskCenterPage QGroupBox,
+        QWidget#trainingPage QGroupBox,
+        QWidget#dataCollectionPage QGroupBox#simulationLaunchCard,
+        QWidget#dataCollectionPage QGroupBox#simulationRobotControlCard,
+        QWidget#dataCollectionPage QGroupBox#arenaRuntimePanel,
+        QWidget#sensorsPage QFrame#simulationSensorRow {{
+            background: {card_bg}; border: 1px solid {border}; border-radius: 7px;
+            margin-top: 8px; padding: 8px 10px 10px 10px;
+            color: {text};
+        }}
+        QWidget#simulationConfigurationPage QGroupBox::title,
+        QWidget#sceneTaskPage QGroupBox::title,
+        QWidget#taskCenterPage QGroupBox::title,
+        QWidget#trainingPage QGroupBox::title,
+        QWidget#dataCollectionPage QGroupBox#simulationLaunchCard::title,
+        QWidget#dataCollectionPage QGroupBox#simulationRobotControlCard::title,
+        QWidget#dataCollectionPage QGroupBox#arenaRuntimePanel::title {{
+            subcontrol-origin: margin; left: 10px; padding: 0 4px;
+            color: {text}; font-weight: 700;
+        }}
         QWidget#dataManagementPage QGroupBox::title {{
             subcontrol-origin: margin; left: 10px; padding: 0 4px;
         }}

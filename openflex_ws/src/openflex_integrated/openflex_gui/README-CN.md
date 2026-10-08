@@ -53,12 +53,31 @@ colcon build --packages-select openflex_gui
 ros2 run openflex_gui openflex_gui
 ```
 
-### 真机与仿真推理环境
+### 真机 / 仿真运行模式
 
-顶部“运行模式”会决定推理启动链路：
+顶部运行模式互斥，切换前需停止当前模式启动的任务：
 
-- **真机模式**直接使用当前机器的 ROS 2/OpenFlex 工作区和 `lerobot-infer-openflex.py`。真机推理不读取 Isaac Sim 配置，也不需要填写“OpenFleX underlay”。
-- **仿真模式**才会启动 Isaac Sim，并要求在仿真控制页填写目标机器上的 ROS setup、OpenFleX underlay、Isaac 仿真仓库和 Isaac Sim 安装目录，全部必须是绝对路径。
+- **真机** 控制实体 MRS_ROBOT，使用当前机器的 ROS 2/OpenFlex 工作区和硬件流程。
+- **仿真** 用于所有仿真后端：可运行经典 ROS 2 + Isaac Sim 流程，也可在同一模式下启动 Arena Kit 与 VR ROS 桥。两种仿真后端互斥，均会锁定真机控制。
+
+### Isaac Sim、RViz 与传感器
+
+1. 顶部切换到 **仿真**，进入左侧 **仿真控制**。先连接并检查环境，通过后点击“启动 Isaac Sim”。本机 Isaac Sim 6 的运行目录为 `/media/y/workdisk/sim/isaacsim-6.0/runtime`。
+2. 同一页有独立的 **RViz** 卡片；默认启动仅显示机器人状态和控制面板：左侧“底盘+升降控制”，右侧头部与双臂。相机图像和雷达默认关闭；勾选“相机图像”和/或“雷达点云”后再启动 RViz，才会显示“相机与雷达”页。每路相机仅在收到图像后出现对应标签，Livox 与 `/scan` 也仅在收到数据后出现对应页。显示选项不会启动传感器；仿真升降按钮收到新鲜的 `/joint_states` 中 `lift_joint` 状态后才会启用，并通过 `/lift_manual_position_controller/step_command` 和 `/lift_manual_position_controller/jog_command` 控制仿真升降。
+3. 相机、雷达和 IMU 不在“仿真控制”页启动。进入左侧 **传感启动**（Sensors）页，等待 Isaac Sim 与机器人控制核心启动，再按需点击各设备的“创建传感器”；用“刷新仿真状态”检查创建结果，停止时点击对应的销毁按钮。仿真核心未运行时，传感创建控件会保持不可用。
+4. 仿真相机创建并输出图像后，可在各相机行勾选“图传”，再点“启动图传”；只会转发选中的相机，头部/左腕/右腕/底盘分别使用 VR UDP 端口 5600/5601/5602/5603。转发器跟随仿真机器配置，在 Isaac Sim 主机的 ROS 2 环境运行；启动日志会列出仿真主机可达的 IPv4。VR 视频接收端必须能访问该地址并使用对应 UDP 端口。停止图传后才能销毁正在使用的相机。Arena 后端不提供此 Isaac Sim 相机图传。
+
+### Isaac Sim 数据采集与模拟 VR
+
+真机与经典 Isaac Sim 使用同一张 **数据采集** 页面和同一个 LeRobot 录制脚本。仿真采集流程是：启动经典 Isaac Sim → 在 **环境/任务配置** 页面加载场景与任务 → 在 **传感启动** 页面创建需要的传感器 → 打开 **数据采集** 页面并点击“开始采集”。页面默认选择“模拟 VR”；它会在当前仿真 ROS Domain 启动 Pico 标准位姿/按键输入，并经过 Isaac 仿真仓库原有的 VR 双臂、头部、底盘和升降控制节点生成动作，不需要接入头显。预检通过后，原有 LeRobot 采集器仍会读取仿真相机、关节状态和这些遥操作动作。
+
+若要接真机头显，在“VR 输入来源”改选“真实 Pico VR”，先在仿真控制页启动 VR 遥操作，再让 Pico 向仿真主机的 UDP 5100 发送数据。模拟输入只用于 Isaac Sim 仿真模式；采集进程不会向真机发送控制指令。
+
+### Arena 场景/任务目录
+
+Arena 区域用于浏览和启动上游 YAML 场景/任务：留空任务会以 `NoTask` 载入所选场景，选择任务则载入该任务 YAML 定义的完整场景/任务图。切换配置前先停止当前 Arena Kit 与 ROS 桥，避免在运行中的 Stage 上叠加场景。Arena 的 Episode 操作及其数据输出仍由 Arena Kit 自身负责；它不是 Isaac Sim/真机共用的 LeRobot 数据采集后端。Arena 与经典 Isaac Sim 互斥，使用仿真页的 ROS Domain ID，不启动实体机器人 bringup。
+
+改完代码后，从现有桌面图标正常关闭并重新打开 GUI，或在已 source ROS Humble 与 OpenFleX 工作区后运行 `ros2 run openflex_gui openflex_gui`。
 
 切换模式后请重启对应的传感器和推理任务，避免复用另一模式的运行进程。模型推理页会根据所选 checkpoint 自动解析输入传感器；只有当前模式所需的 ROS 话题就绪后，“开始推理”才会启用。
 

@@ -32,8 +32,11 @@ import sys
 import threading
 import time
 import traceback
+import hashlib
+import json
 from dataclasses import dataclass, field
 import inspect
+from pathlib import Path
 from typing import Any
 
 import lerobot.scripts.lerobot_record as upstream
@@ -44,6 +47,7 @@ from openflex_tactile_dataset import (
     build_tactile_dataset_frame,
     tactile_metadata,
 )
+from episode_provenance import EpisodeProvenanceWriter
 
 SCHEMA_CONFIG_ENV = "OPENFLEX_SCHEMA_CONFIG"
 CAMERA_CONFIG_ENV = "OPENFLEX_CAMERA_CONFIG"
@@ -643,6 +647,32 @@ def _episode_buffer_size(dataset: Any) -> int:
         return 0
 
 
+def _make_episode_provenance_writer(dataset: Any, dataset_repo_id: str) -> EpisodeProvenanceWriter:
+    dataset_root = getattr(dataset, "root", None)
+    if dataset_root is None:
+        raise RuntimeError("LeRobot dataset does not expose its root; cannot link episode provenance safely")
+    return EpisodeProvenanceWriter(
+        Path(dataset_root) / "openflex_episode_provenance",
+        dataset_repo_id=dataset_repo_id,
+    )
+
+
+def _record_config_sha256(cfg: Any) -> str:
+    config_payload = upstream.asdict(cfg)
+    serialized = json.dumps(config_payload, sort_keys=True, separators=(",", ":"), default=str)
+    return hashlib.sha256(serialized.encode("utf-8")).hexdigest()
+
+
+def _record_input_source(cfg: Any, remote_policy_client: Any | None) -> str:
+    if remote_policy_client is not None:
+        return "remote_policy"
+    if getattr(cfg, "policy", None) is not None:
+        return "local_policy"
+    teleop = getattr(cfg, "teleop", None)
+    teleop_type = getattr(teleop, "type", None) if teleop is not None else None
+    return f"teleoperation:{teleop_type}" if teleop_type else "teleoperation"
+
+
 def _discard_current_episode_buffer(dataset: Any, reason: str) -> None:
     size = _episode_buffer_size(dataset)
     if size <= 0:
@@ -947,6 +977,7 @@ def _record_loop_with_progress(
     total_episodes: int = 1,
     record_frames: bool = True,
     require_action: bool = True,
+    provenance_writer: EpisodeProvenanceWriter | None = None,
 ) -> None:
     if record_frames and dataset is None:
         raise ValueError("record_frames=True requires a dataset")
@@ -1068,6 +1099,7 @@ def _record_loop_with_progress(
 
         stage_t = time.perf_counter()
         obs = robot.get_observation()
+        observation_timestamp_s = time.perf_counter() - start_episode_t
         stage_s["get_obs"] = time.perf_counter() - stage_t
 
         stage_t = time.perf_counter()
@@ -1276,9 +1308,10 @@ def _record_loop_with_progress(
             action_values = None
             robot_action_to_send = None
 
+        robot_reported_action = None
         if robot_action_to_send is not None:
             stage_t = time.perf_counter()
-            robot.send_action(robot_action_to_send)
+            robot_reported_action = robot.send_action(robot_action_to_send)
             stage_s["send"] = time.perf_counter() - stage_t
 
         if record_frames:
@@ -1289,6 +1322,19 @@ def _record_loop_with_progress(
             stage_t = time.perf_counter()
             dataset.add_frame(frame)
             stage_s["add_frame"] = time.perf_counter() - stage_t
+            if provenance_writer is not None and action_values is not None:
+                command_dispatch_enabled = getattr(
+                    getattr(robot, "config", None), "skip_send_action", None
+                )
+                if command_dispatch_enabled is not None:
+                    command_dispatch_enabled = not bool(command_dispatch_enabled)
+                provenance_writer.append_step(
+                    observation_timestamp_s=observation_timestamp_s,
+                    input_action=action_values,
+                    robot_command=robot_action_to_send,
+                    robot_reported_action=robot_reported_action,
+                    command_dispatch_enabled=command_dispatch_enabled,
+                )
 
         if display_data and (action_values is not None or not require_action):
             stage_t = time.perf_counter()
@@ -1387,6 +1433,9 @@ def record(cfg: OpenFlexRecordConfig) -> upstream.LeRobotDataset:
 
     dataset = None
     listener = None
+    provenance_writer: EpisodeProvenanceWriter | None = None
+    provenance_config_sha256: str | None = None
+    provenance_input_source: str | None = None
 
     try:
         if cfg.resume:
@@ -1413,6 +1462,9 @@ def record(cfg: OpenFlexRecordConfig) -> upstream.LeRobotDataset:
                 cfg.dataset.fps,
                 **_make_dataset_create_kwargs(cfg, robot, dataset_features),
             )
+
+        provenance_writer = _make_episode_provenance_writer(dataset, cfg.dataset.repo_id)
+        provenance_config_sha256 = _record_config_sha256(cfg)
 
         policy = None if cfg.policy is None else upstream.make_policy(cfg.policy, ds_meta=dataset.meta)
         preprocessor = None
@@ -1455,6 +1507,8 @@ def record(cfg: OpenFlexRecordConfig) -> upstream.LeRobotDataset:
                 cfg.openflex_async_aggregate_fn,
             )
 
+        provenance_input_source = _record_input_source(cfg, remote_policy_client)
+
         robot.connect()
         if teleop is not None:
             teleop.connect()
@@ -1473,6 +1527,12 @@ def record(cfg: OpenFlexRecordConfig) -> upstream.LeRobotDataset:
             recorded_episodes = 0
             while recorded_episodes < cfg.dataset.num_episodes and not events["stop_recording"]:
                 current_episode = recorded_episodes + 1
+                provenance_writer.begin_episode(
+                    dataset_episode_index=int(dataset.num_episodes),
+                    task_id=cfg.dataset.single_task or "unspecified_task",
+                    input_source=provenance_input_source or "unknown",
+                    config_sha256=provenance_config_sha256 or "unknown",
+                )
                 _emit_collection_progress(
                     "recording",
                     recorded_episodes,
@@ -1502,9 +1562,12 @@ def record(cfg: OpenFlexRecordConfig) -> upstream.LeRobotDataset:
                     phase_label="REC",
                     episode_index=recorded_episodes + 1,
                     total_episodes=cfg.dataset.num_episodes,
+                    provenance_writer=provenance_writer,
                 )
 
                 if events["stop_recording"] or events.get("discard_current_episode", False):
+                    if provenance_writer.has_active_episode:
+                        provenance_writer.discard_episode(reason="stop request")
                     _discard_current_episode_buffer(dataset, "stop request")
                     _emit_collection_progress(
                         "stopped",
@@ -1553,6 +1616,8 @@ def record(cfg: OpenFlexRecordConfig) -> upstream.LeRobotDataset:
                     )
 
                 if events["stop_recording"] or events.get("discard_current_episode", False):
+                    if provenance_writer.has_active_episode:
+                        provenance_writer.discard_episode(reason="stop request")
                     _discard_current_episode_buffer(dataset, "stop request")
                     _emit_collection_progress(
                         "stopped",
@@ -1572,10 +1637,14 @@ def record(cfg: OpenFlexRecordConfig) -> upstream.LeRobotDataset:
                     )
                     events["rerecord_episode"] = False
                     events["exit_early"] = False
+                    if provenance_writer.has_active_episode:
+                        provenance_writer.discard_episode(reason="rerecord requested")
                     dataset.clear_episode_buffer()
                     continue
 
+                expected_dataset_frames = _episode_buffer_size(dataset)
                 dataset.save_episode()
+                provenance_writer.finish_episode(expected_dataset_frames=expected_dataset_frames)
                 recorded_episodes += 1
                 upstream.logging.info(
                     "Saved episode %s/%s",
@@ -1594,6 +1663,12 @@ def record(cfg: OpenFlexRecordConfig) -> upstream.LeRobotDataset:
         raise
     finally:
         upstream.log_say("Stop recording", cfg.play_sounds, blocking=True)
+
+        if provenance_writer is not None and provenance_writer.has_active_episode:
+            try:
+                provenance_writer.mark_incomplete(reason="recorder_shutdown_before_episode_commit")
+            except Exception:
+                upstream.logging.exception("Failed to close incomplete episode provenance sidecar.")
 
         if dataset:
             dataset.finalize()

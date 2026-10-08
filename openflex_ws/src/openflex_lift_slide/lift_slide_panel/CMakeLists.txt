@@ -64,6 +64,7 @@ install(
 )
 
 ament_export_libraries(${PROJECT_NAME})
+ament_export_include_directories(include)
 ament_export_dependencies(
   lift_slide_msgs
   pluginlib
@@ -73,5 +74,23 @@ ament_export_dependencies(
   std_msgs
   std_srvs
 )
+
+if(BUILD_TESTING)
+  find_package(ament_cmake_gtest REQUIRED)
+  ament_add_gtest(test_lift_panel_simulation
+    test/test_lift_panel_simulation.cpp
+  )
+  if(TARGET test_lift_panel_simulation)
+    target_link_libraries(test_lift_panel_simulation ${PROJECT_NAME})
+    ament_target_dependencies(test_lift_panel_simulation
+      rclcpp
+      sensor_msgs
+      std_msgs
+    )
+    set_tests_properties(test_lift_panel_simulation PROPERTIES
+      ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
+    )
+  endif()
+endif()
 
 ament_package()
