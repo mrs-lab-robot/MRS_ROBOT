@@ -121,7 +121,7 @@ def build(self) -> QWidget:
         status_group.addWidget(status_label)
         overview_layout.addLayout(status_group)
     overview_layout.addStretch(1)
-    refresh_status = QLabel('自动检测 · 每 3 秒')
+    refresh_status = QLabel('自动检测 · 每 1 秒')
     refresh_status.setObjectName('sensorStatusAuto')
     refresh_status.setStyleSheet('color: #708096;')
     overview_layout.addWidget(refresh_status)

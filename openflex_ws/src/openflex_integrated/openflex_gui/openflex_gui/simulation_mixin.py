@@ -8,6 +8,7 @@ This mixin contains all simulation workflow logic.
 
 import json
 import os
+import subprocess
 from dataclasses import replace
 from pathlib import Path, PurePosixPath
 
@@ -2233,7 +2234,7 @@ class SimulationMixin:
                     self.inference_detected_model.setText(
                         f"已选择 checkpoint：{self._inference_sensor_requirements['model_path']}"
                     )
-            except (OSError, ValueError, json.JSONDecodeError):
+            except (OSError, ValueError, json.JSONDecodeError, subprocess.TimeoutExpired):
                 self._inference_sensor_requirements = None
                 if hasattr(self, 'inference_detected_model'):
                     self.inference_detected_model.setText(
@@ -2320,6 +2321,28 @@ class SimulationMixin:
             self.inference_runtime_status.setText('请停止 VR 遥操作和数据采集后再开始推理。')
             return
         requirements = self._inference_sensor_requirements or {}
+        if not simulation_mode:
+            if not requirements.get('plan_path'):
+                self.inference_runtime_status.setText('请先选择并核对真机 checkpoint 与 schema。')
+                return
+            if requirements.get('fps') != self.inference_fps_spin.value():
+                self.inference_runtime_status.setText('推理帧率已改变，请重新准备传感器。')
+                return
+            control_issue = self._real_control_process_issue(require_existing=True)
+            if control_issue:
+                self.inference_runtime_status.setText(control_issue)
+                self.inference_log.append(control_issue)
+                return
+            action_issue = self._real_action_source_issue()
+            if action_issue:
+                self.inference_runtime_status.setText(action_issue)
+                self.inference_log.append(action_issue)
+                return
+            publisher_issue = self._real_inference_publishers_issue(requirements)
+            if publisher_issue:
+                self.inference_runtime_status.setText(publisher_issue)
+                self.inference_log.append(publisher_issue)
+                return
         model_path = requirements.get('model_path', self.inference_model_path_edit.text())
         try:
             device = {0: 'auto', 1: 'cpu', 2: 'cuda'}.get(
@@ -2328,8 +2351,14 @@ class SimulationMixin:
             config = self._inference_task_config()
             inference_args = {
                 'model_path': model_path,
-                'schema_path': self._simulation_vla_path(self.inference_schema_edit.text()),
-                'camera_path': self._simulation_vla_path(self.inference_camera_edit.text()),
+                'schema_path': (
+                    self._simulation_vla_path(self.inference_schema_edit.text())
+                    if simulation_mode else requirements['schema_path']
+                ),
+                'camera_path': (
+                    self._simulation_vla_path(self.inference_camera_edit.text())
+                    if simulation_mode else requirements['camera_path']
+                ),
                 'dataset_repo_id': self.inference_dataset_edit.text(),
                 'task': self.inference_task_edit.text(),
                 'fps': self.inference_fps_spin.value(),
@@ -2351,6 +2380,7 @@ class SimulationMixin:
                         simulation=replace(config.simulation, repo_root=_WORKSPACE_DIR),
                     ),
                     **inference_args,
+                    prepared_config_path=requirements['plan_path'],
                 )
             self._reset_inference_progress()
             self._inference_paused = False

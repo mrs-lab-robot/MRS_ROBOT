@@ -18,6 +18,8 @@ import threading
 import re
 import shlex
 import json
+import html
+import math
 import yaml
 import tempfile
 import shutil
@@ -37,8 +39,8 @@ from PySide6.QtWidgets import (
     QDialog, QDialogButtonBox, QFormLayout, QListWidget, QListWidgetItem,
     QProgressBar, QAbstractSpinBox, QDoubleSpinBox
 )
-from PySide6.QtCore import Qt, QProcess, QProcessEnvironment, QSettings, Signal, QObject, QTimer, QSignalBlocker
-from PySide6.QtGui import QFont, QColor, QPalette, QTextCursor, QIcon, QImage, QPixmap
+from PySide6.QtCore import Qt, QProcess, QProcessEnvironment, QSettings, Signal, QObject, QTimer, QSignalBlocker, QRectF
+from PySide6.QtGui import QFont, QColor, QPalette, QTextCursor, QIcon, QImage, QPixmap, QPainter, QPen
 
 from .motor_manager_adapter import MotorManagerAdapter
 from .deployment_runner import DeploymentCommandBuilder, DeploymentRunner, DEPLOYMENT_TASKS
@@ -68,7 +70,10 @@ from .theme_manager import ThemeManager
 from .theme_styles import apply_theme_to_window
 from .collection_requirements import schema_dependencies, collection_requirements, tactile_topics
 from .ui_kit import StatusDot, button as ui_button, build_log_panel as ui_build_log_panel, build_control_step as ui_build_control_step
-from .sensor_bridges import CameraPreviewBridge, SensorRateBridge, TopicSnapshotBridge
+from .sensor_bridges import (
+    CameraPreviewBridge, SensorRateBridge, TopicSnapshotBridge,
+    BatteryStatusBridge, _battery_power_label, _battery_power_short_label,
+)
 from .constants import (
     WORKSPACE_DIR, SRC_DIR, ICON_FILE, CAN_HELPER, DISABLE_CAN_HELPER,
     BATTERY_SERIAL_HELPER, CAMERA_CONFIG, CAMERA_CONFIG_15FPS, TACTILE_CONFIG,
@@ -134,6 +139,7 @@ FORCE_STOP_TIMEOUT_MS = 8000
 DEACTIVATE_TIMEOUT_SECONDS = 4
 COMBINED_VR_START_DELAY_MS = 4000
 ROS_DOMAIN_ID_SETTING_KEY = 'ros/domain_id'
+BATTERY_SERIAL_PORT_SETTING_KEY = 'battery/serial_port'
 RUNTIME_MODE_SETTING_KEY = 'runtime/mode'
 SIMULATION_BACKEND_SETTING_KEY = 'simulation/backend'
 # Arena 是唯一的仿真后端
@@ -301,6 +307,13 @@ class MainWindow(SceneArenaMixin, SensorMixin, MotorMixin, DataCollectionMixin, 
         self._simulation_inference_preflight_passed = False
         self._inference_sensor_requirements = None
         self._inference_sensor_ready = False
+        self._inference_sensor_prepare_active = False
+        self._inference_started_real_sensors = set()
+        self._inference_publisher_ready = False
+        self._inference_publisher_probe_active = False
+        self._inference_publisher_probe_busy = False
+        self._inference_publisher_generation = 0
+        self._inference_publisher_issue = None
         self._inference_model_catalog = []
         self._inference_selected_experiment = None
         self._inference_selected_model_path = None
@@ -396,6 +409,17 @@ class MainWindow(SceneArenaMixin, SensorMixin, MotorMixin, DataCollectionMixin, 
         self._proc_bringup: QProcess | None = None
         self._proc_battery: QProcess | None = None
         self._battery_stop_requested = False
+        self._battery_status_bridge = BatteryStatusBridge(self.ros_domain_id)
+        self._battery_status_bridge.reading.connect(self._on_battery_reading)
+        self._battery_status_bridge.error.connect(self._log_err)
+        self._battery_subscription_running = False
+        self._battery_monitor_owned = False
+        self._battery_level = None
+        self._battery_power_status = None
+        self._battery_last_reading_at = None
+        self._battery_timeout_timer = QTimer(self)
+        self._battery_timeout_timer.setInterval(1000)
+        self._battery_timeout_timer.timeout.connect(self._check_battery_timeout)
         self._proc_vr: QProcess | None = None
         self._proc_video: QProcess | None = None
         self._proc_camera: QProcess | None = None
@@ -413,6 +437,13 @@ class MainWindow(SceneArenaMixin, SensorMixin, MotorMixin, DataCollectionMixin, 
         self._camera_preview_bridge.frame.connect(self._on_camera_preview_frame)
         self._camera_preview_bridge.tactile_frame.connect(self._on_tactile_preview_frame)
         self._camera_preview_bridge.error.connect(self._on_camera_preview_error)
+        self._preview_display_timer = QTimer(self)
+        self._preview_display_timer.setInterval(100)
+        self._preview_display_timer.timeout.connect(self._flush_preview_frames)
+        self._sensor_log_pending = deque(maxlen=2000)
+        self._sensor_log_flush_timer = QTimer(self)
+        self._sensor_log_flush_timer.setInterval(250)
+        self._sensor_log_flush_timer.timeout.connect(self._flush_sensor_log)
         self.tactile_controls = {}
         self.tactile_preview_labels = {}
         self.data_source_controls = {}
@@ -446,7 +477,7 @@ class MainWindow(SceneArenaMixin, SensorMixin, MotorMixin, DataCollectionMixin, 
         # Created before _build_ui because the initial page selection happens
         # while the widget tree is being assembled.
         self._sensor_status_timer = QTimer(self)
-        self._sensor_status_timer.setInterval(3000)
+        self._sensor_status_timer.setInterval(1000)
         self._sensor_status_timer.timeout.connect(
             lambda: self._refresh_sensor_runtime_statuses(write_log=False)
         )
@@ -456,7 +487,7 @@ class MainWindow(SceneArenaMixin, SensorMixin, MotorMixin, DataCollectionMixin, 
             self._refresh_simulation_sensor_status
         )
         self._data_status_timer = QTimer(self)
-        self._data_status_timer.setInterval(3000)
+        self._data_status_timer.setInterval(1000)
         self._data_status_timer.timeout.connect(
             lambda: self._on_data_preflight(prepare_runtime=False)
         )
@@ -494,6 +525,23 @@ class MainWindow(SceneArenaMixin, SensorMixin, MotorMixin, DataCollectionMixin, 
         title.setFont(QFont('Sans', 12, QFont.Bold))
         health = QLabel('● 控制台就绪')
         health.setObjectName('healthStatus')
+        self.battery_status = QWidget()
+        self.battery_status.setObjectName('batteryStatus')
+        battery_layout = QHBoxLayout(self.battery_status)
+        battery_layout.setContentsMargins(0, 0, 0, 0)
+        battery_layout.setSpacing(2)
+        self.battery_icon = QLabel()
+        self.battery_icon.setObjectName('batteryIcon')
+        self.battery_icon.setFixedSize(23, 15)
+        self.battery_text = QLabel('--%')
+        self.battery_text.setObjectName('batteryText')
+        self.battery_text.setMinimumWidth(34)
+        battery_layout.addWidget(self.battery_icon)
+        battery_layout.addWidget(self.battery_text)
+        self.battery_state_text = QLabel('无数据')
+        self.battery_state_text.setObjectName('batteryStateText')
+        battery_layout.addWidget(self.battery_state_text)
+        self.battery_status.setToolTip('等待 /battery_state 电量数据')
         platform = QLabel('ROS 2')
         platform.setObjectName('platformLabel')
         self.runtime_mode_selector = RuntimeModeSelector(self)
@@ -526,6 +574,7 @@ class MainWindow(SceneArenaMixin, SensorMixin, MotorMixin, DataCollectionMixin, 
         topbar_layout.addWidget(self.runtime_mode_selector)
         topbar_layout.addWidget(self.runtime_mode_status)
         topbar_layout.addStretch(1)
+        topbar_layout.addWidget(self.battery_status)
         topbar_layout.addWidget(health)
         topbar_layout.addSpacing(10)
         topbar_layout.addWidget(platform)
@@ -765,7 +814,9 @@ class MainWindow(SceneArenaMixin, SensorMixin, MotorMixin, DataCollectionMixin, 
             self._on_data_preflight(prepare_runtime=False)
         else:
             self._data_status_timer.stop()
-            self._sensor_rate_bridge.stop()
+            if index not in {PAGE_SENSORS, PAGE_INFERENCE}:
+                self._sensor_rate_bridge.stop()
+        self._sync_preview_bridge()
 
     def _set_runtime_mode(self, mode: str) -> bool:
         """Switch the workspace mode without allowing real-hardware overlap."""
@@ -798,6 +849,7 @@ class MainWindow(SceneArenaMixin, SensorMixin, MotorMixin, DataCollectionMixin, 
             )
             return False
 
+        self._invalidate_inference_publisher_probe()
         self.runtime_mode = mode
         self.settings.setValue(RUNTIME_MODE_SETTING_KEY, mode)
         self.settings.sync()
@@ -810,6 +862,10 @@ class MainWindow(SceneArenaMixin, SensorMixin, MotorMixin, DataCollectionMixin, 
 
     def _apply_runtime_mode_state(self):
         is_simulation = self.runtime_mode == SIM_MODE
+        self.battery_status.setVisible(not is_simulation)
+        self.inference_sensor_prepare_button.setVisible(not is_simulation)
+        self.inference_sensor_close_button.setVisible(not is_simulation)
+        self._sync_battery_subscription()
         is_simulated = is_simulated_mode(self.runtime_mode)
         self.runtime_mode_selector.set_mode(self.runtime_mode)
         if hasattr(self, 'sensors_page_title'):
@@ -929,7 +985,6 @@ class MainWindow(SceneArenaMixin, SensorMixin, MotorMixin, DataCollectionMixin, 
             return '整机控制与 VR 启动流程仍在执行'
         process_labels = (
             (self._proc_bringup, '整机控制'),
-            (self._proc_battery, '电池监控'),
             (self._proc_vr, 'VR 遥操作'),
             (self._proc_video, '视频图传'),
             (self._proc_camera, '相机预览'),
@@ -951,6 +1006,7 @@ class MainWindow(SceneArenaMixin, SensorMixin, MotorMixin, DataCollectionMixin, 
     def _apply_theme(self):
         apply_theme_to_window(self, self.theme_manager.current_theme == 'night')
         self._update_theme_button()
+        self._update_battery_display()
         if self.motor_manager_adapter is not None:
             self.motor_manager_adapter.set_theme(self.theme_manager.current_theme)
 
@@ -989,6 +1045,10 @@ class MainWindow(SceneArenaMixin, SensorMixin, MotorMixin, DataCollectionMixin, 
         self.ros_domain_id = parsed
         self._camera_preview_bridge.set_domain_id(parsed)
         self._sensor_rate_bridge.set_domain_id(parsed)
+        if parsed != previous:
+            self._invalidate_inference_publisher_probe()
+            self._battery_status_bridge.set_domain_id(parsed)
+            self._sync_battery_subscription(restart=True)
         self.settings.setValue(ROS_DOMAIN_ID_SETTING_KEY, parsed)
         self.settings.sync()
         self._refresh_ros_domain_button()
@@ -2016,7 +2076,7 @@ class MainWindow(SceneArenaMixin, SensorMixin, MotorMixin, DataCollectionMixin, 
                     and not self._rate_monitor_warming()
                 )
             ):
-                failed_sources.append(control['label'])
+                failed_sources.append(key)
 
         self._set_data_condition_state('schema', os.path.isfile(schema_path))
         wholebody_ready = (
@@ -2035,7 +2095,9 @@ class MainWindow(SceneArenaMixin, SensorMixin, MotorMixin, DataCollectionMixin, 
         if not wholebody_ready:
             errors.append('整机控制未就绪')
         if failed_sources:
-            errors.append('无实时数据：' + '、'.join(failed_sources))
+            errors.append('无实时数据：' + '、'.join(
+                self.data_source_controls[key]['label'] for key in failed_sources
+            ))
 
         if errors:
             self.data_collection_status.setText(
@@ -2103,7 +2165,10 @@ class MainWindow(SceneArenaMixin, SensorMixin, MotorMixin, DataCollectionMixin, 
                 self._on_stop_vr()
             if self._process_running(self._proc_bringup):
                 self._on_stop_bringup()
-            elif self._process_running(self._proc_battery):
+        if self._process_running(self._proc_battery):
+            if self._battery_monitor_owned:
+                self._stop_battery_status_monitor()
+            else:
                 self._stop_battery_monitor()
 
         QTimer.singleShot(250, self._poll_shutdown_all_finished)
@@ -2550,6 +2615,11 @@ class MainWindow(SceneArenaMixin, SensorMixin, MotorMixin, DataCollectionMixin, 
         if self._proc_bringup and self._proc_bringup.state() != QProcess.NotRunning:
             self._log('整机控制已在运行中')
             return
+        control_issue = self._real_control_process_issue(starting=True)
+        if control_issue:
+            self._log_err(control_issue)
+            self.dot_bringup.set_state('error')
+            return
 
         if self._motor_maintenance_active():
             self._log_err('整机控制启动已取消：电机管理仍有直接硬件连接，请先断开')
@@ -2639,7 +2709,6 @@ class MainWindow(SceneArenaMixin, SensorMixin, MotorMixin, DataCollectionMixin, 
             self._call_ui(self._do_stop_bringup)
 
     def _do_stop_bringup(self):
-        self._stop_battery_monitor()
         if (
             self._combined_stop_pending
             and (
@@ -2688,6 +2757,11 @@ class MainWindow(SceneArenaMixin, SensorMixin, MotorMixin, DataCollectionMixin, 
         self._auto_start_vr_pending = False
         if self._proc_vr and self._proc_vr.state() != QProcess.NotRunning:
             self._log('VR 遥操作已在运行中')
+            return
+        control_issue = self._real_control_process_issue()
+        action_issue = self._real_action_source_issue() if not control_issue else None
+        if control_issue or action_issue:
+            self._log_err(control_issue or action_issue)
             return
 
 
@@ -2835,6 +2909,10 @@ class MainWindow(SceneArenaMixin, SensorMixin, MotorMixin, DataCollectionMixin, 
         if self._process_running(self._proc_fast_lio):
             self._log('FAST-LIO2 已在运行中')
             return
+        sensor_issue = self._external_real_sensor_issue('fast_lio')
+        if sensor_issue:
+            self._sensor_log_err(sensor_issue)
+            return
         topics = set(self._topic_snapshot)
         if not {'/livox/lidar', '/livox/imu'}.issubset(topics):
             message = 'FAST-LIO2 未启动：请先启动雷达，并确认点云与 IMU 都已就绪'
@@ -2964,7 +3042,6 @@ class MainWindow(SceneArenaMixin, SensorMixin, MotorMixin, DataCollectionMixin, 
         stopped_by_user = label == '图传' and self._video_stop_requested
         if label == '整机控制':
             self._auto_start_vr_pending = False
-            self._stop_battery_monitor()
             if self._combined_bringup_owned:
                 self._combined_bringup_owned = False
                 if self._combined_vr_owned:
@@ -3046,6 +3123,13 @@ class MainWindow(SceneArenaMixin, SensorMixin, MotorMixin, DataCollectionMixin, 
     def closeEvent(self, event):
         if hasattr(self, 'task_center_refresh_timer'):
             self.task_center_refresh_timer.stop()
+        self._preview_display_timer.stop()
+        self._sensor_log_flush_timer.stop()
+        self._flush_sensor_log()
+        self._battery_status_bridge.stop()
+        self._battery_timeout_timer.stop()
+        self._stop_battery_status_monitor()
+        self._invalidate_inference_publisher_probe()
         self._camera_preview_bridge.stop()
         self._sensor_rate_bridge.stop()
         self._topic_snapshot_bridge.stop()
@@ -3142,6 +3226,358 @@ class MainWindow(SceneArenaMixin, SensorMixin, MotorMixin, DataCollectionMixin, 
         if self.motor_manager_adapter is not None:
             self.motor_manager_adapter.shutdown()
         event.accept()
+
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self._sync_battery_subscription()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        compact = self.width() < 1100
+        if getattr(self, '_battery_state_compact', None) != compact:
+            self._battery_state_compact = compact
+            if hasattr(self, 'battery_state_text') and hasattr(self, 'theme_manager'):
+                self._update_battery_display()
+
+    def _sync_battery_subscription(self, *, restart: bool = False):
+        if restart or self.runtime_mode != 'real' or not self.isVisible():
+            if self._battery_subscription_running:
+                self._battery_status_bridge.stop()
+                self._battery_subscription_running = False
+            self._battery_timeout_timer.stop()
+            self._battery_level = None
+            self._battery_power_status = None
+            self._battery_last_reading_at = None
+            self._update_battery_display()
+        if self.runtime_mode != 'real':
+            self._stop_battery_status_monitor()
+        if self.runtime_mode == 'real' and self.isVisible() and not self._battery_subscription_running:
+            self._battery_status_bridge.start()
+            self._battery_subscription_running = True
+            self._battery_timeout_timer.start()
+            QTimer.singleShot(0, self._start_battery_status_monitor)
+
+
+    def _start_battery_status_monitor(self):
+        """Launch the real robot's passive battery reader when none is publishing."""
+        if self.runtime_mode != 'real' or not self.isVisible():
+            return
+        if self._process_running(self._proc_battery):
+            return
+        if not (Path(_WORKSPACE_DIR) / 'install' / 'setup.bash').is_file():
+            return
+        if self._real_topic_has_publisher('/battery_state'):
+            return
+        serial_port = self.settings.value(
+            BATTERY_SERIAL_PORT_SETTING_KEY, '/dev/ttyACM0', type=str,
+        ).strip() or '/dev/ttyACM0'
+        command = (
+            f'{self._local_ros_environment_source()} && '
+            'ros2 launch openarmx_battery_monitor auto_pack_overlay.launch.py '
+            'start_rviz:=false bus_mode:=passive '
+            f'serial_port:={shlex.quote(serial_port)} '
+            'fix_serial_permission:=false'
+        )
+        proc = QProcess(self)
+        proc.setProcessEnvironment(self._ros_process_environment())
+        proc.readyReadStandardOutput.connect(
+            lambda: self._append_log(bytes(proc.readAllStandardOutput()).decode(errors='replace'))
+        )
+        proc.readyReadStandardError.connect(
+            lambda: self._append_log(bytes(proc.readAllStandardError()).decode(errors='replace'))
+        )
+        proc.finished.connect(self._on_battery_finished)
+        proc.finished.connect(lambda *_: setattr(self, '_battery_monitor_owned', False))
+        proc.start('setsid', ['--wait', 'bash', '-c', command])
+        if not proc.waitForStarted(5000):
+            self._log_err('电池监控启动失败，电量暂不可用')
+            proc.deleteLater()
+            return
+        self._proc_battery = proc
+        self._battery_monitor_owned = True
+
+
+    def _stop_battery_status_monitor(self):
+        if not self._battery_monitor_owned:
+            return
+        if not self._process_running(self._proc_battery):
+            self._battery_monitor_owned = False
+            return
+        proc = self._proc_battery
+        self._battery_monitor_owned = False
+        pid = proc.processId()
+        try:
+            os.killpg(os.getpgid(pid), signal.SIGINT)
+        except (OSError, ProcessLookupError, PermissionError):
+            proc.terminate()
+
+
+    def _on_battery_reading(self, generation: int, reading):
+        if generation != self._battery_status_bridge.generation or self.runtime_mode != 'real':
+            return
+        level, status = reading if isinstance(reading, tuple) else (reading, None)
+        self._battery_level = level
+        self._battery_power_status = status if level is not None else None
+        self._battery_last_reading_at = time.monotonic() if level is not None else None
+        self._update_battery_display()
+
+    def _check_battery_timeout(self):
+        if (self._battery_last_reading_at is not None
+                and time.monotonic() - self._battery_last_reading_at > 5.0):
+            self._battery_level = None
+            self._battery_power_status = None
+            self._battery_last_reading_at = None
+            self._update_battery_display()
+
+    def _update_battery_display(self):
+        if not hasattr(self, 'battery_text'):
+            return
+        level = self._battery_level
+        if level is None:
+            text_color = '#8b9aab' if self.theme_manager.current_theme == 'day' else '#9eacc0'
+            icon_color = text_color
+            self.battery_text.setText('--%')
+            self.battery_state_text.setText('无' if self.width() < 1100 else '无数据')
+            self.battery_status.setToolTip('等待 /battery_state 电量数据')
+        else:
+            is_day = self.theme_manager.current_theme == 'day'
+            text_color = '#16836e' if is_day else '#70dca5'
+            icon_color = (
+                ('#c53c3c' if is_day else '#ff7777') if level <= 10 else
+                ('#bd6f00' if is_day else '#ffbb55') if level <= 20 else
+                text_color
+            )
+            self.battery_text.setText(f'{level}%')
+            power_label = _battery_power_label(self._battery_power_status)
+            self.battery_state_text.setText(
+                _battery_power_short_label(self._battery_power_status)
+                if self.width() < 1100 else power_label
+            )
+            self.battery_status.setToolTip(f'机器人电量：{level}%；{power_label}（/battery_state）')
+        self.battery_text.setStyleSheet(f'color: {text_color}; font-size: 11px; font-weight: 700;')
+        self.battery_state_text.setStyleSheet(
+            f'color: {text_color if level is not None else icon_color}; font-size: 10px;'
+        )
+        pixmap = QPixmap(23, 15)
+        pixmap.fill(Qt.transparent)
+        painter = QPainter(pixmap)
+        painter.setRenderHint(QPainter.Antialiasing)
+        pen = QPen(QColor(icon_color))
+        pen.setWidthF(1.3)
+        painter.setPen(pen)
+        painter.drawRoundedRect(QRectF(1, 2, 18, 11), 2, 2)
+        painter.fillRect(20, 5, 2, 5, QColor(icon_color))
+        if level is not None:
+            painter.fillRect(3, 4, round(14 * level / 100), 7, QColor(icon_color))
+        painter.end()
+        self.battery_icon.setPixmap(pixmap)
+
+    def _real_runtime_snapshot(self):
+        """Inspect OS processes and the live ROS graph, including external launches."""
+        try:
+            processes = subprocess.run(
+                ['ps', '-ewwo', 'pid=,args='], capture_output=True,
+                text=True, timeout=3, check=True,
+            ).stdout.splitlines()
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise RuntimeError(f'无法检查系统进程：{exc}') from exc
+        command = (
+            f'{self._local_ros_environment_source()} && ros2 node list'
+        )
+        try:
+            result = subprocess.run(
+                ['bash', '-lc', command], env=self._ros_subprocess_environment(),
+                capture_output=True, text=True, timeout=4,
+            )
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            raise RuntimeError(f'无法检查 ROS 节点：{exc}') from exc
+        if result.returncode != 0:
+            raise RuntimeError(f'无法检查 ROS 节点：{result.stderr.strip()}')
+        return processes, result.stdout.splitlines(), self._ros_topics()
+
+    def _real_topic_has_publisher(self, topic: str) -> bool:
+        command = (
+            f'{self._local_ros_environment_source()} && '
+            f'ros2 topic info -v {shlex.quote(topic)}'
+        )
+        try:
+            result = subprocess.run(
+                ['bash', '-lc', command], env=self._ros_subprocess_environment(),
+                capture_output=True, text=True, timeout=3,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            return False
+        match = re.search(r'Publisher count:\s*(\d+)', result.stdout)
+        return result.returncode == 0 and bool(match) and int(match.group(1)) > 0
+
+    def _real_control_process_issue(self, *, starting=False, require_existing=False):
+        try:
+            processes, nodes, topics = self._real_runtime_snapshot()
+        except RuntimeError as exc:
+            return str(exc)
+        controllers = [line.strip() for line in processes if 'ros2_control_node' in line]
+        launches = [
+            line.strip() for line in processes
+            if 'ros2 launch' in line and (
+                'integrated_robot_bringup.launch.py' in line
+                or 'integrated_robot_o6_bringup.launch.py' in line
+                or 'wholebody_vla_record.launch.py' in line
+            )
+        ]
+        managers = [node.strip() for node in nodes if 'controller_manager' in node]
+        joint_publisher = '/joint_states' in topics and self._real_topic_has_publisher('/joint_states')
+        details = '\n'.join(controllers + launches + [f'ROS 节点 {node}' for node in managers])
+        if len(controllers) > 1 or len(managers) > 1:
+            return f'发现多套整机控制，已阻止启动：\n{details}'
+        if starting and (controllers or launches or managers or joint_publisher):
+            return f'系统中已有整机控制，已阻止重复启动：\n{details or "/joint_states 有发布者"}'
+        if require_existing and not (controllers or launches or managers):
+            return '未发现整机控制进程或 controller_manager 节点。'
+        return None
+
+    def _real_action_source_issue(self):
+        try:
+            processes, nodes, _topics = self._real_runtime_snapshot()
+        except RuntimeError as exc:
+            return str(exc)
+        patterns = (
+            'lerobot_record_openflex.py',
+            'integrated_vr_teleop.launch.py',
+            'wholebody_vr_teleop.launch.py',
+        )
+        matches = [line.strip() for line in processes if any(pattern in line for pattern in patterns)]
+        vr_nodes = [node.strip() for node in nodes if 'vr_teleop' in node.lower()]
+        if matches or vr_nodes:
+            return '已有真机动作来源，已阻止同时控制机器人：\n' + '\n'.join(
+                matches + [f'ROS 节点 {node}' for node in vr_nodes]
+            )
+        return None
+
+    def _external_real_sensor_issue(self, kind: str):
+        patterns = {
+            'camera': ('realsense2_camera', 'rs_camera.launch', 'rs_launch.py'),
+            'lidar': ('livox_ros_driver2', 'msg_MID360_launch.py'),
+            'fast_lio': ('fastlio2', 'fast_livo', 'swerve_lio.launch.py'),
+            'tactile': ('openflex_tactile_driver', 'tactile_4pad'),
+        }
+        sensor_topics = {
+            'camera': tuple(control['topic'] for control in self.camera_controls.values()),
+            'lidar': ('/livox/lidar', '/livox/imu'),
+            'fast_lio': ('/fastlio2/lio_odom',),
+            'tactile': tuple(control['topic'] for control in self.tactile_controls.values()),
+        }
+        try:
+            processes, nodes, topics = self._real_runtime_snapshot()
+        except RuntimeError as exc:
+            return str(exc)
+        matches = [line.strip() for line in processes if any(pattern in line for pattern in patterns[kind])]
+        node_matches = [node.strip() for node in nodes if any(pattern in node for pattern in patterns[kind])]
+        published = [topic for topic in sensor_topics[kind] if topic in topics and self._real_topic_has_publisher(topic)]
+        if matches or node_matches or published:
+            details = '\n'.join(matches + [f'ROS 节点 {node}' for node in node_matches] +
+                                [f'已发布 {topic}' for topic in published])
+            return f'系统中已有 {kind} 传感器任务，已阻止重复启动：\n{details}'
+        return None
+
+    def _real_inference_publishers_issue(self, requirements):
+        needed = {'/joint_states'}
+        needed.update(self.camera_controls[key]['topic'] for key in requirements['cameras'])
+        needed.update(self.tactile_controls[key]['topic'] for key in requirements['tactile'])
+        if requirements['lidar']:
+            needed.update({'/livox/lidar', '/livox/imu', '/fastlio2/lio_odom'})
+        topics = self._ros_topics()
+        missing = sorted(
+            topic for topic in needed
+            if topic not in topics or not self._real_topic_has_publisher(topic)
+        )
+        if missing:
+            return '所需 ROS 话题没有实际发布者：' + '、'.join(missing)
+        return None
+
+    def _invalidate_inference_publisher_probe(self):
+        """Discard callbacks from an earlier checkpoint or sensor preparation."""
+        self._inference_publisher_generation += 1
+        self._inference_publisher_probe_active = False
+        self._inference_publisher_ready = False
+        self._inference_publisher_issue = None
+
+    def _queue_inference_publisher_probe(self):
+        """Retry publisher discovery off the GUI thread on each ROS snapshot."""
+        if (
+            self.runtime_mode != 'real'
+            or not self._inference_publisher_probe_active
+            or self._inference_sensor_prepare_active
+            or not self._inference_sensor_requirements
+            or self._inference_publisher_probe_busy
+        ):
+            return
+        generation = self._inference_publisher_generation
+        requirements = self._inference_sensor_requirements
+        self._inference_publisher_probe_busy = True
+
+        def probe():
+            try:
+                issue = self._real_inference_publishers_issue(requirements)
+            except Exception as exc:
+                issue = f'ROS 发布者检查失败：{exc}'
+            try:
+                self._call_ui(
+                    lambda: self._finish_inference_publisher_probe(generation, issue)
+                )
+            except RuntimeError:
+                pass  # The window was closed while the probe was running.
+
+        threading.Thread(target=probe, name='openflex-inference-publisher-probe',
+                         daemon=True).start()
+
+    def _finish_inference_publisher_probe(self, generation: int, issue: str | None):
+        self._inference_publisher_probe_busy = False
+        if (
+            generation != self._inference_publisher_generation
+            or not self._inference_publisher_probe_active
+            or self.runtime_mode != 'real'
+        ):
+            return
+        self._inference_publisher_issue = issue
+        self._inference_publisher_ready = issue is None
+        self._refresh_simulation_task_buttons()
+        if issue:
+            self.inference_sensor_status.setText(issue)
+
+    def _on_inference_fps_changed(self, _value: int):
+        if self.runtime_mode != 'real' or not self._inference_sensor_requirements:
+            return
+        self._inference_sensor_requirements = None
+        self._inference_sensor_ready = False
+        self._invalidate_inference_publisher_probe()
+        self._inference_sensor_prepare_active = False
+        self.inference_sensor_prepare_button.setEnabled(True)
+        self.inference_sensor_status.setText('帧率已改变，请重新点击“启动所需传感器”以核对配置。')
+        self._refresh_simulation_task_buttons()
+
+    def _flush_preview_frames(self):
+        if self.page_stack.currentIndex() != PAGE_SENSORS:
+            return
+        for (kind, key), image in self._camera_preview_bridge.take_frames().items():
+            if kind == 'camera':
+                self._on_camera_preview_frame(key, image)
+            else:
+                self._on_tactile_preview_frame(key, image)
+
+    def _queue_sensor_log(self, text: str):
+        self._sensor_log_pending.extend(text.splitlines())
+        if not self._sensor_log_flush_timer.isActive():
+            self._sensor_log_flush_timer.start()
+
+    def _flush_sensor_log(self):
+        if not self._sensor_log_pending:
+            self._sensor_log_flush_timer.stop()
+            return
+        lines = list(self._sensor_log_pending)
+        self._sensor_log_pending.clear()
+        self._append_sensor_log('<p>' + '</p><p>'.join(html.escape(line) for line in lines) + '</p>')
+
 
 
 def main():

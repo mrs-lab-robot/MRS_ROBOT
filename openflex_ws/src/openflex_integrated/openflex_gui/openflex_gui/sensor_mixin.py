@@ -82,7 +82,7 @@ class SensorMixin:
     def _topic_snapshot_command(self) -> list[str]:
         command = (
             f'{self._local_ros_environment_source()} && '
-            'ros2 topic list --no-daemon --spin-time 0.2'
+            'ros2 topic list'
         )
         return ['bash', '-lc', command]
 
@@ -98,18 +98,17 @@ class SensorMixin:
             if self._topic_snapshot_empty_scans >= 3:
                 self._topic_snapshot = set()
         current_page = self.page_stack.currentIndex() if hasattr(self, 'page_stack') else None
-        if current_page == PAGE_DATA_COLLECTION:
-            self._on_data_preflight(prepare_runtime=False, topics=self._topic_snapshot)
-        elif current_page == PAGE_SENSORS:
-            self._refresh_sensor_runtime_statuses(write_log=False, topics=self._topic_snapshot)
-        elif current_page == PAGE_INFERENCE:
-            self._refresh_inference_sensor_readiness(topics=self._topic_snapshot)
+        # The 1 Hz page timers consume this cache; avoid duplicate checks.
+        if current_page == PAGE_INFERENCE:
+            if self.runtime_mode == 'real':
+                self._queue_inference_publisher_probe()
+            self._refresh_simulation_task_buttons()
 
 
     def _ros_topics(self):
         command = (
             f'{self._local_ros_environment_source()} && '
-            'ros2 topic list --no-daemon --spin-time 0.2'
+            'ros2 topic list'
         )
         try:
             result = subprocess.run(
@@ -137,6 +136,7 @@ class SensorMixin:
 
 
     def _start_sensor_rate_monitor(self):
+        self._data_source_rates = {}
         sources = {}
         for key, control in self.camera_controls.items():
             sources[f'camera_{key}'] = (control['topic'], 'image')
@@ -154,6 +154,7 @@ class SensorMixin:
 
 
     def _start_data_rate_monitor(self):
+        self._data_source_rates = {}
         self._data_rate_monitor_started_at = time.monotonic()
         compressed = self._camera_config_uses_compressed()
         sources = {}
@@ -689,6 +690,10 @@ class SensorMixin:
         if self._process_running(self._proc_tactile):
             self._sensor_log('柔电触觉驱动已在运行中')
             return
+        sensor_issue = self._external_real_sensor_issue('tactile')
+        if sensor_issue:
+            self._sensor_log_err(sensor_issue)
+            return
         if not os.path.isfile(_TACTILE_DRIVER_CONFIG):
             message = f'柔电触觉驱动配置不存在：{_TACTILE_DRIVER_CONFIG}'
             self._log_err(message)
@@ -855,6 +860,10 @@ class SensorMixin:
 
 
     def _sync_preview_bridge(self, camera_topics: dict[str, str] | None = None):
+        if self.page_stack.currentIndex() != PAGE_SENSORS:
+            self._preview_display_timer.stop()
+            self._camera_preview_bridge.stop()
+            return
         if self.runtime_mode == 'sim':
             sim_preview_checks = getattr(self, 'sim_sensor_preview_checks', {})
             sim_preview_labels = getattr(self, 'sim_sensor_preview_labels', {})
@@ -925,13 +934,17 @@ class SensorMixin:
             elif not control['display'].isChecked():
                 label.setText('未选择显示')
                 label.setStyleSheet('background: #e7ebf0; color: #7a8797; border: 1px solid #d0d8e2;')
-        if self._camera_process_running() or camera_topics or tactile_topics:
+        if camera_topics or tactile_topics:
             self._camera_preview_bridge.start(camera_topics, tactile_topics)
+            self._preview_display_timer.start()
         else:
+            self._preview_display_timer.stop()
             self._camera_preview_bridge.stop()
 
 
     def _on_camera_preview_frame(self, key: str, image: QImage):
+        if self.page_stack.currentIndex() != PAGE_SENSORS:
+            return
         if self.runtime_mode == 'sim':
             label = self.sim_sensor_preview_labels.get(key)
             preview = self.sim_sensor_preview_checks.get(key)
@@ -963,6 +976,8 @@ class SensorMixin:
 
 
     def _on_tactile_preview_frame(self, key: str, image: QImage):
+        if self.page_stack.currentIndex() != PAGE_SENSORS:
+            return
         label = self.tactile_preview_labels.get(key)
         if label is None or not self.tactile_controls[key]['display'].isChecked():
             return
@@ -1050,6 +1065,10 @@ class SensorMixin:
             return
         if self._camera_process_running():
             self._log('已有 RealSense 相机任务在运行；请先停止')
+            return
+        sensor_issue = self._external_real_sensor_issue('camera')
+        if sensor_issue:
+            self._sensor_log_err(sensor_issue)
             return
         profile = self._sensor_camera_profile_by_id(
             self.sensor_camera_profile.currentData()
@@ -1163,6 +1182,10 @@ class SensorMixin:
         if self._proc_lidar and self._proc_lidar.state() != QProcess.NotRunning:
             self._log('Livox 雷达驱动已在运行中')
             return
+        sensor_issue = self._external_real_sensor_issue('lidar')
+        if sensor_issue:
+            self._sensor_log_err(sensor_issue)
+            return
 
         self._log('=' * 50)
         self._log('启动 Livox Mid-360S 雷达驱动...')
@@ -1250,12 +1273,17 @@ class SensorMixin:
         except Exception:
             text = str(data)
         if text:
-            self._append_sensor_log(text)
+            self._queue_sensor_log(text)
 
 
     def _append_sensor_log(self, text: str):
+        if self._sensor_log_pending:
+            self._flush_sensor_log()
+        scrollbar = self.sensor_log_view.verticalScrollBar()
+        follow_tail = scrollbar.value() >= scrollbar.maximum() - 2
         self.sensor_log_view.append(text)
-        self.sensor_log_view.moveCursor(QTextCursor.End)
+        if follow_tail:
+            self.sensor_log_view.moveCursor(QTextCursor.End)
 
 
     def _sensor_log(self, msg: str):

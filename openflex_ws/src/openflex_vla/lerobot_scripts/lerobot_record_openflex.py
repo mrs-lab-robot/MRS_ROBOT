@@ -170,6 +170,44 @@ def _make_dataset_create_kwargs(
     return kwargs
 
 
+def _save_effective_recording_config(dataset: Any, cfg: OpenFlexRecordConfig) -> None:
+    """Keep the exact runtime schema beside newly recorded LeRobot features."""
+    schema_source = os.environ.get(SCHEMA_CONFIG_ENV, "").strip()
+    if not schema_source:
+        return
+    dataset_root = getattr(dataset, "root", None)
+    if dataset_root is None:
+        raise ValueError("无法保存采集 schema：数据集没有 root 路径")
+    meta = Path(dataset_root) / "meta"
+    meta.mkdir(parents=True, exist_ok=True)
+    snapshots = ((schema_source, "openflex_effective_schema.yaml"),)
+    camera_source = os.environ.get(CAMERA_CONFIG_ENV, "").strip()
+    if camera_source:
+        snapshots += ((camera_source, "openflex_camera_config.yaml"),)
+    checksums = {}
+    for source_name, target_name in snapshots:
+        content = Path(source_name).expanduser().read_bytes()
+        target = meta / target_name
+        if target.exists():
+            if target.read_bytes() != content:
+                raise ValueError(f"数据集已有不同的有效配置：{target}")
+        else:
+            target.write_bytes(content)
+        checksums[target_name] = hashlib.sha256(content).hexdigest()
+    manifest = meta / "openflex_capture_manifest.json"
+    value = {
+        "version": 1,
+        "dataset_repo_id": cfg.dataset.repo_id,
+        "mode": "inference" if cfg.policy is not None else "collection",
+        "config_sha256": checksums,
+    }
+    if manifest.exists():
+        if json.loads(manifest.read_text(encoding="utf-8")) != value:
+            raise ValueError(f"数据集已有不同的采集配置记录：{manifest}")
+    else:
+        manifest.write_text(json.dumps(value, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
 def _is_streaming_encoding_enabled(cfg: OpenFlexRecordConfig) -> bool:
     return bool(_dataset_cfg_value(cfg, "streaming_encoding", False))
 
@@ -1462,6 +1500,8 @@ def record(cfg: OpenFlexRecordConfig) -> upstream.LeRobotDataset:
                 cfg.dataset.fps,
                 **_make_dataset_create_kwargs(cfg, robot, dataset_features),
             )
+
+        _save_effective_recording_config(dataset, cfg)
 
         provenance_writer = _make_episode_provenance_writer(dataset, cfg.dataset.repo_id)
         provenance_config_sha256 = _record_config_sha256(cfg)

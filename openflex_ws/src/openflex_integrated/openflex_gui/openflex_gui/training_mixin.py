@@ -9,6 +9,7 @@ This mixin contains all training/inference workflow logic.
 import json
 import os
 import re
+import sys
 import subprocess
 from dataclasses import replace
 from pathlib import Path
@@ -26,11 +27,12 @@ from .config_dialogs import TrainingServerDialog
 from .runtime_modes import SIM_MODE
 from .constants import (
     TRAINING_SERVERS_SETTING_KEY, TRAINING_LOCAL_ENV_SETTING_KEY,
-    WORKSPACE_DIR, ARENA_BACKEND,
+    WORKSPACE_DIR, SRC_DIR, ARENA_BACKEND,
 )
 
 # Backward compatibility alias
 _WORKSPACE_DIR = WORKSPACE_DIR
+_SRC_DIR = SRC_DIR
 FORCE_STOP_TIMEOUT_MS = 8000
 
 
@@ -183,6 +185,9 @@ class TrainingMixin:
     def _on_inference_checkpoint_changed(self, index: int):
         model_path = self.inference_checkpoint_combo.itemData(index)
         self._inference_selected_model_path = model_path or None
+        self._invalidate_inference_publisher_probe()
+        self._inference_sensor_prepare_active = False
+        self.inference_sensor_prepare_button.setEnabled(True)
         if not model_path:
             self._inference_sensor_requirements = None
             self._inference_sensor_ready = False
@@ -194,7 +199,7 @@ class TrainingMixin:
             return
         try:
             requirements = self._load_inference_sensor_requirements()
-        except (OSError, ValueError, json.JSONDecodeError) as exc:
+        except (OSError, ValueError, json.JSONDecodeError, subprocess.TimeoutExpired) as exc:
             self._inference_sensor_requirements = None
             self._inference_sensor_ready = False
             self.inference_detected_model.setText(f'checkpoint 配置读取失败：{exc}')
@@ -454,13 +459,16 @@ class TrainingMixin:
         self._inference_sensor_ready = (
             model_ready and wholebody_ready and camera_ready
             and tactile_ready and radar_ready and localization_ready
+            and self._inference_publisher_ready
         )
         if self._inference_sensor_ready:
             self.inference_sensor_status.setText('所需 ROS 话题已发现，可开始推理。')
+        elif self._inference_sensor_prepare_active:
+            self.inference_sensor_status.setText('正在启动所需传感器，并等待 ROS 输入消息…')
+        elif self._inference_publisher_issue:
+            self.inference_sensor_status.setText(self._inference_publisher_issue)
         else:
-            self.inference_sensor_status.setText(
-                '请在“传感启动”页面开启 checkpoint 所需传感器，并等待 ROS 输入消息。'
-            )
+            self.inference_sensor_status.setText('等待所需 ROS 话题出现在当前 Domain。')
         return self._inference_sensor_ready
 
 
@@ -492,6 +500,50 @@ class TrainingMixin:
         features = config.get('input_features')
         if not isinstance(features, dict):
             raise ValueError('checkpoint/config.json 缺少 input_features')
+        if self.runtime_mode == 'real':
+            if str(config.get('type', '')).lower() != 'act':
+                raise ValueError(
+                    f"当前 GUI 真机一键推理仅接入 ACT 脚本；"
+                    f"{config.get('type', '未知')} 需要对应模型脚本的传感器与触觉适配。"
+                )
+            resolver = os.path.join(
+                _SRC_DIR, 'openflex_vla', 'lerobot_scripts',
+                'openflex_inference_contract.py',
+            )
+            result = subprocess.run(
+                [sys.executable, resolver, '--model-path', str(model_path),
+                 '--workspace-root', _WORKSPACE_DIR,
+                 '--fps', str(self.inference_fps_spin.value())],
+                capture_output=True, text=True, timeout=15,
+                env=self._ros_subprocess_environment(),
+            )
+            if result.returncode != 0:
+                raise ValueError(result.stderr.strip() or '无法解析真机推理 schema')
+            plan = json.loads(result.stdout)
+            return {
+                'model_path': str(model_path),
+                'experiment_name': self._inference_selected_experiment['name'],
+                'checkpoint_name': model_path.parent.name,
+                'model_type': str(config.get('type', 'unknown')).upper(),
+                'training_steps': self._inference_training_steps(model_path),
+                'config': config,
+                'dataset_path': plan['dataset_path'],
+                'dataset_repo_id': plan['dataset_repo_id'],
+                'schema_path': plan['schema_path'],
+                'schema_source': plan['schema_source'],
+                'camera_path': plan['camera_path'],
+                'plan_path': plan['plan_path'],
+                'fps': plan['fps'],
+                'state_names': plan['state_names'],
+                'action_names': plan['action_names'],
+                'cameras': {
+                    {'left_wrist': 'left', 'right_wrist': 'right'}.get(name, name)
+                    for name in plan['cameras']
+                },
+                'tactile': set(plan['tactile']),
+                'lidar': plan['needs_lio'],
+                'fast_lio': plan['needs_lio'],
+            }
         camera_map = {
             'head': 'head', 'left_wrist': 'left',
             'right_wrist': 'right', 'base': 'base',
@@ -1107,6 +1159,19 @@ class TrainingMixin:
             self.training_log.append('请先连接训练环境。')
             return
         server = self._selected_training_server()
+        if self.runtime_mode == 'real' and not self.training_output_edit.text().strip():
+            dataset_name = self.training_repo_id_edit.text().strip().rsplit('/', 1)[-1]
+            model_name = {'ACT': 'act', 'Pi0': 'pi0', 'Pi0.5': 'pi05', 'XVLA': 'xvla'}.get(
+                self.training_model_combo.currentText(), 'model'
+            )
+            run_id = time.strftime('%Y%m%d_%H%M%S') + f'_{time.time_ns() % 1000000:06d}'
+            output_parent = (
+                Path.home() / 'outputs' if server.get('local')
+                else TrainingCommandBuilder._remote_root(server) / 'outputs'
+            )
+            self.training_output_edit.setText(
+                str(output_parent / f'{dataset_name}__{model_name}__{run_id}')
+            )
         config = self._training_config()
         try:
             spec = TrainingCommandBuilder.build_training(
@@ -1215,3 +1280,139 @@ class TrainingMixin:
         self._start_training_command(spec, '下载模型')
 
 
+    def _apply_inference_sensor_requirements(self, requirements):
+        if self.runtime_mode == 'real':
+            self.inference_schema_edit.setText(requirements['schema_path'])
+            self.inference_camera_edit.setText(requirements['camera_path'])
+        else:
+            self.inference_schema_edit.setText('auto')
+            self.inference_camera_edit.setText('auto')
+        for key, control in self.camera_controls.items():
+            blocker = QSignalBlocker(control['enabled'])
+            control['enabled'].setChecked(key in requirements['cameras'])
+            del blocker
+        for key, control in self.tactile_controls.items():
+            blocker = QSignalBlocker(control['enabled'])
+            control['enabled'].setChecked(key in requirements['tactile'])
+            del blocker
+        selected = sorted(requirements['cameras'])
+        selected_text = '、'.join(selected) if selected else '无相机'
+        tactile_text = '、'.join(sorted(requirements['tactile'])) or '无触觉'
+        lio_text = 'Livox + FAST-LIO' if requirements['lidar'] else '无底盘定位'
+        config = requirements.get('config', {})
+        input_features = config.get('input_features', {})
+        output_features = config.get('output_features', {})
+        input_shapes = ', '.join(
+            f"{name.removeprefix('observation.')}={feature.get('shape', '?')}"
+            for name, feature in input_features.items()
+        )
+        output_shapes = ', '.join(
+            f"{name}={feature.get('shape', '?')}"
+            for name, feature in output_features.items()
+        ) or '未知'
+        self.inference_input_summary.setText(
+            f"{requirements['model_type']} · 训练步数 {requirements['training_steps']}\n"
+            f"输入：{input_shapes or '无'}\n输出：{output_shapes}"
+        )
+        if self.runtime_mode == 'real':
+            self.inference_input_summary.setToolTip(
+                '状态字段（按模型输入顺序）：\n' + '\n'.join(requirements['state_names'])
+                + '\n\n动作字段（按模型输出顺序）：\n'
+                + '\n'.join(requirements['action_names'])
+            )
+        self.inference_sensor_detail.setText(
+            f"数据集：{requirements.get('dataset_repo_id', '未知')}  |  "
+            f"Schema：{Path(requirements.get('schema_source', 'auto')).name}\n"
+            f"相机：{selected_text}  |  触觉：{tactile_text}  |  定位：{lio_text}"
+        )
+        self.inference_sensor_status.setText(
+            f'按 checkpoint：相机 {selected_text}；触觉 {tactile_text}；{lio_text}'
+        )
+        self._refresh_inference_sensor_readiness()
+    def _prepare_real_inference_sensors(self):
+        requirements = self._inference_sensor_requirements or {}
+        started = []
+        if requirements.get('cameras') and not self._camera_process_running():
+            self._on_start_camera_ros()
+            if self._camera_process_running():
+                self._inference_started_real_sensors.add('camera')
+                started.append('相机')
+        if requirements.get('lidar') and not self._process_running(self._proc_lidar):
+            self._on_start_lidar_viewer()
+            if self._process_running(self._proc_lidar):
+                self._inference_started_real_sensors.add('lidar')
+                started.append('雷达')
+        if requirements.get('tactile') and not self._process_running(self._proc_tactile):
+            self._on_start_tactile()
+            if self._process_running(self._proc_tactile):
+                self._inference_started_real_sensors.add('tactile')
+                started.append('触觉')
+        waiting = '；等待 ROS 话题后启动 FAST-LIO…' if requirements.get('fast_lio') else ''
+        self.inference_sensor_status.setText(
+            '已请求启动：' + '、'.join(started or ['已有传感器进程运行']) + waiting
+        )
+        generation = self._inference_publisher_generation
+        QTimer.singleShot(
+            5000, lambda: self._finish_real_inference_sensor_prepare(generation)
+        )
+    def _finish_real_inference_sensor_prepare(self, generation: int):
+        if generation != self._inference_publisher_generation:
+            return
+        requirements = self._inference_sensor_requirements or {}
+        if requirements.get('fast_lio') and not self._process_running(self._proc_fast_lio):
+            self._on_start_fast_lio()
+            if self._process_running(self._proc_fast_lio):
+                self._inference_started_real_sensors.add('fast_lio')
+        self._inference_sensor_prepare_active = False
+        self.inference_sensor_prepare_button.setEnabled(True)
+        self._inference_publisher_probe_active = True
+        self._refresh_inference_sensor_readiness()
+        self.inference_sensor_status.setText('正在检查所需 ROS 话题发布者…')
+        self._queue_inference_publisher_probe()
+    def _on_prepare_inference_sensors(self):
+        """Validate the checkpoint and start only its required real sensors."""
+        if self.runtime_mode != 'real' or self._inference_sensor_prepare_active:
+            return
+        try:
+            requirements = self._load_inference_sensor_requirements()
+        except (OSError, ValueError, json.JSONDecodeError, subprocess.TimeoutExpired) as exc:
+            self.inference_sensor_status.setText(f'无法读取 checkpoint 传感器配置：{exc}')
+            return
+        self._inference_sensor_requirements = requirements
+        self._inference_sensor_ready = False
+        self._invalidate_inference_publisher_probe()
+        self._apply_inference_sensor_requirements(requirements)
+        self._inference_sensor_prepare_active = True
+        self.inference_sensor_prepare_button.setEnabled(False)
+        self._refresh_inference_sensor_readiness()
+        control_issue = self._real_control_process_issue()
+        if control_issue:
+            self._inference_sensor_prepare_active = False
+            self.inference_sensor_prepare_button.setEnabled(True)
+            self.inference_sensor_status.setText(control_issue)
+            self.inference_log.append(control_issue)
+            return
+        self._prepare_real_inference_sensors()
+
+    def _on_close_inference_sensors(self):
+        """Stop only sensors started by this inference page."""
+        if self.runtime_mode != 'real':
+            return
+        if self._inference_sensor_prepare_active:
+            self.inference_sensor_status.setText('传感器启动流程尚未结束，请稍后再关闭。')
+            return
+        self._invalidate_inference_publisher_probe()
+        owned = set(self._inference_started_real_sensors)
+        self._inference_started_real_sensors.clear()
+        if 'fast_lio' in owned:
+            self._on_stop_fast_lio()
+        if 'tactile' in owned:
+            self._on_stop_tactile()
+        if 'lidar' in owned:
+            self._on_stop_lidar_viewer()
+        if 'camera' in owned:
+            self._on_stop_camera_viewer()
+        self.inference_sensor_status.setText(
+            '已请求关闭本页启动的传感器。' if owned else '没有由本页启动且仍在运行的传感器。'
+        )
+        self._refresh_inference_sensor_readiness()

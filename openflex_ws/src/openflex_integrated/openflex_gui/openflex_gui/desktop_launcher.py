@@ -40,6 +40,7 @@ def render_desktop_entry(workspace_dir: Path, ros_setup: Path) -> str:
     install_setup = workspace / "install/setup.bash"
 
     shell_command = (
+        "export ROS_DOMAIN_ID=2 && "
         f"source {shlex.quote(str(ros_setup_path))} && "
         f"source {shlex.quote(str(install_setup))} && "
         "exec ros2 run openflex_gui openflex_gui"

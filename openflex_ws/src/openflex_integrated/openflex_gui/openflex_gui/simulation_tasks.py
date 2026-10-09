@@ -522,6 +522,7 @@ class SimulationTaskCommandBuilder:
         push_to_hub: bool = False,
         save_data: bool = True,
         run_name: str = "",
+        prepared_config_path: str = "",
     ) -> IsaacSimCommand:
         """Build a local hardware inference command without Isaac Sim validation."""
         model_path = cls._absolute_target_path(model_path, "模型路径")
@@ -548,6 +549,10 @@ class SimulationTaskCommandBuilder:
             "--push_to_hub" if push_to_hub else "--no-push_to_hub",
             "--save_data" if save_data else "--no-save_data",
         ]
+        if prepared_config_path:
+            arguments.append(
+                f"--prepared_config={cls._absolute_target_path(prepared_config_path, '已核对推理配置')}"
+            )
         if run_name.strip():
             arguments.append(f"--run_name={run_name.strip()}")
         if device != "auto":

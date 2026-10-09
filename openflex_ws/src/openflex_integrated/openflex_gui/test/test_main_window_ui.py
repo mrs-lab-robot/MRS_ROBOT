@@ -1608,10 +1608,11 @@ class MainWindowUiTest(unittest.TestCase):
             "lidar": False,
         }
         self.window._data_source_rates = {"camera_head": 0.0}
+        topics = {"/cam_head/color/image", "/joint_states"}
+        self.assertFalse(self.window._refresh_inference_sensor_readiness(topics))
+        self.window._inference_publisher_ready = True
 
-        ready = self.window._refresh_inference_sensor_readiness(
-            {"/cam_head/color/image", "/joint_states"}
-        )
+        ready = self.window._refresh_inference_sensor_readiness(topics)
 
         self.assertTrue(ready)
         self.assertTrue(self.window._inference_sensor_ready)
@@ -1642,9 +1643,29 @@ class MainWindowUiTest(unittest.TestCase):
         self.assertEqual(camera.property("state"), "unused")
         self.assertIn("未启用", camera.text())
 
-    def test_inference_page_does_not_offer_sensor_start_or_close_controls(self):
-        self.assertIsNone(self.window.findChild(QPushButton, "inferenceSensorPrepareButton"))
-        self.assertIsNone(self.window.findChild(QPushButton, "inferenceSensorCloseButton"))
+    def test_real_inference_prepare_stops_on_existing_control_conflict(self):
+        requirements = {'cameras': set(), 'tactile': set(), 'lidar': False, 'fast_lio': False}
+        with (
+            patch.object(self.window, '_load_inference_sensor_requirements', return_value=requirements),
+            patch.object(self.window, '_apply_inference_sensor_requirements'),
+            patch.object(self.window, '_real_control_process_issue', return_value='发现重复控制'),
+            patch.object(self.window, '_prepare_real_inference_sensors') as start_sensors,
+        ):
+            self.window._on_prepare_inference_sensors()
+        start_sensors.assert_not_called()
+        self.assertIn('发现重复控制', self.window.inference_sensor_status.text())
+        self.assertTrue(self.window.inference_sensor_prepare_button.isEnabled())
+
+    def test_real_inference_offers_sensor_controls_only_in_real_mode(self):
+        prepare = self.window.findChild(QPushButton, "inferenceSensorPrepareButton")
+        close = self.window.findChild(QPushButton, "inferenceSensorCloseButton")
+        self.assertIsNotNone(prepare)
+        self.assertIsNotNone(close)
+        self.assertFalse(prepare.isHidden())
+        self.assertFalse(close.isHidden())
+        self.window._set_runtime_mode(SIM_MODE)
+        self.assertTrue(prepare.isHidden())
+        self.assertTrue(close.isHidden())
 
     def test_selecting_checkpoint_does_not_change_sensor_start_page_selection(self):
         camera_enabled = self.window.camera_controls["head"]["enabled"]
@@ -3633,6 +3654,16 @@ class MainWindowUiTest(unittest.TestCase):
             finally:
                 release_worker.set()
                 bridge.stop()
+
+    def test_camera_preview_cache_keeps_only_latest_frame(self):
+        bridge = CameraPreviewBridge(2)
+        first = QImage(2, 2, QImage.Format_RGB888)
+        second = QImage(3, 2, QImage.Format_RGB888)
+        bridge._cache_image('camera', 'head', first, bridge._stop)
+        bridge._cache_image('camera', 'head', second, bridge._stop)
+        frames = bridge.take_frames()
+        self.assertIs(frames[('camera', 'head')], second)
+        self.assertEqual(bridge.take_frames(), {})
 
     def test_camera_preview_decodes_each_row_using_ros_image_step(self):
         # Two RGB pixels per row plus two bytes of row padding.

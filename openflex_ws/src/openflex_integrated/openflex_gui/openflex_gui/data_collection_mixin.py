@@ -502,6 +502,11 @@ class DataCollectionMixin:
                 self._simulation_record_start_pending = True
                 self._on_simulation_data_preflight()
             return
+        control_issue = self._real_control_process_issue()
+        if control_issue:
+            self.data_collection_status.setText(control_issue)
+            self._append_data_collection_log(control_issue)
+            return
         if not self._on_data_preflight():
             return
         if not self._confirm_and_prepare_data_collection_target():

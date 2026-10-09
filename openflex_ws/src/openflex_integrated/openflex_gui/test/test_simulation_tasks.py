@@ -776,12 +776,14 @@ class SimulationTaskCommandBuilderTest(unittest.TestCase):
             episode_time_s=90,
             episodes=1,
             device="auto",
+            prepared_config_path="/tmp/openflex_infer_config/plan.json",
         )
         script = command.arguments[2]
 
         self.assertEqual(command.program, "/usr/bin/setsid")
         self.assertIn("lerobot-infer-openflex.py", script)
         self.assertNotIn("OpenFleX underlay", script)
+        self.assertIn("--prepared_config=/tmp/openflex_infer_config/plan.json", script)
 
     def test_inference_preflight_checks_lerobot_dependencies_and_cuda_when_selected(self):
         command = SimulationTaskCommandBuilder.build_inference_preflight(

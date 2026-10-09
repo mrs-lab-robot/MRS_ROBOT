@@ -16,6 +16,32 @@ MODEL_TYPES = {
 }
 _REPO_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*$")
 
+_CHECKPOINT_SOURCE_SCRIPT = """
+import hashlib, json, shutil, sys
+from pathlib import Path
+dataset, output, repo_id = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3]
+meta = dataset / 'meta'
+info = meta / 'info.json'
+if not info.is_file():
+    raise SystemExit(f'训练数据集缺少 {info}')
+checkpoints = sorted(output.glob('checkpoints/*/pretrained_model'))
+if not checkpoints:
+    raise SystemExit(f'训练输出中没有 checkpoint：{output}')
+digest = hashlib.sha256(info.read_bytes()).hexdigest()
+source = {'version': 1, 'dataset_repo_id': repo_id, 'dataset_info_sha256': digest}
+for checkpoint in checkpoints:
+    target = checkpoint / 'openflex_source_dataset.json'
+    if target.is_file() and json.loads(target.read_text(encoding='utf-8')) != source:
+        raise SystemExit(f'已有不同的 checkpoint 数据集来源：{target}')
+    target.write_text(json.dumps(source, ensure_ascii=False, indent=2), encoding='utf-8')
+    shutil.copyfile(info, checkpoint / 'openflex_dataset_info.json')
+    for name in ('openflex_effective_schema.yaml', 'openflex_camera_config.yaml', 'openflex_capture_manifest.json'):
+        source_path = meta / name
+        if source_path.is_file():
+            shutil.copyfile(source_path, checkpoint / name)
+print(f'已保存 {len(checkpoints)} 个 checkpoint 的数据集来源与字段定义')
+"""
+
 
 @dataclass(frozen=True)
 class TrainingConfig:
@@ -204,6 +230,7 @@ class TrainingCommandBuilder:
         args: list[str],
         *,
         check_only: bool = False,
+        post_command: str = "",
     ) -> str:
         remote = not server.get("local", False)
         environment = str(server.get("environment", "") if remote else local_environment).strip()
@@ -244,13 +271,16 @@ class TrainingCommandBuilder:
                 torchrun = str(bin_dir / "torchrun")
                 train_entry = str(bin_dir / "lerobot-train")
                 command_args = [torchrun, "--nproc_per_node=1", train_entry, *args]
-                inner = "exec " + shlex.join(command_args)
+                inner = ("" if post_command else "exec ") + shlex.join(command_args)
             else:
                 inner = (
                     'TRAIN_BIN="$(command -v lerobot-train)" || '
                     '{ echo "lerobot-train not found in the selected environment" >&2; exit 127; }; '
-                    'exec torchrun --nproc_per_node=1 "$TRAIN_BIN" ' + shlex.join(args)
+                    + ('' if post_command else 'exec ')
+                    + 'torchrun --nproc_per_node=1 "$TRAIN_BIN" ' + shlex.join(args)
                 )
+            if post_command:
+                inner += " && " + post_command
 
         if environment:
             conda_inner = shlex.join((
@@ -341,7 +371,15 @@ class TrainingCommandBuilder:
                 dataset_name = config.dataset_repo_id.rsplit("/", 1)[-1]
                 output_dir = str(root / "outputs" / f"{dataset_name}_{MODEL_TYPES.get(config.model, 'model')}")
         args = build_training_arguments(config, dataset_root=dataset_root, output_dir=output_dir)
-        inner = cls._runtime_command(server, local_environment, args)
+        source_command = shlex.join((
+            "python3", "-c", _CHECKPOINT_SOURCE_SCRIPT,
+            dataset_root or str(validate_dataset(config.dataset_path, config.dataset_repo_id)),
+            output_dir or config.output_dir or str(Path.home() / "outputs" / f"{config.dataset_repo_id.rsplit('/', 1)[-1]}_{MODEL_TYPES[config.model]}"),
+            config.dataset_repo_id,
+        ))
+        inner = cls._runtime_command(
+            server, local_environment, args, post_command=source_command,
+        )
         if remote:
             dataset_info = shlex.quote(str(PurePosixPath(dataset_root) / "meta" / "info.json"))
             missing_dataset_message = (

@@ -7,6 +7,7 @@ Extracted from main_window.py to reduce coupling.
 """
 
 import subprocess
+import math
 import threading
 import time
 from collections import deque
@@ -41,29 +42,27 @@ def _initialize_rclpy_context(rclpy, context, domain_id, *, localhost_only=None)
 
 
 class CameraPreviewBridge(QObject):
-    """Receive selected ROS raw image topics without blocking the Qt thread."""
+    """Keep only the latest frames; decode and display at bounded rates."""
 
     frame = Signal(str, object)
     tactile_frame = Signal(str, object)
     error = Signal(str)
+    DISPLAY_INTERVAL = 0.1
 
     def __init__(self, domain_id: int = 0):
         super().__init__()
         self.domain_id = _parse_ros_domain_id(domain_id)
-        self.localhost_only = None
         self._thread = None
         self._stop = threading.Event()
-        self._active_topics = None
-        self._active_tactile_topics = None
-        self._active_domain_id = None
-        self._active_localhost_only = None
+        self.localhost_only = None
+        self._active_request = None
+        self._lock = threading.Lock()
+        self._latest_frames = {}
 
     def set_domain_id(self, domain_id: int):
-        """Apply a new ROS domain to the next preview worker instance."""
         self.domain_id = _parse_ros_domain_id(domain_id)
 
     def set_localhost_only(self, value: bool | None):
-        """Match local simulation DDS isolation without constraining hardware ROS."""
         self.localhost_only = None if value is None else bool(value)
 
     @staticmethod
@@ -102,30 +101,19 @@ class CameraPreviewBridge(QObject):
         return image.copy()
 
     def start(self, topics: dict[str, str], tactile_topics: dict[str, str] | None = None):
-        topics = dict(topics)
-        tactile_topics = dict(tactile_topics or {})
-        if (
-            self._thread is not None
-            and self._thread.is_alive()
-            and not self._stop.is_set()
-            and topics == self._active_topics
-            and tactile_topics == self._active_tactile_topics
-            and self.domain_id == self._active_domain_id
-            and self.localhost_only == self._active_localhost_only
-        ):
+        topics, tactile_topics = dict(topics), dict(tactile_topics or {})
+        request = (topics, tactile_topics, self.domain_id, self.localhost_only)
+        if self._active_request == request and self._thread and self._thread.is_alive() and not self._stop.is_set():
             return
         self.stop()
         if not topics and not tactile_topics:
             return
-        self._stop.clear()
-        self._active_topics = topics
-        self._active_tactile_topics = tactile_topics
-        self._active_domain_id = self.domain_id
-        self._active_localhost_only = self.localhost_only
+        stop_event = threading.Event()
+        self._stop = stop_event
+        self._active_request = request
         self._thread = threading.Thread(
-            target=self._run,
-            args=(topics, tactile_topics, self.domain_id, self.localhost_only),
-            name='openflex-sensor-preview', daemon=True
+            target=self._run, args=(topics, tactile_topics, stop_event, self.domain_id, self.localhost_only),
+            name='openflex-sensor-preview', daemon=True,
         )
         self._thread.start()
 
@@ -134,30 +122,70 @@ class CameraPreviewBridge(QObject):
         if self._thread and self._thread.is_alive():
             self._thread.join(timeout=1.0)
         self._thread = None
-        self._active_topics = None
-        self._active_tactile_topics = None
-        self._active_domain_id = None
-        self._active_localhost_only = None
+        self._active_request = None
+        with self._lock:
+            self._latest_frames.clear()
 
-    def _run(self, topics, tactile_topics, domain_id, localhost_only=None):
-        node = None
-        executor = None
-        context = None
+    def take_frames(self):
+        """Called by the GUI timer; a stalled GUI never queues old frames."""
+        with self._lock:
+            frames, self._latest_frames = self._latest_frames, {}
+        return frames
+
+    def _cache_image(self, kind, key, image, stop_event):
+        with self._lock:
+            if stop_event is self._stop and not stop_event.is_set():
+                self._latest_frames[(kind, key)] = image
+
+    @staticmethod
+    def _camera_image(msg):
+        width, height = int(msg.width), int(msg.height)
+        encoding, step = str(msg.encoding).lower(), int(msg.step)
+        formats = {
+            'rgb8': (3, QImage.Format_RGB888),
+            'bgr8': (3, QImage.Format_RGB888),
+            'rgba8': (4, QImage.Format_RGBA8888),
+            'bgra8': (4, QImage.Format_RGBA8888),
+            'mono8': (1, QImage.Format_Grayscale8),
+        }
+        if encoding not in formats:
+            return None
+        channels, image_format = formats[encoding]
+        data = bytes(msg.data)
+        if width <= 0 or height <= 0 or step < width * channels or len(data) < step * height:
+            return None
+        image = QImage(data, width, height, step, image_format)
+        if encoding in {'bgr8', 'bgra8'}:
+            image = image.rgbSwapped()
+        return image.copy()
+
+    @staticmethod
+    def _tactile_image(msg):
+        rows, cols = int(msg.rows), int(msg.cols)
+        values = list(msg.raw)
+        if rows <= 0 or cols <= 0 or len(values) != rows * cols:
+            return None
+        peak = max(1, max(int(value) for value in values))
+        pixels = bytearray()
+        for value in values:
+            level = max(0, min(255, int(int(value) * 255 / peak)))
+            pixels.extend((level, 40, 255 - level))
+        return QImage(bytes(pixels), cols, rows, cols * 3, QImage.Format_RGB888).copy()
+
+    def _run(self, topics, tactile_topics, stop_event, domain_id, localhost_only=None):
+        node = executor = context = None
         try:
             import rclpy
             from rclpy.context import Context
             from rclpy.executors import SingleThreadedExecutor
             from rclpy.node import Node
-            from rclpy.qos import qos_profile_sensor_data
+            from rclpy.qos import QoSProfile, qos_profile_sensor_data
+            from rclpy.serialization import deserialize_message
             from sensor_msgs.msg import Image
             TactileFrame = None
             if tactile_topics:
                 from openflex_tactile_msgs.msg import TactileFrame
 
-            # Use an isolated context so the preview subscriber does not
-            # inherit (or alter) another ROS context owned by the GUI.
-            # Explicitly passing the domain is essential when the GUI starts
-            # camera processes with a non-default ROS_DOMAIN_ID.
             context = Context()
             _initialize_rclpy_context(
                 rclpy, context, domain_id, localhost_only=localhost_only
@@ -165,50 +193,55 @@ class CameraPreviewBridge(QObject):
             node = Node('openflex_gui_camera_preview', context=context)
             executor = SingleThreadedExecutor(context=context)
             executor.add_node(node)
-
-            def callback(camera, msg):
-                try:
-                    self.frame.emit(camera, self._decode_image_message(msg))
-                except Exception as exc:
-                    self.error.emit(f'{camera} 预览解码失败：{exc}')
-
+            qos = QoSProfile(
+                depth=1, reliability=qos_profile_sensor_data.reliability,
+                durability=qos_profile_sensor_data.durability,
+            )
+            pending = {}
             for camera, topic in topics.items():
                 node.create_subscription(
-                    Image, topic, lambda msg, camera=camera: callback(camera, msg),
-                    qos_profile_sensor_data,
+                    Image, topic,
+                    lambda raw, key=camera: pending.__setitem__(('camera', key), raw),
+                    qos, raw=True,
                 )
-            def tactile_callback(sensor_id, msg):
-                try:
-                    rows, cols = int(msg.rows), int(msg.cols)
-                    values = list(msg.raw)
-                    if rows <= 0 or cols <= 0 or len(values) != rows * cols:
-                        return
-                    peak = max(1, max(int(value) for value in values))
-                    pixels = bytearray()
-                    for value in values:
-                        level = min(255, int(int(value) * 255 / peak))
-                        pixels.extend((level, 40, 255 - level))
-                    image = QImage(bytes(pixels), cols, rows, cols * 3, QImage.Format_RGB888)
-                    self.tactile_frame.emit(sensor_id, image.copy())
-                except Exception as exc:
-                    self.error.emit(f'{sensor_id} 触觉预览解码失败：{exc}')
-
-            if tactile_topics:
-                for sensor_id, topic in tactile_topics.items():
-                    node.create_subscription(
-                        TactileFrame, topic,
-                        lambda msg, sensor_id=sensor_id: tactile_callback(sensor_id, msg),
-                        qos_profile_sensor_data,
-                    )
-            while not self._stop.is_set() and context.ok():
-                executor.spin_once(timeout_sec=0.1)
+            for sensor_id, topic in tactile_topics.items():
+                node.create_subscription(
+                    TactileFrame, topic,
+                    lambda raw, key=sensor_id: pending.__setitem__(('tactile', key), raw),
+                    qos, raw=True,
+                )
+            next_decode = time.monotonic() + self.DISPLAY_INTERVAL
+            last_error = {}
+            while not stop_event.is_set() and context.ok():
+                executor.spin_once(timeout_sec=max(0.0, min(0.1, next_decode - time.monotonic())))
+                if time.monotonic() < next_decode:
+                    continue
+                batch, pending = pending, {}
+                # Callback closures refer to this same worker-local pending variable.
+                for (kind, key), raw in batch.items():
+                    if stop_event.is_set():
+                        break
+                    try:
+                        message_type = Image if kind == 'camera' else TactileFrame
+                        msg = deserialize_message(raw, message_type)
+                        image = self._decode_image_message(msg) if kind == 'camera' else self._tactile_image(msg)
+                        if image is not None:
+                            self._cache_image(kind, key, image, stop_event)
+                    except Exception as exc:
+                        now = time.monotonic()
+                        if now - last_error.get((kind, key), -10.0) >= 5.0:
+                            if not stop_event.is_set():
+                                self.error.emit(f'{key} 预览解码失败：{exc}')
+                            last_error[(kind, key)] = now
+                next_decode = time.monotonic() + self.DISPLAY_INTERVAL
         except Exception as exc:
-            self.error.emit(f'相机预览不可用：{exc}')
+            if not stop_event.is_set():
+                self.error.emit(f'相机预览不可用：{exc}')
         finally:
-            if node is not None:
-                node.destroy_node()
             if executor is not None:
                 executor.shutdown()
+            if node is not None:
+                node.destroy_node()
             if context is not None and context.ok():
                 context.shutdown()
 
@@ -236,10 +269,10 @@ class SensorRateBridge(QObject):
         self.stop()
         if not sources:
             return
-        self._stop.clear()
+        self._stop = threading.Event()
         self._thread = threading.Thread(
             target=self._run,
-            args=(dict(sources), self.localhost_only),
+            args=(dict(sources), self._stop, self.domain_id, self.localhost_only),
             name='openflex-sensor-rate-monitor',
             daemon=True,
         )
@@ -251,7 +284,7 @@ class SensorRateBridge(QObject):
             self._thread.join(timeout=1.0)
         self._thread = None
 
-    def _run(self, sources, localhost_only=None):
+    def _run(self, sources, stop_event, domain_id, localhost_only=None):
         context = node = executor = None
         try:
             import rclpy
@@ -276,7 +309,7 @@ class SensorRateBridge(QObject):
             samples = {key: deque(maxlen=240) for key in sources}
             context = Context()
             _initialize_rclpy_context(
-                rclpy, context, self.domain_id, localhost_only=localhost_only
+                rclpy, context, domain_id, localhost_only=localhost_only
             )
             node = Node('openflex_gui_sensor_rate_monitor', context=context)
             executor = SingleThreadedExecutor(context=context)
@@ -289,11 +322,11 @@ class SensorRateBridge(QObject):
                 node.create_subscription(
                     message_types[type_name], topic,
                     lambda _msg, key=key: callback(key),
-                    qos_profile_sensor_data,
+                    qos_profile_sensor_data, raw=True,
                 )
 
             last_emit = 0.0
-            while not self._stop.is_set() and context.ok():
+            while not stop_event.is_set() and context.ok():
                 executor.spin_once(timeout_sec=0.1)
                 now = time.monotonic()
                 if now - last_emit < 1.0:
@@ -307,10 +340,107 @@ class SensorRateBridge(QObject):
                         snapshot[key] = (len(stamps) - 1) / duration if duration > 0 else 0.0
                     else:
                         snapshot[key] = 0.0
-                self.rates.emit(snapshot)
+                if not stop_event.is_set():
+                    self.rates.emit(snapshot)
                 last_emit = now
         except Exception as exc:
-            self.error.emit(f'传感器频率检测不可用：{exc}')
+            if not stop_event.is_set():
+                self.error.emit(f'传感器频率检测不可用：{exc}')
+        finally:
+            if node is not None:
+                node.destroy_node()
+            if executor is not None:
+                executor.shutdown()
+            if context is not None and context.ok():
+                context.shutdown()
+
+
+def _battery_percentage(msg) -> int | None:
+    """Return a displayable SOC, or None for an offline/invalid reading."""
+    try:
+        value = float(msg.percentage)
+        if not msg.present or not math.isfinite(value) or not 0.0 <= value <= 1.0:
+            return None
+    except (AttributeError, TypeError, ValueError):
+        return None
+    return round(value * 100)
+
+
+def _battery_power_label(status: int | None) -> str:
+    return {
+        1: '充电中',
+        2: '放电中',
+        3: '未充电',
+        4: '已充满',
+    }.get(status, '状态未知')
+
+
+def _battery_power_short_label(status: int | None) -> str:
+    return {1: '充', 2: '放', 3: '停', 4: '满'}.get(status, '?')
+
+
+class BatteryStatusBridge(QObject):
+    """Subscribe to the existing battery topic without blocking the Qt thread."""
+
+    reading = Signal(int, object)
+    error = Signal(str)
+
+    def __init__(self, domain_id: int = 0):
+        super().__init__()
+        self.domain_id = _parse_ros_domain_id(domain_id)
+        self._thread = None
+        self._stop = None
+        self.generation = 0
+
+    def set_domain_id(self, domain_id: int):
+        self.domain_id = _parse_ros_domain_id(domain_id)
+
+    def start(self):
+        self.stop()
+        self.generation += 1
+        stop = threading.Event()
+        self._stop = stop
+        generation = self.generation
+        self._thread = threading.Thread(
+            target=self._run, args=(self.domain_id, generation, stop),
+            name='openflex-battery-status', daemon=True,
+        )
+        self._thread.start()
+
+    def stop(self):
+        self.generation += 1
+        if self._stop is not None:
+            self._stop.set()
+        if self._thread is not None and self._thread.is_alive():
+            self._thread.join(timeout=1.0)
+        self._thread = None
+        self._stop = None
+
+    def _run(self, domain_id: int, generation: int, stop: threading.Event):
+        context = node = executor = None
+        try:
+            import rclpy
+            from rclpy.context import Context
+            from rclpy.executors import SingleThreadedExecutor
+            from rclpy.node import Node
+            from sensor_msgs.msg import BatteryState
+
+            context = Context()
+            _initialize_rclpy_context(rclpy, context, domain_id)
+            node = Node('openflex_gui_battery_status', context=context)
+            executor = SingleThreadedExecutor(context=context)
+            executor.add_node(node)
+            node.create_subscription(
+                BatteryState, '/battery_state',
+                lambda msg: self.reading.emit(
+                    generation, (_battery_percentage(msg), int(msg.power_supply_status)),
+                ), 10,
+            )
+            while not stop.is_set() and context.ok():
+                executor.spin_once(timeout_sec=0.1)
+        except Exception as exc:
+            if not stop.is_set():
+                self.error.emit(f'电量订阅不可用：{exc}')
         finally:
             if node is not None:
                 node.destroy_node()

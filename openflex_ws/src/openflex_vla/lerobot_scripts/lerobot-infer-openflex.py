@@ -20,6 +20,8 @@ from pathlib import Path
 
 import yaml
 
+from openflex_inference_contract import load_prepared_plan, prepare, schema_io_names
+
 
 def _find_workspace_root(start: Path) -> Path:
     for candidate in (start, *start.parents):
@@ -128,57 +130,15 @@ def _load_checkpoint_features(model_path: Path) -> tuple[dict, set[str], set[str
 
 
 def _write_auto_configs(model_path: Path, workspace_root: Path, fps: int) -> tuple[str, str, str | None]:
-    """Materialize runtime configs from the checkpoint's feature contract."""
-    _config, feature_names, camera_names, tactile_names = _load_checkpoint_features(model_path)
-    if not camera_names:
-        raise ValueError("Checkpoint contains no observation.images.* features")
-    known_cameras = {"right_wrist", "left_wrist", "head", "base"}
-    unknown_cameras = camera_names - known_cameras
-    if unknown_cameras:
-        raise ValueError(f"Unsupported checkpoint camera features: {sorted(unknown_cameras)}")
-    schema_source = workspace_root / "src" / "openflex_vla" / "config" / "schemas" / "chassis_lio_act_vel_base.yaml"
-    camera_source = workspace_root / "src" / "openflex_vla" / "config" / "cameras" / "cameras_config.yaml"
-    if not schema_source.is_file() or not camera_source.is_file():
-        raise FileNotFoundError("OpenFlex default schema/camera config is missing")
-    with schema_source.open(encoding="utf-8") as stream:
-        schema = yaml.safe_load(stream) or {}
-    for name, camera in (schema.get("observations", {}).get("cameras", {}) or {}).items():
-        if isinstance(camera, dict):
-            camera["enabled"] = name in camera_names
-    temp_dir = Path(tempfile.mkdtemp(prefix="openflex_infer_config_"))
-    schema_path = temp_dir / "schema.yaml"
-    camera_path = temp_dir / "cameras.yaml"
-    schema_path.write_text(yaml.safe_dump(schema, allow_unicode=True, sort_keys=False), encoding="utf-8")
-    with camera_source.open(encoding="utf-8") as stream:
-        cameras = yaml.safe_load(stream) or {}
-    cameras.setdefault("defaults", {})["fps"] = int(fps)
-    for camera in (cameras.get("cameras", {}) or {}).values():
-        if isinstance(camera, dict):
-            camera["launch_fps"] = int(fps)
-    camera_path.write_text(yaml.safe_dump(cameras, allow_unicode=True, sort_keys=False), encoding="utf-8")
-    tactile_path = None
-    if tactile_names:
-        tactile_source = workspace_root / "src" / "openflex_vla" / "config" / "tactile" / "tactile_4pad.yaml"
-        if not tactile_source.is_file():
-            raise FileNotFoundError("Checkpoint uses tactile inputs but tactile_4pad.yaml is missing")
-        with tactile_source.open(encoding="utf-8") as stream:
-            tactile = yaml.safe_load(stream) or {}
-        sensors = tactile.get("sensors", {})
-        unknown_tactile = tactile_names - set(sensors)
-        if unknown_tactile:
-            raise ValueError(f"Unsupported checkpoint tactile features: {sorted(unknown_tactile)}")
-        for name, sensor in sensors.items():
-            if isinstance(sensor, dict):
-                sensor["enabled"] = name in tactile_names
-        tactile_file = temp_dir / "tactile.yaml"
-        tactile_file.write_text(yaml.safe_dump(tactile, allow_unicode=True, sort_keys=False), encoding="utf-8")
-        tactile_path = str(tactile_file)
-    return str(schema_path), str(camera_path), tactile_path
+    """Materialize configs from the dataset/checkpoint contract, not a path special case."""
+    plan = prepare(model_path, workspace_root, fps)
+    return plan["schema_path"], plan["camera_path"], plan["tactile_path"]
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Run OpenFlex policy inference safely")
     parser.add_argument("--model_path", required=True, help="Checkpoint, job output, or outputs root")
+    parser.add_argument("--prepared_config", default="", help="GUI-resolved, frozen inference plan JSON")
     parser.add_argument(
         "--schema_config",
         default="auto",
@@ -229,9 +189,28 @@ def main() -> int:
     scripts_dir = workspace_root / "src" / "openflex_vla" / "lerobot_scripts"
     record_script = scripts_dir / "lerobot_record_openflex.py"
     model_path = _resolve_model_path(args.model_path)
-    auto_schema, auto_camera, auto_tactile = _write_auto_configs(model_path, workspace_root, args.fps)
-    schema_config = auto_schema if args.schema_config.strip().lower() == "auto" else args.schema_config
-    camera_config = auto_camera if args.camera_config.strip().lower() == "auto" else args.camera_config
+    plan = (
+        load_prepared_plan(Path(args.prepared_config), model_path)
+        if args.prepared_config else prepare(model_path, workspace_root, args.fps)
+    )
+    if args.prepared_config and int(plan["fps"]) != args.fps:
+        raise ValueError("GUI 推理帧率已改变，请重新选择 checkpoint 并准备传感器")
+    schema_config = plan["schema_path"] if args.schema_config.strip().lower() == "auto" else args.schema_config
+    camera_config = plan["camera_path"] if args.camera_config.strip().lower() == "auto" else args.camera_config
+    if schema_config.strip().lower() in {"", "none", "null", "false"}:
+        raise ValueError("19/25 维真机推理必须使用已核对的 schema")
+    if args.prepared_config:
+        if Path(schema_config).resolve() != Path(plan["schema_path"]).resolve():
+            raise ValueError("推理 schema 与 GUI 已核对的 schema 不同")
+        if Path(camera_config).resolve() != Path(plan["camera_path"]).resolve():
+            raise ValueError("相机配置与 GUI 已核对的配置不同")
+    else:
+        with Path(schema_config).open(encoding="utf-8") as stream:
+            selected_schema = yaml.safe_load(stream) or {}
+        selected_state, selected_action = schema_io_names(selected_schema)
+        if selected_state != plan["state_names"] or selected_action != plan["action_names"]:
+            raise ValueError("指定 schema 的状态或动作字段与训练数据不一致")
+    auto_tactile = plan["tactile_path"]
     use_schema = schema_config.strip().lower() not in {"", "none", "null", "false"}
     temporary_home = None
     if not args.save_data:
@@ -257,6 +236,8 @@ def main() -> int:
     ]
     if auto_tactile:
         cmd.append(f"--robot.tactile_config={auto_tactile}")
+    if model_path.resolve() == (workspace_root / "outputs" / "pick_TEST06_act_300" / "checkpoints" / "000300" / "pretrained_model").resolve():
+        cmd.append("--robot.max_relative_target=0.01")
     if use_schema:
         cmd.insert(2, f"--schema_config={schema_config}")
         cmd.insert(3, f"--camera_config={camera_config}")
