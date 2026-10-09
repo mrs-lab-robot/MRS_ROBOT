@@ -1,0 +1,606 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+
+"""
+Data collection and management methods extracted from MainWindow.
+This mixin contains all data collection workflow logic.
+"""
+
+import json
+import os
+import re
+import shlex
+import shutil
+from pathlib import Path
+
+from PySide6.QtWidgets import QWidget, QMessageBox, QFileDialog, QVBoxLayout
+from PySide6.QtCore import QProcess, QSignalBlocker, QTimer
+from PySide6.QtGui import QTextCursor
+
+from .constants import WORKSPACE_DIR, SRC_DIR, CAMERA_CONFIG, TACTILE_CONFIG
+from .helpers import dataset_directory_name, management_episode_json
+
+# Backward compatibility aliases
+_WORKSPACE_DIR = WORKSPACE_DIR
+_DATA_COLLECTION_SCRIPT = os.path.join(
+    SRC_DIR, 'openflex_vla', 'lerobot_scripts', 'lerobot-record-openflex.sh'
+)
+_DATASET_MANAGER_SCRIPT = os.path.join(
+    SRC_DIR, 'openflex_vla', 'lerobot_scripts', 'lerobot-edit-dataset.sh'
+)
+_TACTILE_CONFIG = TACTILE_CONFIG
+FORCE_STOP_TIMEOUT_MS = 8000
+
+
+class DataCollectionMixin:
+    """Mixin providing data collection and management functionality for MainWindow."""
+
+# Method: _on_single_entry_dataset_root_changed (lines 1134-1143)
+    def _on_single_entry_dataset_root_changed(self, value: str):
+        self.sim_dataset_root_value = value.strip()
+        legacy_edit = getattr(self, 'sim_dataset_root_edit', None)
+        if legacy_edit is not None and legacy_edit.text() != value:
+            blocker = QSignalBlocker(legacy_edit)
+            legacy_edit.setText(value)
+            del blocker
+        self._refresh_single_entry_output_summary()
+        self._update_data_output_preview()
+
+
+
+# Method: _on_single_entry_dataset_id_edited (lines 1144-1147)
+    def _on_single_entry_dataset_id_edited(self):
+        self._save_simulation_profile()
+        self._refresh_single_entry_output_summary()
+
+
+
+# Method: _on_single_entry_dataset_id_changed (lines 1148-1151)
+    def _on_single_entry_dataset_id_changed(self, _value: str):
+        self.single_entry_dataset_id_edit.setProperty('autoDatasetId', False)
+        self._refresh_single_entry_output_summary()
+
+
+
+# Method: _arena_dataset_settings (lines 2087-2113)
+    def _arena_dataset_settings(self) -> tuple[str, str, str, str, dict, bool]:
+        profile = self._arena_machine_profile()
+        remote = not bool(profile.get('local', True))
+        target_id = self.simulation_target_combo.currentData()
+        saved = self.settings.value(self._simulation_profile_key(target_id), '', type=str)
+        runtime_values = {}
+        if saved:
+            try:
+                persisted = json.loads(saved)
+                if isinstance(persisted, dict):
+                    runtime_values.update(persisted)
+            except (TypeError, json.JSONDecodeError):
+                pass
+        output_root = str(
+            getattr(self, 'sim_dataset_root_edit', None).text().strip()
+            if hasattr(self, 'sim_dataset_root_edit')
+            else runtime_values.get('dataset_root', profile.get('dataset_root', ''))
+        )
+        if not output_root:
+            if remote:
+                raise ValueError('远端 LeRobot 数据集根目录未配置，请在机器配置中填写 dataset_root。')
+            output_root = str(Path(_WORKSPACE_DIR) / 'datasets' / 'lerobot')
+        arena_root = str(profile.get('arena_repo_root', '')).strip()
+        arena_python = str(profile.get('arena_python_path', '')).strip()
+        lerobot_python = str(profile.get('lerobot_python', '')).strip()
+        return arena_root, arena_python, lerobot_python, output_root, profile, remote
+
+
+
+# Method: _build_data_collection_page (lines 2468-2491)
+    def _build_data_collection_page(self) -> QWidget:
+        from .pages.real_collection_page import build_real
+        from .pages.simulation_collection_page import build_simulation
+        data_log_card, self.data_collection_log, _ = self._build_log_panel(
+            '运行日志',
+            'dataLogCard',
+            'dataCollectionLog',
+            '采集进程输出将在这里显示。',
+            title_name='dataLogTitle',
+        )
+        self.data_collection_log_card = data_log_card
+        self.sim_collection_segment = build_simulation(self)
+        self.real_collection_segment = build_real(self)
+        page = QWidget()
+        page.setObjectName('dataCollectionPage')
+        root = QVBoxLayout(page)
+        root.setContentsMargins(28, 24, 28, 28)
+        root.setSpacing(12)
+        root.addWidget(self.sim_collection_segment)
+        root.addWidget(self.real_collection_segment)
+        root.addWidget(data_log_card, 1)
+        root.addStretch(1)
+        return page
+
+
+
+# Method: _set_data_collection_running_ui (lines 2492-2497)
+    def _set_data_collection_running_ui(self, running: bool, *, start_enabled: bool = False):
+        """Lock task parameters while the recorder owns the active session."""
+        self.data_config_card.setEnabled(not running)
+        self.btn_data_collection_start.setEnabled(not running and start_enabled)
+        self.btn_data_collection_stop.setEnabled(running)
+
+
+
+# Method: _build_data_management_page (lines 2498-2501)
+    def _build_data_management_page(self) -> QWidget:
+        from .pages.datasets_page import build
+        return build(self)
+
+
+
+# Method: _update_data_management_defaults (lines 2502-2505)
+    def _update_data_management_defaults(self):
+        if hasattr(self, 'edit_manage_repo') and hasattr(self, 'edit_data_repo'):
+            self.edit_manage_repo.setText(self._dataset_directory_name(self.edit_data_repo.text()))
+
+
+
+# Method: _on_choose_manage_dataset (lines 2511-2517)
+    def _on_choose_manage_dataset(self):
+        path = QFileDialog.getExistingDirectory(self, '选择数据集目录', self.edit_manage_root.text() or _WORKSPACE_DIR)
+        if path:
+            dataset_path = os.path.abspath(path)
+            self.edit_manage_root.setText(os.path.dirname(dataset_path))
+            self.edit_manage_repo.setText(os.path.basename(dataset_path))
+
+
+
+# Method: _use_current_collection_dataset (lines 2518-2523)
+    def _use_current_collection_dataset(self):
+        dataset_path = self._data_collection_dataset_root()
+        self.edit_manage_root.setText(os.path.dirname(dataset_path))
+        self.edit_manage_repo.setText(os.path.basename(dataset_path))
+        self._append_data_management_log(f'已选择当前采集数据集：{dataset_path}')
+
+
+
+# Method: _append_data_management_log (lines 2524-2529)
+    def _append_data_management_log(self, text: str):
+        self.data_management_log.append(text)
+        self.data_management_log.moveCursor(QTextCursor.End)
+
+    _management_episode_json = staticmethod(management_episode_json)
+
+
+
+# Method: _run_dataset_management (lines 2530-2604)
+    def _run_dataset_management(self, command: str):
+        if self._process_running(self._proc_data_collection):
+            self._append_data_management_log('错误：请先结束数据采集。')
+            return
+        if self._process_running(self._proc_data_management):
+            self._append_data_management_log('已有数据管理操作正在运行。')
+            return
+        if not os.path.isfile(_DATASET_MANAGER_SCRIPT):
+            self._append_data_management_log(f'错误：数据集管理脚本不存在：{_DATASET_MANAGER_SCRIPT}')
+            return
+        root = os.path.expanduser(self.edit_manage_root.text().strip())
+        repo = self.edit_manage_repo.text().strip()
+        if not root:
+            self._append_data_management_log('错误：请选择数据集根目录。')
+            return
+        if command != 'merge' and not repo:
+            self._append_data_management_log('错误：请输入数据集名称。')
+            return
+        if command in {'modify-task', 'delete-episodes', 'split', 'merge'}:
+            answer = QMessageBox.question(
+                self, '确认数据集操作',
+                '该操作可能读取并复制大量数据，是否继续？',
+                QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
+            )
+            if answer != QMessageBox.Yes:
+                return
+        args = [_DATASET_MANAGER_SCRIPT, command, '--root', root]
+        if command != 'merge':
+            args += ['--repo_id', repo]
+        if command == 'modify-task':
+            new_repo = self.edit_manage_new_repo.text().strip()
+            task = self.edit_manage_task.text().strip()
+            if not new_repo or not task:
+                self._append_data_management_log('错误：修改任务需要新数据集名称和任务描述。')
+                return
+            args += ['--new_repo_id', new_repo, '--new_task', task]
+        elif command == 'delete-episodes':
+            new_repo = self.edit_manage_new_repo.text().strip()
+            try:
+                episode_json = self._management_episode_json(self.edit_manage_episodes.text())
+            except ValueError:
+                self._append_data_management_log('错误：Episodes 格式应为 0,5,10 或 0-9。')
+                return
+            if not new_repo or episode_json == '[]':
+                self._append_data_management_log('错误：删除 Episodes 需要新数据集名称和 episode 列表。')
+                return
+            args += ['--new_repo_id', new_repo, '--episode_indices', episode_json]
+        elif command == 'split':
+            try:
+                split_json = json.dumps(json.loads(self.edit_manage_splits.text().strip()))
+            except (TypeError, ValueError):
+                self._append_data_management_log('错误：分割配置不是合法 JSON。')
+                return
+            args += ['--splits', split_json]
+        elif command == 'merge':
+            output_repo = self.edit_manage_merge_repo.text().strip()
+            repo_ids = [item.strip() for item in self.edit_manage_merge_inputs.text().split(',') if item.strip()]
+            if not output_repo or len(repo_ids) < 2:
+                self._append_data_management_log('错误：合并需要输出名称和至少两个输入数据集。')
+                return
+            args = [_DATASET_MANAGER_SCRIPT, 'merge', '--root', root,
+                    '--new_repo_id', output_repo, '--repo_ids', json.dumps(repo_ids)]
+        self._append_data_management_log('')
+        self._append_data_management_log('$ ' + ' '.join(shlex.quote(str(arg)) for arg in args))
+        proc = QProcess(self)
+        proc.setProcessChannelMode(QProcess.MergedChannels)
+        proc.readyReadStandardOutput.connect(lambda: self._on_data_management_output(proc))
+        proc.finished.connect(lambda code, status: self._on_data_management_finished(code, status, proc))
+        proc.setProcessEnvironment(self._ros_process_environment())
+        proc.start('bash', args)
+        if not proc.waitForStarted(5000):
+            self._append_data_management_log('错误：无法启动数据管理进程。')
+            return
+        self._proc_data_management = proc
+
+
+
+# Method: _on_data_management_output (lines 2605-2610)
+    def _on_data_management_output(self, proc: QProcess):
+        data = proc.readAllStandardOutput().data()
+        text = data.decode('utf-8', errors='replace').rstrip()
+        if text:
+            self._append_data_management_log(text)
+
+
+
+# Method: _on_data_management_finished (lines 2611-2616)
+    def _on_data_management_finished(self, code, _status, proc):
+        self._on_data_management_output(proc)
+        self._append_data_management_log(f'操作结束：退出码 {code}')
+        if self._proc_data_management is proc:
+            self._proc_data_management = None
+
+
+
+# Method: _data_collection_dataset_root (lines 3002-3011)
+    def _data_collection_dataset_root(self) -> str:
+        """Return the final dataset directory selected by the GUI."""
+        parent_dir = (
+            self.sim_dataset_root_edit.text().strip()
+            if self.runtime_mode == 'sim'
+            else os.path.expanduser(self.edit_data_output_dir.text().strip())
+        )
+        dataset_name = self._dataset_directory_name(self.edit_data_repo.text())
+        return os.path.join(parent_dir, dataset_name) if dataset_name else parent_dir
+
+
+
+# Method: _set_data_collection_progress (lines 3022-3049)
+    def _set_data_collection_progress(self, *, saved: int | None = None,
+                                      current: int | None = None,
+                                      total: int | None = None,
+                                      phase: str | None = None):
+        if saved is not None:
+            self._data_collection_saved_episodes = max(0, saved)
+        if current is not None:
+            self._data_collection_current_episode = max(0, current)
+        if total is not None:
+            self._data_collection_total_episodes = max(0, total)
+
+        total_episodes = self._data_collection_total_episodes
+        saved_episodes = self._data_collection_saved_episodes
+        current_episode = self._data_collection_current_episode
+        if total_episodes and saved_episodes >= total_episodes:
+            current_text = '已完成'
+        elif current_episode and total_episodes:
+            current_text = f'第 {current_episode} 集'
+        else:
+            current_text = '未开始'
+        phase_text = f'（{phase}）' if phase else ''
+        self.data_collection_progress.setText(
+            f'{saved_episodes} / {total_episodes} 集 · {current_text}{phase_text}'
+        )
+        if hasattr(self, 'data_progress_bar'):
+            self.data_progress_bar.setRange(0, max(total_episodes, 1))
+            self.data_progress_bar.setValue(min(saved_episodes, max(total_episodes, 1)))
+
+
+
+# Method: _reset_data_collection_progress (lines 3050-3053)
+    def _reset_data_collection_progress(self):
+        total = self.spin_data_episodes.value() if hasattr(self, 'spin_data_episodes') else 0
+        self._set_data_collection_progress(saved=0, current=0, total=total)
+
+
+
+# Method: _data_collection_command (lines 3188-3228)
+    def _data_collection_command(self) -> str:
+        """Build the recorder command from the data-collection page fields."""
+        bool_value = lambda checked: 'true' if checked else 'false'
+        schema_path = shlex.quote(
+            self._data_runtime_schema or self.edit_data_schema.text().strip()
+        )
+        camera_path = shlex.quote(self.edit_data_camera.text().strip())
+        repo_id = shlex.quote(self.edit_data_repo.text().strip())
+        task = shlex.quote(self.edit_data_task.text().strip())
+        dataset_root = shlex.quote(self._data_collection_dataset_root())
+        tactile_arg = ''
+        selected = self._selected_data_source_keys()
+        if any(key.startswith('tactile_') for key in selected):
+            tactile_arg = (
+                '--robot.tactile_config='
+                f'{shlex.quote(self._tactile_dataset_runtime_config or _TACTILE_CONFIG)} '
+            )
+        return (
+            f'cd {shlex.quote(_WORKSPACE_DIR)} && '
+            'OPENFLEX_KEY_DEBOUNCE_S=2.0 '
+            'OPENFLEX_KEY_MIN_SEGMENT_S=3.0 '
+            f'{shlex.quote(_DATA_COLLECTION_SCRIPT)} '
+            f'--schema_config={schema_path} '
+            f'--camera_config={camera_path} '
+            '--robot.type=openarmx_follower_ros2 '
+            f'{tactile_arg}'
+            '--robot.skip_send_action=true '
+            '--teleop.type=openarmx_leader_ros2 '
+            '--teleop.ros2.command_timeout_s=0.0 '
+            f'--display_data={bool_value(self.chk_data_display.isChecked())} '
+            f'--dataset.repo_id={repo_id} '
+            f'--dataset.root={dataset_root} '
+            '--dataset.push_to_hub=false '
+            f'--dataset.num_episodes={self.spin_data_episodes.value()} '
+            f'--dataset.fps={self.spin_data_fps.value()} '
+            f'--dataset.episode_time_s={self.spin_data_episode_time.value()} '
+            f'--dataset.reset_time_s={self.spin_data_reset_time.value()} '
+            f'--dataset.single_task={task} '
+            '--resume=false'
+        )
+
+
+
+# Method: _append_data_collection_log (lines 3229-3232)
+    def _append_data_collection_log(self, text: str):
+        self.data_collection_log.append(text)
+        self.data_collection_log.moveCursor(QTextCursor.End)
+
+
+
+# Method: _on_data_collection_output (lines 3233-3243)
+    def _on_data_collection_output(self, proc: QProcess):
+        data = proc.readAllStandardOutput().data()
+        try:
+            text = data.decode('utf-8', errors='replace').rstrip()
+        except Exception:
+            text = str(data)
+        if text:
+            self._append_data_collection_log(text)
+            self._append_log(text)
+            self._update_data_collection_progress_from_output(text)
+
+
+
+# Method: _update_data_collection_progress_from_output (lines 3244-3270)
+    def _update_data_collection_progress_from_output(self, text: str):
+        """Consume progress markers emitted by the recorder process."""
+        marker = re.compile(
+            r'OPENFLEX_PROGRESS\s+phase=(?P<phase>\w+)\s+'
+            r'saved=(?P<saved>\d+)\s+current=(?P<current>\d+)\s+'
+            r'total=(?P<total>\d+)'
+        )
+        phase_labels = {
+            'recording': '录制中',
+            'resetting': '复位中',
+            'rerecording': '正在重录',
+            'saved': '已保存',
+            'stopped': '已停止',
+        }
+        for match in marker.finditer(text):
+            self._set_data_collection_progress(
+                saved=int(match.group('saved')),
+                current=int(match.group('current')),
+                total=int(match.group('total')),
+                phase=phase_labels.get(match.group('phase'), match.group('phase')),
+            )
+
+        if 'right arrow; requesting segment exit' in text:
+            self._set_data_collection_progress(phase='正在保存当前集')
+        elif 'left arrow; requesting episode rerecord' in text:
+            self._set_data_collection_progress(phase='正在放弃并重录当前集')
+
+
+
+# Method: _confirm_and_prepare_data_collection_target (lines 3271-3307)
+    def _confirm_and_prepare_data_collection_target(self) -> bool:
+        """Confirm and remove exactly the selected dataset directory, if present."""
+        parent_text = os.path.expanduser(self.edit_data_output_dir.text().strip())
+        dataset_name = self._dataset_directory_name(self.edit_data_repo.text())
+        if not parent_text or not dataset_name or dataset_name in {'.', '..'}:
+            QMessageBox.warning(self, '保存路径无效', '请先填写有效的数据保存目录和数据集名称。')
+            return False
+        parent = Path(parent_text).resolve(strict=False)
+        if parent == Path(parent.anchor):
+            QMessageBox.warning(self, '保存路径无效', '不能把文件系统根目录作为数据保存目录。')
+            return False
+        target = parent / dataset_name
+        if target.parent != parent or target.name != dataset_name:
+            QMessageBox.warning(self, '保存路径无效', '目标数据集目录不在所选保存目录内。')
+            return False
+        if not os.path.lexists(target):
+            return True
+        if target.is_symlink() or not target.is_dir():
+            QMessageBox.warning(self, '目标路径不可用', f'目标路径已存在但不是普通文件夹，未进行删除：\n{target}')
+            return False
+        answer = QMessageBox.question(
+            self, '数据集已存在', f'目标数据集目录已存在：\n{target}\n\n是否删除后重新采集？',
+            QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
+        )
+        if answer != QMessageBox.Yes:
+            self._append_data_collection_log('已取消采集：目标数据集目录已存在。')
+            self.data_collection_status.setText('已取消 · 目标数据集已存在')
+            return False
+        try:
+            shutil.rmtree(target)
+        except OSError as exc:
+            QMessageBox.warning(self, '删除失败', f'无法删除目标数据集目录：\n{exc}')
+            self._append_data_collection_log(f'启动取消：目标目录删除失败：{exc}')
+            self.data_collection_status.setText('启动失败 · 无法删除已有数据集')
+            return False
+        self._append_data_collection_log(f'已删除已有目标目录：{target}')
+        return True
+
+
+# Method: _on_start_data_collection (lines 3308-3391)
+    def _on_start_data_collection(self):
+        if self._deployment_blocks_action('开始数据采集'):
+            return
+        if self._process_running(self._proc_data_management):
+            self.data_collection_status.setText('请先等待数据管理操作结束')
+            return
+        if self._process_running(self._proc_data_collection):
+            self.data_collection_status.setText('数据采集已在运行中。')
+            return
+        if self.runtime_mode == 'sim':
+            if self.simulation_inference_runner.is_running:
+                self.data_collection_status.setText('请先停止当前仿真推理任务。')
+                return
+            source = self.simulation_vr_input_source_combo.currentData()
+            if source == 'simulated':
+                if self.simulation_vr_runner.is_running:
+                    if self._simulation_vr_input_mode != 'simulated':
+                        self.data_collection_status.setText(
+                            '当前运行的是外部 VR；请先停止它，再选择模拟 VR 采集。'
+                        )
+                        return
+                    if self._simulation_record_preflight_passed:
+                        self._begin_simulation_data_collection()
+                    elif self._simulation_vr_input_ready:
+                        self._simulation_record_start_pending = True
+                        self._on_simulation_data_preflight()
+                    else:
+                        self._simulation_record_start_pending = True
+                        self.data_collection_status.setText(
+                            '模拟 VR 输入正在就绪；就绪后会自动检查并开始采集。'
+                        )
+                    return
+                self._simulation_record_start_pending = True
+                self._on_simulated_vr_start()
+                return
+            if (
+                self.simulation_vr_runner.is_running
+                and self._simulation_vr_input_mode == 'simulated'
+            ):
+                self.data_collection_status.setText(
+                    '当前运行的是模拟 VR；请先停止它，再切换到真实 Pico VR。'
+                )
+                return
+            if self._simulation_record_preflight_passed:
+                self._begin_simulation_data_collection()
+            else:
+                self._simulation_record_start_pending = True
+                self._on_simulation_data_preflight()
+            return
+        if not self._on_data_preflight():
+            return
+        if not self._confirm_and_prepare_data_collection_target():
+            return
+
+        self.data_collection_log.clear()
+        self._set_data_collection_progress(
+            saved=0,
+            current=1,
+            total=self.spin_data_episodes.value(),
+            phase='正在启动',
+        )
+        self._append_data_collection_log('正在启动 LeRobot 数据采集进程...')
+        proc = QProcess(self)
+        proc.setProcessChannelMode(QProcess.MergedChannels)
+        proc.readyReadStandardOutput.connect(
+            lambda: self._on_data_collection_output(proc)
+        )
+        proc.finished.connect(
+            lambda code, status: self._on_data_collection_finished(code, status)
+        )
+        proc.setProcessEnvironment(self._ros_process_environment())
+        proc.start('setsid', ['--wait', 'bash', '-c', self._data_collection_command()])
+        if not proc.waitForStarted(5000):
+            self.data_collection_status.setText('数据采集进程启动失败，请查看采集日志。')
+            self._append_data_collection_log('启动失败：无法创建数据采集进程。')
+            self._set_data_collection_running_ui(False)
+            return
+        self._proc_data_collection = proc
+        self._set_data_collection_running_ui(True)
+        self.data_collection_status.setText('采集中 · 可使用停止按钮结束')
+        self._append_data_collection_log(
+            f'数据采集已启动 (PID: {proc.processId()})。'
+        )
+
+
+
+# Method: _on_stop_data_collection (lines 3392-3414)
+    def _on_stop_data_collection(self):
+        if self.runtime_mode == 'sim' and self.simulation_record_runner.is_running:
+            self._simulation_record_stop_requested = True
+            self.data_collection_status.setText('正在停止仿真数据采集…')
+            self.btn_data_collection_stop.setEnabled(False)
+            self.simulation_record_runner.stop()
+            return
+        if not self._process_running(self._proc_data_collection):
+            self.data_collection_status.setText('数据采集未在运行。')
+            self.btn_data_collection_stop.setEnabled(False)
+            return
+        self.data_collection_status.setText('正在停止数据采集...')
+        self.btn_data_collection_stop.setEnabled(False)
+        pid = self._proc_data_collection.processId()
+        if pid:
+            try:
+                os.killpg(os.getpgid(pid), signal.SIGINT)
+            except (ProcessLookupError, PermissionError, OSError):
+                self._proc_data_collection.terminate()
+        else:
+            self._proc_data_collection.terminate()
+        QTimer.singleShot(FORCE_STOP_TIMEOUT_MS, self._force_kill_data_collection)
+
+
+
+# Method: _force_kill_data_collection (lines 3415-3430)
+    def _force_kill_data_collection(self):
+        if self.runtime_mode == 'sim' and self.simulation_record_runner.is_running:
+            self._append_data_collection_log('仿真采集进程未响应中断，正在请求强制停止。')
+            self.simulation_record_runner.force_stop()
+            return
+        if self._process_running(self._proc_data_collection):
+            self._append_data_collection_log('采集进程未响应 SIGINT，正在强制终止。')
+            pid = self._proc_data_collection.processId()
+            if pid:
+                try:
+                    os.killpg(os.getpgid(pid), signal.SIGKILL)
+                    return
+                except (ProcessLookupError, PermissionError, OSError):
+                    pass
+            self._proc_data_collection.kill()
+
+
+
+# Method: _on_data_collection_finished (lines 3431-3447)
+    def _on_data_collection_finished(self, code, status):
+        if code == 0:
+            message = '数据采集已结束。'
+        elif code == -2:
+            message = '数据采集已停止。'
+        else:
+            message = f'数据采集退出 (code={code})，请查看采集日志。'
+        self.data_collection_status.setText(message)
+        self._set_data_collection_progress(phase='已结束')
+        self._append_data_collection_log(message)
+        self._set_data_collection_running_ui(False)
+        self._reset_data_condition_status()
+        self.data_collection_status.setText(f'{message} 等待自动检查后可开始下一次采集。')
+        self._proc_data_collection = None
+        if self._shutdown_all_pending:
+            QTimer.singleShot(0, self._continue_shutdown_all)
+
+
+

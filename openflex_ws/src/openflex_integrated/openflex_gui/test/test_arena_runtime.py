@@ -270,6 +270,72 @@ class ArenaRuntimeControllerTest(unittest.TestCase):
         self.assertIn(str(scene_yaml), command.arguments[-1])
         self.assertNotIn("--task-yaml", command.arguments[-1])
 
+    def test_start_kit_uses_first_party_openflex_task_registry_and_session_options(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir) / "arena"
+            (root / "scripts").mkdir(parents=True)
+            (root / "scripts/teleop_vr_openflex.py").touch()
+            python_path = Path(temp_dir) / "python"
+            python_path.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            python_path.chmod(0o755)
+            runner = Runner()
+            controller = ArenaRuntimeController(
+                repo_path_getter=lambda: str(root),
+                python_path_getter=lambda: str(python_path),
+                task_id_getter=lambda: "openflex_dual_arm_box_transport",
+                scene_id_getter=lambda: "openflex_box_transport",
+                random_seed_getter=lambda: 42,
+                episodes_getter=lambda: 3,
+                session_metadata_path_getter=lambda: str(root / "session.json"),
+                settings=Settings(),
+                kit_runner=runner,
+                ros_runner=Runner(),
+                openflex_setup_path="/openflex/install/setup.bash",
+                ros_setup_getter=lambda: "/opt/ros/humble/setup.bash",
+                ros_domain_id_getter=lambda: 49,
+                log=lambda _message: None,
+                refresh_buttons=lambda: None,
+            )
+
+            controller.start_kit()
+
+        command = runner.starts[0][0]
+        script = command.arguments[-1]
+        self.assertIn("--task-id openflex_dual_arm_box_transport", script)
+        self.assertIn("--scene-id openflex_box_transport", script)
+        self.assertIn("--seed 42", script)
+        self.assertIn("--episodes 3", script)
+        self.assertIn("--session-metadata", script)
+
+    def test_start_kit_uses_default_record_directory_when_profile_is_empty(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir) / "arena"
+            (root / "scripts").mkdir(parents=True)
+            (root / "scripts/teleop_vr_openflex.py").touch()
+            python_path = Path(temp_dir) / "python"
+            python_path.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            python_path.chmod(0o755)
+            runner = Runner()
+            controller = ArenaRuntimeController(
+                repo_path_getter=lambda: str(root),
+                python_path_getter=lambda: str(python_path),
+                record_dir_getter=lambda: None,
+                settings=Settings(),
+                kit_runner=runner,
+                ros_runner=Runner(),
+                openflex_setup_path="/openflex/install/setup.bash",
+                ros_setup_getter=lambda: "/opt/ros/humble/setup.bash",
+                ros_domain_id_getter=lambda: 49,
+                log=lambda _message: None,
+                refresh_buttons=lambda: None,
+            )
+
+            controller.start_kit()
+
+        script = runner.starts[0][0].arguments[-1]
+        self.assertIn("--record-dir outputs/datasets", script)
+        self.assertNotIn("--record-dir None", script)
+
     def test_stop_all_waits_for_ros_bridge_before_stopping_kit(self):
         kit_runner = Runner()
         kit_runner.is_running = True

@@ -18,6 +18,7 @@ from openflex_gui.simulation_tasks import (
     SimulationTaskRunner,
 )
 from openflex_gui.arena_teleop import ArenaTeleopCommandBuilder
+from openflex_gui.arena_evaluation import ArenaEvaluationCommandBuilder
 
 
 class SimulationTaskCommandBuilderTest(unittest.TestCase):
@@ -200,6 +201,49 @@ class SimulationTaskCommandBuilderTest(unittest.TestCase):
         self.assertIn("--scene-yaml", command.arguments[-1])
         self.assertIn(shlex.quote(scene_yaml), command.arguments[-1])
         self.assertNotIn("--task-yaml", command.arguments[-1])
+
+    def test_arena_capture_command_selects_first_party_openflex_task_and_session_metadata(self):
+        command = ArenaTeleopCommandBuilder.build_arena_capture(
+            "/workspace/MRS_ROBOT_sim/arena_benchmark",
+            task_id="openflex_dual_arm_box_transport",
+            scene_id="openflex_box_transport",
+            random_seed=42,
+            episodes=10,
+            session_metadata_path="/data/arena/session.json",
+        )
+
+        script = command.arguments[-1]
+        self.assertIn("--task-id openflex_dual_arm_box_transport", script)
+        self.assertIn("--scene-id openflex_box_transport", script)
+        self.assertIn("--seed 42", script)
+        self.assertIn("--episodes 10", script)
+        self.assertIn("--session-metadata /data/arena/session.json", script)
+
+    def test_arena_capture_rejects_non_positive_episode_count(self):
+        with self.assertRaisesRegex(ValueError, "回合数"):
+            ArenaTeleopCommandBuilder.build_arena_capture(
+                "/workspace/MRS_ROBOT_sim/arena_benchmark",
+                episodes=0,
+            )
+
+    def test_arena_evaluation_command_selects_task_checkpoint_seed_range_and_result(self):
+        command = ArenaEvaluationCommandBuilder.build(
+            arena_root="/workspace/MRS_ROBOT_sim/arena_benchmark",
+            task_id="openflex_dual_arm_box_transport",
+            checkpoint="/data/checkpoints/box.pt",
+            episodes=5,
+            seed_start=100,
+            result_path="/data/eval/box.json",
+            device="cuda:0",
+        )
+
+        script = command.arguments[-1]
+        self.assertIn("scripts/evaluate_arena_openflex.py", script)
+        self.assertIn("--task-id openflex_dual_arm_box_transport", script)
+        self.assertIn("--checkpoint /data/checkpoints/box.pt", script)
+        self.assertIn("--num-episodes 5", script)
+        self.assertIn("--seed-start 100", script)
+        self.assertIn("--result-path /data/eval/box.json", script)
 
     def test_simulation_video_forwarder_command_streams_only_selected_camera_topics(self):
         command = SimulationTaskCommandBuilder.build_video_forwarders(

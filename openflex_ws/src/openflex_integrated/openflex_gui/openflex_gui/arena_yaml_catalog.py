@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
+from collections.abc import Iterable
 
 import yaml
 
@@ -29,6 +30,7 @@ class ArenaSceneProfile:
     source_embodiment: str
     openflex_compatible: bool
     compatibility_note: str
+    first_party: bool = False
 
 
 @dataclass(frozen=True)
@@ -43,12 +45,20 @@ class ArenaTaskProfile:
     task_kinds: tuple[str, ...]
     openflex_compatible: bool
     compatibility_note: str
+    first_party: bool = False
+    factory: str = ""
+    randomization_keys: tuple[str, ...] = ()
 
 
 class ArenaYamlCatalog:
     """Read-only catalog of upstream Arena scenes and task graph YAMLs."""
 
-    def __init__(self, environments_root: str | Path):
+    def __init__(
+        self,
+        environments_root: str | Path,
+        *,
+        additional_roots: Iterable[str | Path] = (),
+    ):
         self.root = Path(environments_root).expanduser().resolve()
         if not self.root.is_dir():
             raise ValueError(f"Arena 环境 YAML 目录不存在：{self.root}")
@@ -57,6 +67,9 @@ class ArenaYamlCatalog:
         self.tasks: dict[str, ArenaTaskProfile] = {}
         self._discover_standalone_scenes()
         self._discover_tasks()
+        for additional_root in additional_roots:
+            self._discover_first_party_root(Path(additional_root).expanduser().resolve())
+        self._discover_first_party_root(self.root)
         if not self.tasks:
             raise ValueError(f"Arena 配置目录中没有任务 YAML：{self.root}")
         if not self.scenes:
@@ -217,6 +230,58 @@ class ArenaYamlCatalog:
             compatibility_note=compatibility_note,
         )
         return self.scenes[scene_id]
+
+    def _discover_first_party_root(self, root: Path) -> None:
+        """Load first-party OpenFlex profiles from ``configs/{scenes,tasks}``."""
+        scenes_root = root / "scenes"
+        tasks_root = root / "tasks"
+        if not scenes_root.is_dir() and not tasks_root.is_dir():
+            return
+        for path in self._yaml_files(scenes_root):
+            data = self._read_yaml(path)
+            scene_id = str(data.get("scene_id") or path.stem).strip()
+            if not scene_id:
+                raise ValueError(f"{path.name} 的 scene_id 不能为空")
+            self.scenes[scene_id] = ArenaSceneProfile(
+                scene_id=scene_id,
+                name=str(data.get("display_name") or scene_id).strip(),
+                source_path=path.resolve(),
+                source_family="openflex",
+                background_registry_name="",
+                object_ids=tuple(str(value) for value in data.get("object_ids", ())),
+                bundled_with_task=False,
+                source_embodiment="openflex",
+                openflex_compatible=True,
+                compatibility_note="第一方 OpenFlex 场景",
+                first_party=True,
+            )
+        for path in self._yaml_files(tasks_root):
+            data = self._read_yaml(path)
+            task_id = str(data.get("task_id") or path.stem).strip()
+            scene_id = str(data.get("scene_id") or "").strip()
+            if not task_id or not scene_id:
+                raise ValueError(f"{path.name} 必须声明 task_id 和 scene_id")
+            if scene_id not in self.scenes:
+                raise ValueError(f"{path.name} 引用未声明的 OpenFlex 场景：{scene_id}")
+            randomization = data.get("randomization_keys", ()) or ()
+            if not isinstance(randomization, (list, tuple)):
+                raise ValueError(f"{path.name} 的 randomization_keys 必须是列表")
+            kind = str(data.get("kind") or "").strip()
+            self.tasks[task_id] = ArenaTaskProfile(
+                task_id=task_id,
+                name=str(data.get("display_name") or task_id).strip(),
+                description=str(data.get("description") or task_id).strip(),
+                source_path=path.resolve(),
+                scene_id=scene_id,
+                source_family="openflex",
+                source_embodiment="openflex",
+                task_kinds=(kind,) if kind else (),
+                openflex_compatible=True,
+                compatibility_note="第一方 OpenFlex 任务，使用本地 registry factory",
+                first_party=True,
+                factory=str(data.get("factory") or "").strip(),
+                randomization_keys=tuple(str(value) for value in randomization),
+            )
 
     def _resolve_external_yaml(self, task_path: Path, include: object) -> Path:
         if not isinstance(include, str) or not include.strip():

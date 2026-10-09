@@ -1,0 +1,56 @@
+# 编译输出
+*.o
+*.obj
+*.exe
+*.out
+*.app
+*.so
+*.dylib
+*.dll
+*.a
+*.lib
+
+# 编译器生成的文件
+*.d
+*.su
+*.slo
+*.lo
+*.Po
+*.Plo
+
+# CMake 生成文件
+CMakeCache.txt
+CMakeFiles/
+cmake_install.cmake
+Makefile
+*.cmake
+
+# Build 目录
+build/
+Build/
+out/
+bin/
+obj/
+
+# IDE 配置文件
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+.DS_Store
+
+# Android 构建文件
+*.apk
+*.ap_
+*.dex
+local.properties
+
+# 临时文件
+*.tmp
+*.bak
+*.log
+*.tlog
+
+# 运行时生成的配置文件（可选，如果不想提交运行时配置）
+# ros_ip.txt

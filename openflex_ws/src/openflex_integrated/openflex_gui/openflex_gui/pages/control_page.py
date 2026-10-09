@@ -1,6 +1,8 @@
 """UI builder for one OpenFleX control-center page."""
 from __future__ import annotations
 
+from pathlib import Path
+
 from ..main_window import (
     ArenaControlPanel,
     ArenaRuntimeController,
@@ -43,12 +45,34 @@ def build(self) -> QWidget:
     active_machine_profile = self.simulation_targets.get(
         self.simulation_target_combo.currentData(), local_machine_profile
     )
-    arena_repo_root = active_machine_profile.get('arena_repo_root', '')
+    configured_arena_root = str(active_machine_profile.get('arena_repo_root', '')).strip()
+    configured_path = Path(configured_arena_root).expanduser()
+    arena_repo_root = configured_arena_root
+    if (
+        configured_path.is_dir()
+        and not (configured_path / 'scripts' / 'teleop_vr_openflex.py').is_file()
+        and (configured_path / 'arena_benchmark' / 'scripts' / 'teleop_vr_openflex.py').is_file()
+    ):
+        arena_repo_root = str(configured_path / 'arena_benchmark')
     arena_python_path = active_machine_profile.get('arena_python_path', '')
+    if not str(arena_python_path).strip() and arena_repo_root:
+        candidate_python = Path(arena_repo_root).expanduser() / '.venv' / 'bin' / 'python'
+        if candidate_python.is_file():
+            arena_python_path = str(candidate_python)
+    local_configured_root = str(local_machine_profile.get('arena_repo_root', '')).strip()
+    local_path = Path(local_configured_root).expanduser()
+    local_catalog_root = local_path / 'arena_benchmark' if (
+        local_path.is_dir()
+        and (local_path / 'arena_benchmark' / 'configs').is_dir()
+    ) else local_path
     self.arena_control_panel = ArenaControlPanel(
         arena_repo_root,
         arena_python_path,
-        catalog_repo_root=local_machine_profile.get('arena_repo_root', ''),
+        catalog_repo_root=str(local_catalog_root),
+        catalog_additional_roots=(
+            str(local_catalog_root / 'configs'),
+        ),
+        parent=self,
     )
     self.arena_runtime_controller = ArenaRuntimeController(
         repo_path_getter=lambda: self.arena_control_panel.repo_root,
@@ -63,6 +87,15 @@ def build(self) -> QWidget:
         refresh_buttons=self._refresh_simulation_task_buttons,
         task_yaml_path_getter=lambda: self.arena_control_panel.selected_task_yaml_path,
         scene_yaml_path_getter=lambda: self.arena_control_panel.selected_scene_yaml_path,
+        task_id_getter=lambda: self.arena_control_panel.selected_native_task_id,
+        scene_id_getter=lambda: self.arena_control_panel.selected_scene_id,
+        random_seed_getter=lambda: self.arena_control_panel.random_seed,
+        episodes_getter=lambda: self.arena_control_panel.episode_count_spin.value(),
+        session_metadata_path_getter=lambda: (
+            str(Path(self.simulation_targets.get(
+                self.simulation_target_combo.currentData(), {}
+            ).get('arena_hdf5_root', '') or 'outputs/datasets') / 'session.json')
+        ),
         enable_cameras_getter=lambda: self.arena_control_panel.camera_stream_enabled,
         record_image_hz_getter=lambda: self.arena_control_panel.camera_stream_hz,
         synthetic_vr_getter=lambda: (
@@ -72,9 +105,7 @@ def build(self) -> QWidget:
         machine_profile_getter=lambda: self.simulation_targets.get(
             self.simulation_target_combo.currentData(), {}
         ),
-        local_repo_path_getter=lambda: self.simulation_targets['local'].get(
-            'arena_repo_root', ''
-        ),
+        local_repo_path_getter=lambda: self.arena_control_panel.repo_root,
         yaml_catalog_root_getter=lambda: self.arena_control_panel.catalog_environments_root,
         headless_getter=lambda: self.sim_headless_check.isChecked(),
         render_hz_getter=lambda: self.sim_render_spin.value(),
@@ -99,6 +130,15 @@ def build(self) -> QWidget:
     self.arena_control_panel.stop_kit_button.clicked.connect(self._on_arena_stop_kit)
     self.arena_control_panel.stop_ros_button.clicked.connect(self._on_arena_stop_ros)
     self.arena_control_panel.stop_all_button.clicked.connect(self._on_arena_stop_all)
+    self.arena_control_panel.seed_mode_combo.currentIndexChanged.connect(
+        lambda _index: self._on_arena_scene_task_changed()
+    )
+    self.arena_control_panel.seed_spin.valueChanged.connect(
+        lambda _value: self._on_arena_scene_task_changed()
+    )
+    self.arena_control_panel.episode_count_spin.valueChanged.connect(
+        lambda _value: self._on_arena_scene_task_changed()
+    )
     # Compatibility aliases keep the existing runner and UI tests stable.
     self.arena_repo_edit = self.arena_control_panel.repo_path_edit
     self.arena_python_edit = self.arena_control_panel.python_path_edit
@@ -109,9 +149,19 @@ def build(self) -> QWidget:
     self.btn_arena_start_kit = self.arena_control_panel.start_kit_button
     self.btn_arena_start_ros = self.arena_control_panel.start_ros_button
     self.btn_arena_stop_all = self.arena_control_panel.stop_all_button
-    # Keep the controller wrapper in the object tree while its cards live on
-    # the simulation configuration and collection pages.
-    root.addWidget(self.arena_control_panel, 1)
+    # ArenaControlPanel 的子面板已经分散到各个页面：
+    # - configuration_panel: 在仿真配置页面（或机器配置对话框，待确认）
+    # - selection_panel: 在任务配置页面
+    # - sensor_panel: 在传感配置页面
+    # - launch_panel: 未使用，其功能已被数据采集页面的自定义启动控件替代
+    # - episode_count_spin: 从selection_panel移到数据采集页面
+    # 所以不需要在整机控制页面显示整个 arena_control_panel
+    # 但保留对象引用，因为其他地方需要访问其属性和控件
+    #
+    # 关键：必须先隐藏再处理子面板，避免在子面板reparent过程中短暂显示
+    self.arena_control_panel.setVisible(False)
+    self.arena_control_panel.hide()
+
     self.simulation_log_panel, self.simulation_log_view, _ = self._build_log_panel(
         '仿真运行日志', 'simulationLogCard', 'simulationLog',
         '当前运行模式的启动输出、错误和进程状态会显示在这里。',

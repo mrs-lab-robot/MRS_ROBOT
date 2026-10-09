@@ -1,19 +1,21 @@
-"""Single-entry Isaac Lab simulation and capture configuration page."""
+"""Single-entry Arena simulation configuration page."""
 from __future__ import annotations
 
+from pathlib import Path
+
 from ..main_window import (
-    ARENA_BACKEND,
-    ISAACSIM_BACKEND,
-    QButtonGroup,
+    process_failure_reason,
+    QGridLayout,
     QHBoxLayout,
-    QPushButton,
-    QGroupBox,
-    QFont,
-    QFormLayout,
     QLabel,
+    QProcess,
+    QTimer,
     QVBoxLayout,
     QWidget,
+    Qt,
+    StatusDot,
 )
+from ..ui_kit import card, card_title
 
 
 def build(self) -> QWidget:
@@ -23,92 +25,194 @@ def build(self) -> QWidget:
     root.setContentsMargins(28, 24, 28, 28)
     root.setSpacing(14)
 
-    title = QLabel('仿真启动')
+    # ── 标题 ───────────────────────────────────────────────
+    title = QLabel('仿真配置')
     title.setObjectName('pageTitle')
-    title.setFont(QFont('Sans', 22, QFont.Bold))
     root.addWidget(title)
-
     subtitle = QLabel(
-        "正式采集统一由 Isaac Lab 在唯一 Isaac Sim/Kit 进程中管理。"
-        "ROS 2、VR、键盘和 RViz 只作为外围服务；Arena 不再作为第二套采集入口。"
+        '配置 Arena 仿真运行机器、检查环境。'
+        '完成后前往「任务配置」选择场景与任务，「传感配置」选择传感器，'
+        '「数据采集」启动完整采集环境。'
     )
-    subtitle.setObjectName("pageSubtitle")
+    subtitle.setObjectName('pageSubtitle')
     subtitle.setWordWrap(True)
     root.addWidget(subtitle)
 
-    session_card = QGroupBox("单入口采集会话")
-    session_card.setObjectName("unifiedSessionCard")
-    session_form = QFormLayout(session_card)
-    self.unified_session_backend = QLabel("Isaac Lab → Isaac Sim/Kit")
-    self.unified_session_backend.setObjectName("unifiedSessionBackend")
-    self.unified_session_state = QLabel("尚未完成环境检查")
-    self.unified_session_state.setObjectName("unifiedSessionState")
-    self.unified_session_selection = QLabel("机器人、场景、任务和传感器在后续页面统一选择")
-    self.unified_session_selection.setObjectName("unifiedSessionSelection")
-    self.unified_session_selection.setWordWrap(True)
-    session_form.addRow("采集后端", self.unified_session_backend)
-    session_form.addRow("会话状态", self.unified_session_state)
-    session_form.addRow("配置来源", self.unified_session_selection)
-    root.addWidget(session_card)
+    # ── 1. 运行机器 ───────────────────────────────────────
+    machine_card, machine_layout = card('simulationMachineCard')
+    machine_layout.addWidget(card_title('运行机器'))
+    machine_form = QVBoxLayout()
+    machine_form.setSpacing(10)
 
-    backend_card = QGroupBox("仿真后端（互斥）")
-    backend_card.setObjectName("simulationBackendSelector")
-    # Kept as a hidden compatibility object so old settings and diagnostic
-    # tests can be migrated. Formal UI no longer exposes a backend switch.
-    backend_card.setVisible(False)
-    backend_layout = QVBoxLayout(backend_card)
-    backend_hint = QLabel(
-        "一次只运行一个仿真后端；后续传感、环境任务和采集页面会随选择切换。"
+    # 行0: 运行机器下拉(左, 拉伸) + 机器配置按钮(右, 与检查环境同右缘)
+    row0 = QHBoxLayout()
+    row0.setSpacing(12)
+    row0.addWidget(QLabel('运行机器'))
+    row0.addWidget(self.simulation_target_combo, 1)
+    row0.addWidget(self.btn_simulation_machine_config)
+    machine_form.addLayout(row0)
+
+    # 行1: 连接状态(左) + 连接机器 + 检查环境(右对齐)
+    row1 = QHBoxLayout()
+    row1.setSpacing(12)
+    row1.addWidget(QLabel('连接状态'))
+    status_row = QHBoxLayout()
+    status_row.setSpacing(10)
+    self.simulation_connection_status.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+    self.simulation_connection_status_dot = StatusDot()
+    initial_status_text = self.simulation_connection_status.text()
+    self.simulation_connection_status_dot.bind_status_label(
+        self.simulation_connection_status,
+        {state: initial_status_text for state in ('idle', 'pending', 'running', 'error')},
     )
-    backend_hint.setWordWrap(True)
-    backend_layout.addWidget(backend_hint)
-    backend_buttons = QHBoxLayout()
-    self.simulation_backend_group = QButtonGroup(backend_card)
-    self.simulation_backend_group.setExclusive(True)
-    self.simulation_backend_buttons = {}
-    for backend, label, object_name in (
-        (ISAACSIM_BACKEND, "Isaac Sim · ROS 2", "simulationBackendIsaacSim"),
-        (ARENA_BACKEND, "IsaacLab-Arena", "simulationBackendArena"),
-    ):
-        button = QPushButton(label)
-        button.setObjectName(object_name)
-        button.setCheckable(True)
-        button.setMinimumHeight(42)
-        button.clicked.connect(
-            lambda _checked=False, selected=backend:
-            self._on_simulation_backend_selected(selected)
+    status_row.addWidget(self.simulation_connection_status_dot)
+    status_row.addWidget(self.simulation_connection_status, 1)
+    row1.addLayout(status_row, 1)
+    self.btn_simulation_connect = self._button('连接机器', 'secondary')
+    self.btn_simulation_connect.setObjectName('simulationConnectButton')
+    row1.addWidget(self.btn_simulation_connect)
+    self.btn_simulation_preflight.setText('检查环境')
+    row1.addWidget(self.btn_simulation_preflight)
+    machine_form.addLayout(row1)
+    machine_layout.addLayout(machine_form)
+
+    def _connect_simulation_target():
+        target_id = self.simulation_target_combo.currentData()
+        target = self.simulation_targets.get(target_id, {})
+        machine_name = self.simulation_target_combo.currentText()
+        self._append_simulation_log(f'[连接] 正在连接 {machine_name}…')
+        if target.get('local', False):
+            isaac_path_text = self.sim_isaac_edit.text().strip()
+            isaac_path = Path(isaac_path_text).expanduser()
+            connected = bool(isaac_path_text) and isaac_path.exists()
+            self.simulation_connection_status.setText(
+                '已连接' if connected else 'Isaac Sim 路径不存在'
+            )
+            self._append_simulation_log(
+                f'[连接] {machine_name} 连接成功'
+                if connected
+                else f'[连接] {machine_name} 连接失败：Isaac Sim 路径不存在'
+            )
+            if connected:
+                self._refresh_simulation_gpu_choices(target)
+            return
+
+        host = str(target.get('host', '')).strip()
+        user = str(target.get('user', '')).strip()
+        try:
+            port = int(target.get('port', 22))
+        except (TypeError, ValueError):
+            port = 0
+        if not host or not user or not 1 <= port <= 65535:
+            self.simulation_connection_status.setText('远程机器配置无效')
+            self._append_simulation_log(f'[连接] {machine_name} 连接失败：远程机器配置无效')
+            return
+
+        self.simulation_connection_status.setText('远程连接测试中…')
+        process = QProcess(self)
+        self._simulation_connect_process = process
+        arguments = [
+            '-p', str(port),
+            '-o', 'BatchMode=yes',
+            '-o', 'ConnectTimeout=3',
+            '-T',
+        ]
+        key_path = str(target.get('key_path', '')).strip()
+        if key_path:
+            arguments.extend(('-i', str(Path(key_path).expanduser())))
+        arguments.extend((f'{user}@{host}', 'echo ok'))
+
+        def _on_connect_finished(exit_code, _exit_status):
+            if getattr(self, '_simulation_connect_process', None) is process:
+                if exit_code == 0:
+                    self.simulation_connection_status.setText('已连接')
+                    self._append_simulation_log(f'[连接] {machine_name} 连接成功')
+                    self._refresh_simulation_gpu_choices(target)
+                else:
+                    self.simulation_connection_status.setText('远程连接失败')
+                    self._append_simulation_log(
+                        f'[连接] {machine_name} 连接失败：{process_failure_reason(process, exit_code)}'
+                    )
+                self._simulation_connect_process = None
+            process.deleteLater()
+
+        def _on_connect_error(_error):
+            if getattr(self, '_simulation_connect_process', None) is process:
+                self.simulation_connection_status.setText('远程连接失败')
+                self._append_simulation_log(
+                    f'[连接] {machine_name} 连接失败：{process.errorString()}'
+                )
+                self._simulation_connect_process = None
+            process.deleteLater()
+
+        process.finished.connect(_on_connect_finished)
+        process.errorOccurred.connect(_on_connect_error)
+        process.start('ssh', arguments)
+
+    self.btn_simulation_connect.clicked.connect(_connect_simulation_target)
+
+    def _refresh_simulation_connection_dot():
+        status_text = self.simulation_connection_status.text()
+        if any(word in status_text for word in ('失败', '错误', '未连接', '不存在', '无效')):
+            state = 'error'
+        elif any(word in status_text for word in ('就绪', '通过', '成功')):
+            state = 'running'
+        elif any(word in status_text for word in ('已连接', '连接测试中', '检查', '中')):
+            state = 'pending'
+        else:
+            state = 'idle'
+
+        # StatusDot's binding normally writes its state text into the label;
+        # retain the status text owned by main_window.py instead.
+        self.simulation_connection_status_dot.set_state(state)
+        self.simulation_connection_status.setText(status_text)
+
+        is_running = any(
+            getattr(getattr(self, runner_name, None), 'is_running', False)
+            for runner_name in ('isaacsim_runner', 'isaaclab_preflight_runner')
         )
-        self.simulation_backend_group.addButton(button)
-        self.simulation_backend_buttons[backend] = button
-        backend_buttons.addWidget(button)
-    backend_layout.addLayout(backend_buttons)
-    self.simulation_backend_status = QLabel()
-    self.simulation_backend_status.setObjectName("simulationBackendStatus")
-    self.simulation_backend_status.setWordWrap(True)
-    backend_layout.addWidget(self.simulation_backend_status)
-    root.addWidget(backend_card)
+        self.btn_simulation_connect.setEnabled(not is_running)
+        self.btn_simulation_preflight.setEnabled(not is_running)
 
-    for widget in (
-        self.simulation_control_panel,
-        self.arena_control_panel.launch_panel,
-    ):
-        parent = widget.parentWidget()
-        if parent is not None and parent.layout() is not None:
-            parent.layout().removeWidget(widget)
-        widget.setParent(page)
-        widget.setVisible(True)
-        root.addWidget(widget)
-    # The hidden Isaac Sim/Arena launchers remain available to diagnostics and
-    # legacy tests, but this formal workflow launches only the unified worker.
-    self.simulation_launch_card.setVisible(False)
-    self.simulation_rviz_launch_card.setVisible(False)
-    self.simulation_robot_control_card.setVisible(False)
-    self.arena_control_panel.launch_panel.setVisible(False)
+    _refresh_simulation_connection_dot()
+    self.simulation_connection_status_timer = QTimer(self)
+    self.simulation_connection_status_timer.setInterval(500)
+    self.simulation_connection_status_timer.timeout.connect(
+        _refresh_simulation_connection_dot
+    )
+    self.simulation_connection_status_timer.start()
+    QTimer.singleShot(0, _refresh_simulation_connection_dot)
 
+    root.addWidget(machine_card)
+
+    # ── 2. 运行参数 ───────────────────────────────────────
+    param_card, param_layout = card('simulationParamCard')
+    param_layout.addWidget(card_title('运行参数'))
+    param_form = QGridLayout()
+    param_form.setHorizontalSpacing(12)
+    param_form.setVerticalSpacing(10)
+    for row, (label_text, field) in enumerate((
+        ('GPU', self.sim_gpu_combo),
+        ('物理频率（Hz）', self.sim_physics_spin),
+        ('控制频率（Hz）', self.sim_control_spin),
+        ('渲染频率（Hz）', self.sim_render_spin),
+        ('无界面运行', self.sim_headless_check),
+    )):
+        param_form.addWidget(QLabel(label_text), row, 0)
+        param_form.addWidget(field, row, 1)
+    param_form.setColumnStretch(1, 1)
+    param_layout.addLayout(param_form)
+    root.addWidget(param_card)
+
+    # ── 运行日志 ──────────────────────────────────────────
     diagnostic_card, self.simulation_configuration_log, _ = self._build_log_panel(
-        '诊断日志', 'simulationConfigurationLogCard',
+        '运行日志', 'simulationConfigurationLogCard',
         'simulationConfigurationLog',
         '',
     )
     root.addWidget(diagnostic_card, 1)
+
+    self.btn_simulation_connect.setEnabled(True)
+    self.btn_simulation_preflight.setEnabled(True)
+
     return page

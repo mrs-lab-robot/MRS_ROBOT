@@ -1,0 +1,13 @@
+{
+  "enable_stereo": false,
+  "ros_host": "192.168.0.110",
+  "mono_port": 5600,
+  "side_by_side_port": 5603,
+  "stereo_fullscreen_scale_x": 0.7,
+  "stereo_fullscreen_scale_y": 0.7,
+  "stereo_fullscreen_offset_x": 0.0,
+  "stereo_fullscreen_offset_y": 0.0,
+  "stereo_fullscreen_preserve_aspect": true,
+  "stereo_fullscreen_debug_border": false,
+  "comment": "RealSense 2D and USB side-by-side 3D use separate source layouts."
+}

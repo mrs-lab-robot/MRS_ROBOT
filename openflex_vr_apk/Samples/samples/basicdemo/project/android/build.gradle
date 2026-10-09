@@ -1,0 +1,102 @@
+repositories {
+    maven { url 'https://maven.aliyun.com/repository/google' }
+    maven { url 'https://maven.aliyun.com/repository/central' }
+    google()
+    mavenCentral()
+    maven { url 'https://sdk.picovr.com/repository/maven-public/' }
+}
+// Top-level build file where you can add configuration options common to all sub-projects/modules.
+buildscript {
+    repositories {
+        maven { url 'https://maven.aliyun.com/repository/google' }
+        maven { url 'https://maven.aliyun.com/repository/central' }
+        google()
+        mavenCentral()
+        maven { url 'https://sdk.picovr.com/repository/maven-public/' }
+    }
+    dependencies {
+        classpath "com.android.tools.build:gradle:7.0.3"
+    }
+}
+
+apply plugin: 'com.android.application'
+
+def frameworkRootPath = "../../../../framework/"
+def frameworkCommonAssetsPath = "../../../../framework/asset/"
+
+android {
+    namespace 'com.openfelx.vrpico.release'
+    compileSdk 31
+
+    defaultConfig {
+        applicationId "com.openfelx.vrpico.release"
+        minSdk 26
+        targetSdk 31
+        versionCode 1
+        versionName "1.0"
+
+        // override app plugin abiFilters for 64-bit support
+        externalNativeBuild {
+            ndk {
+                abiFilters 'arm64-v8a'
+            }
+            ndkBuild {
+                abiFilters 'arm64-v8a'
+            }
+            cmake {
+                targets "BasicDemo"
+            }
+        }
+    }
+
+    lintOptions {
+        checkReleaseBuilds false
+        abortOnError false
+    }
+
+    sourceSets {
+        main {
+            manifest.srcFile 'AndroidManifest.xml'
+            java.srcDirs = ['../../java']
+            assets.srcDirs = ['../../assets', frameworkCommonAssetsPath]
+            res.srcDirs = ['../../res']
+            // Package the OpenXR loader explicitly so NativeActivity can resolve
+            // libopenxr_loader.so at startup on device.
+            jniLibs.srcDirs = ['../../../../../OpenXR/pico/loader/lib']
+        }
+    }
+
+    buildTypes {
+        debug {
+            debuggable true
+        }
+
+        release {
+            debuggable false
+        }
+    }
+
+    applicationVariants.all { variant ->
+        variant.outputs.all {
+            outputFileName = "OpenFlex.apk"
+        }
+    }
+
+    externalNativeBuild {
+        cmake {
+            path file('../../../../CMakeLists.txt')
+            version "3.22.1"
+        }
+    }
+    packagingOptions {
+        jniLibs {
+            pickFirsts += ['lib/arm64-v8a/libopenxr_loader.so']
+        }
+    }
+    ndkVersion '26.1.10909125'
+    buildToolsVersion '34.0.0'
+}
+
+
+dependencies {
+}

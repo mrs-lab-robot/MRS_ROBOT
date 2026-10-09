@@ -40,7 +40,7 @@ def build(self) -> QWidget:
     subtitle.setWordWrap(True)
     self.inference_page_title = title
     self.evaluation_page_notice = QLabel(
-        '此页提供现有模型推理流程；Arena 标准基准测试与并行评估尚未接入。'
+        '选择模型后，可在 Arena 后端上按任务、seed range 和回合数运行评测。'
     )
     self.evaluation_page_notice.setObjectName('evaluationBackendNotice')
     self.evaluation_page_notice.setWordWrap(True)
@@ -281,8 +281,38 @@ def build(self) -> QWidget:
     self.inference_fps_spin.setRange(1, 120)
     self.inference_fps_spin.setValue(15)
     task_layout.addWidget(self.inference_fps_spin, 6, 7)
+
+    arena_card = QFrame()
+    self.arena_inference_card = arena_card
+    arena_card.setObjectName('arenaInferenceCard')
+    arena_card.setProperty('workflowCard', True)
+    arena_layout = QGridLayout(arena_card)
+    arena_layout.setContentsMargins(14, 12, 14, 14)
+    arena_layout.setHorizontalSpacing(10)
+    arena_layout.setVerticalSpacing(8)
+    arena_layout.addWidget(QLabel('Arena 任务 ID'), 0, 0)
+    self.arena_inference_task_id_edit = QLineEdit('openflex_dual_arm_box_transport')
+    self.arena_inference_task_id_edit.setObjectName('arenaInferenceTaskId')
+    arena_layout.addWidget(self.arena_inference_task_id_edit, 0, 1, 1, 3)
+    arena_layout.addWidget(QLabel('起始 seed'), 1, 0)
+    self.arena_inference_seed_start_spin = QSpinBox()
+    self.arena_inference_seed_start_spin.setObjectName('arenaInferenceSeedStart')
+    self.arena_inference_seed_start_spin.setRange(0, 2_147_483_647)
+    self.arena_inference_seed_start_spin.setValue(1000)
+    arena_layout.addWidget(self.arena_inference_seed_start_spin, 1, 1)
+    arena_layout.addWidget(QLabel('结果 JSON'), 1, 2)
+    self.arena_inference_result_edit = QLineEdit(
+        os.path.join(_WORKSPACE_DIR, 'outputs', 'arena_evaluation.json')
+    )
+    self.arena_inference_result_edit.setObjectName('arenaInferenceResultPath')
+    arena_layout.addWidget(self.arena_inference_result_edit, 1, 3)
+    self.arena_inference_status = QLabel('Arena 后端未选择')
+    self.arena_inference_status.setObjectName('arenaInferenceStatus')
+    self.arena_inference_status.setWordWrap(True)
+    arena_layout.addWidget(self.arena_inference_status, 2, 0, 1, 4)
     content_layout.addWidget(model_card)
     content_layout.addWidget(task_card)
+    content_layout.addWidget(arena_card)
     content_layout.addWidget(sensor_card)
 
     runtime_card = QFrame()
@@ -356,12 +386,15 @@ def build(self) -> QWidget:
         self.inference_task_edit, self.inference_dataset_edit,
         self.inference_name_edit,
         self.inference_output_edit,
+        self.arena_inference_task_id_edit,
+        self.arena_inference_result_edit,
     ):
         widget.textChanged.connect(self._invalidate_simulation_inference_preflight)
     for widget in (
         self.inference_fps_spin, self.inference_episode_time_spin,
         self.inference_episodes_spin, self.inference_device_combo,
         self.inference_push_checkbox,
+        self.arena_inference_seed_start_spin,
     ):
         signal = getattr(widget, 'valueChanged', None) or getattr(widget, 'currentIndexChanged', None) or getattr(widget, 'toggled', None)
         if signal is not None:

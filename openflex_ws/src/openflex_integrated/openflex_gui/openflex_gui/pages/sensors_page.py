@@ -75,10 +75,11 @@ def build(self) -> QWidget:
     content_root = QVBoxLayout(self.sensor_content_container)
     content_root.setContentsMargins(0, 0, 0, 0)
     content_root.setSpacing(12)
-    root.addWidget(self.sensor_content_container, 1)
+    root.addWidget(self.sensor_content_container)
     root = content_root
 
     self.sim_sensor_controls = {}
+    self.sim_sensor_rows = {}
     self.sim_sensor_configuration_controls = {}
     self.sim_sensor_frequency_controls = {}
     self.sim_sensor_status_labels = {}
@@ -143,9 +144,9 @@ def build(self) -> QWidget:
     self.sensor_camera_copy = camera_copy
     self.sensor_camera_profile = QComboBox()
     self.sensor_camera_profile.setObjectName('sensorCameraProfile')
-    self.sensor_camera_profile.addItem('四路相机 · 30 Hz', 'vla_30fps')
-    self.sensor_camera_profile.addItem('四路相机 · 15 Hz', 'stable_15fps')
-    self.sensor_camera_profile.addItem('四路相机 · 10 Hz 采集', 'stable_10fps')
+    self.sensor_camera_profile.addItem('相机传感 · 30 Hz', 'vla_30fps')
+    self.sensor_camera_profile.addItem('相机传感 · 15 Hz', 'stable_15fps')
+    self.sensor_camera_profile.addItem('相机传感 · 10 Hz', 'stable_10fps')
     self.sensor_camera_frequency_header = QLabel('采集 Hz')
     self.sensor_camera_frequency_header.setObjectName('sensorCameraFrequencyHeader')
     self.sensor_camera_frequency_header.setVisible(False)
@@ -169,6 +170,7 @@ def build(self) -> QWidget:
     camera_layout.addWidget(self.sensor_camera_profile)
 
     camera_grid = QGridLayout()
+    self.sensor_camera_grid = camera_grid
     camera_grid.setHorizontalSpacing(14)
     camera_grid.setVerticalSpacing(5)
     camera_grid.setColumnStretch(0, 1)
@@ -308,6 +310,8 @@ def build(self) -> QWidget:
         'lidar', 'Livox MID360S 雷达', '/openflex/livox_frame/lidar'
     )
     imu_sim_row = self._build_simulation_sensor_row('imu', 'IMU', '/livox/imu')
+    self.sim_sensor_rows['lidar'] = lidar_sim_row
+    self.sim_sensor_rows['imu'] = imu_sim_row
     self.sim_sensor_topics.update({
         'lidar': '/openflex/livox_frame/lidar',
         'imu': '/livox/imu',
@@ -339,6 +343,10 @@ def build(self) -> QWidget:
     self.sim_sensor_tactile_notice.setVisible(False)
     tactile_layout.addWidget(self.sim_sensor_tactile_notice)
     self.sim_tactile_controls = {}
+    self.sim_sensor_tactile_panel = QWidget()
+    self.sim_sensor_tactile_panel.setObjectName('simulationTactileControls')
+    sim_tactile_panel_layout = QVBoxLayout(self.sim_sensor_tactile_panel)
+    sim_tactile_panel_layout.setContentsMargins(0, 0, 0, 0)
     sim_tactile_grid = QGridLayout()
     for row, (sensor_id, label) in enumerate((
         ('tactile_proxy_left_inner', '左手接触代理'),
@@ -361,7 +369,8 @@ def build(self) -> QWidget:
             'enabled': enabled,
             'frequency': frequency,
         }
-    tactile_layout.addLayout(sim_tactile_grid)
+    sim_tactile_panel_layout.addLayout(sim_tactile_grid)
+    tactile_layout.addWidget(self.sim_sensor_tactile_panel)
 
     self.sensor_tactile_hardware_panel = QWidget()
     tactile_hardware_layout = QVBoxLayout(self.sensor_tactile_hardware_panel)
@@ -592,6 +601,7 @@ def build(self) -> QWidget:
         '真机传感器启动、仿真传感器生命周期、ROS 2 图像接收状态和错误信息将在这里显示。',
         title_name='sensorLogTitle',
     )
+    # Add log card at page level, not inside content container
     page_root.addWidget(sensor_log_card, 1)
     self._refresh_simulation_sensor_controls()
     return page

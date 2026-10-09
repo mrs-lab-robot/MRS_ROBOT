@@ -117,6 +117,17 @@ class ArenaYamlCatalogTest(unittest.TestCase):
 
         self.assertEqual(task.source_embodiment, "openflex")
 
+    def test_first_party_openflex_tasks_are_available_without_upstream_yaml(self):
+        catalog = self._catalog(
+            PROJECT_ROOT / "MRS_ROBOT_sim" / "arena_benchmark" / "configs"
+        )
+
+        self.assertIn("openflex_dual_arm_box_transport", catalog.tasks)
+        profile = catalog.tasks["openflex_dual_arm_box_transport"]
+        self.assertEqual(profile.scene_id, "openflex_box_transport")
+        self.assertTrue(profile.openflex_compatible)
+        self.assertIn("openflex_pick_cube", catalog.tasks)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -24,6 +24,11 @@ class ArenaRuntimeController:
         refresh_buttons,
         task_yaml_path_getter=None,
         scene_yaml_path_getter=None,
+        task_id_getter=None,
+        scene_id_getter=None,
+        random_seed_getter=None,
+        episodes_getter=None,
+        session_metadata_path_getter=None,
         enable_cameras_getter=None,
         synthetic_vr_getter=None,
         record_image_hz_getter=None,
@@ -50,6 +55,11 @@ class ArenaRuntimeController:
         self._refresh_buttons = refresh_buttons
         self._task_yaml_path_getter = task_yaml_path_getter
         self._scene_yaml_path_getter = scene_yaml_path_getter
+        self._task_id_getter = task_id_getter
+        self._scene_id_getter = scene_id_getter
+        self._random_seed_getter = random_seed_getter
+        self._episodes_getter = episodes_getter
+        self._session_metadata_path_getter = session_metadata_path_getter
         self._enable_cameras_getter = enable_cameras_getter
         self._synthetic_vr_getter = synthetic_vr_getter
         self._record_image_hz_getter = record_image_hz_getter
@@ -136,8 +146,18 @@ class ArenaRuntimeController:
                 if self._scene_yaml_path_getter is not None
                 else None
             )
+            task_id = (
+                self._task_id_getter() if self._task_id_getter is not None else None
+            )
+            scene_id = (
+                self._scene_id_getter() if self._scene_id_getter is not None else None
+            )
             if task_yaml_path and scene_yaml_path:
                 raise ValueError("不能同时选择 Arena 场景 YAML 和任务 YAML")
+            random_seed = (
+                self._random_seed_getter()
+                if self._random_seed_getter is not None else None
+            )
             remote_profile = self._machine_profile() if self._is_remote() else None
             if task_yaml_path or scene_yaml_path:
                 selected_yaml = Path(
@@ -168,6 +188,9 @@ class ArenaRuntimeController:
                     task_yaml_path = str(selected_yaml)
                 else:
                     scene_yaml_path = str(selected_yaml)
+            record_dir = (
+                self._record_dir_getter() if self._record_dir_getter is not None else None
+            )
             command = ArenaTeleopCommandBuilder.build_arena_capture(
                 arena_root,
                 python_path=python_path,
@@ -200,10 +223,7 @@ class ArenaRuntimeController:
                     int(self._physics_hz_getter())
                     if self._physics_hz_getter is not None else 120
                 ),
-                record_dir=(
-                    str(self._record_dir_getter()).strip()
-                    if self._record_dir_getter is not None else None
-                ),
+                record_dir=str(record_dir).strip() if record_dir else None,
                 arena_client_address=(
                     str(self._client_address_getter()).strip()
                     if self._client_address_getter is not None else ''
@@ -212,6 +232,19 @@ class ArenaRuntimeController:
                 reset_randomization=(
                     self._reset_randomization_getter()
                     if self._reset_randomization_getter is not None else {}
+                ),
+                task_id=task_id,
+                scene_id=scene_id,
+                random_seed=(
+                    int(random_seed) if random_seed is not None else None
+                ),
+                episodes=(
+                    int(self._episodes_getter())
+                    if self._episodes_getter is not None else 1
+                ),
+                session_metadata_path=(
+                    str(self._session_metadata_path_getter()).strip()
+                    if self._session_metadata_path_getter is not None else None
                 ),
             )
             if remote_profile:

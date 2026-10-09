@@ -1,23 +1,26 @@
-"""YAML-driven scene/task selection and Isaac Sim environment loading page."""
+"""Arena scene/task selection page."""
 from __future__ import annotations
 
-import json
-
 from ..main_window import (
-    PAGE_DATA_COLLECTION,
     QCheckBox,
     QComboBox,
-    QDoubleSpinBox,
-    QFont,
     QGridLayout,
-    QGroupBox,
     QHBoxLayout,
     QLabel,
+    QPushButton,
+    QSpinBox,
     QVBoxLayout,
     QWidget,
     Qt,
+    ARENA_BACKEND,
 )
-from ..session_catalog import SessionCatalog
+from ..ui_kit import card, card_title, page_subtitle, page_title
+from ..arena_randomization_discovery import (
+    ArenaRandomizationDiscovery,
+    generate_scene_summary,
+    generate_task_summary,
+)
+from ..arena_yaml_catalog import ArenaTaskProfile
 
 
 def build(self) -> QWidget:
@@ -27,269 +30,551 @@ def build(self) -> QWidget:
     root.setContentsMargins(28, 24, 28, 28)
     root.setSpacing(14)
 
-    title = QLabel("环境任务")
-    title.setObjectName("pageTitle")
-    title.setFont(QFont("Sans", 22, QFont.Bold))
-    subtitle = QLabel(
-        "这里选择共享 sim_runtime/config 中的 Embodiment、Scene 和 Task。"
-        "正式采集统一由 Isaac Lab Worker 创建环境；配置变化会在下一次完整启动时应用，不会向当前 Stage 叠加物体。"
+    # ── 标题 ──────────────────────────────────────────────────
+    root.addWidget(page_title('任务配置'))
+
+    # ── 1. 场景与任务 ─────────────────────────────────────────
+    selection_card, selection_layout = card('sceneTaskSelectionCard')
+    selection_layout.addWidget(card_title('场景与任务'))
+
+    # Arena 目录统计（动态从 catalog 获取）
+    self.arena_catalog_stats_label = QLabel()
+    self.arena_catalog_stats_label.setObjectName('arenaCatalogStats')
+    self.arena_catalog_stats_label.setWordWrap(False)
+    selection_layout.addWidget(self.arena_catalog_stats_label)
+
+    # 场景行：标签 + 下拉 + 刷新按钮
+    scene_row = QHBoxLayout()
+    scene_row.setSpacing(12)
+    scene_row.addWidget(QLabel('场景'))
+    self.scene_combo_page2 = QComboBox()
+    self.scene_combo_page2.setObjectName('sceneTaskPageSceneCombo')
+    self.scene_combo_page2.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+    self.scene_combo_page2.setMinimumContentsLength(12)
+    scene_row.addWidget(self.scene_combo_page2, 1)
+    self.btn_scene_refresh = self._button('刷新', 'secondary')
+    self.btn_scene_refresh.setObjectName('sceneTaskPageRefreshButton')
+    scene_row.addWidget(self.btn_scene_refresh)
+    selection_layout.addLayout(scene_row)
+
+    # 任务行
+    task_row = QHBoxLayout()
+    task_row.setSpacing(12)
+    task_row.addWidget(QLabel('任务'))
+    self.task_combo_page2 = QComboBox()
+    self.task_combo_page2.setObjectName('sceneTaskPageTaskCombo')
+    self.task_combo_page2.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+    self.task_combo_page2.setMinimumContentsLength(12)
+    task_row.addWidget(self.task_combo_page2, 1)
+    selection_layout.addLayout(task_row)
+
+    # 当前选择摘要（一行）
+    self.scene_task_summary_label = QLabel()
+    self.scene_task_summary_label.setObjectName('sceneTaskSummary')
+    self.scene_task_summary_label.setWordWrap(True)
+    selection_layout.addWidget(self.scene_task_summary_label)
+
+    # 详情折叠按钮 + 详情区域
+    self.btn_scene_task_details = self._button('显示详情', 'text')
+    self.btn_scene_task_details.setObjectName('sceneTaskDetailsToggle')
+    self.btn_scene_task_details.setCheckable(True)
+    self.btn_scene_task_details.setChecked(False)
+    selection_layout.addWidget(self.btn_scene_task_details, 0, Qt.AlignLeft)
+
+    self.scene_task_details_widget = QWidget()
+    self.scene_task_details_widget.setObjectName('sceneTaskDetails')
+    details_layout = QVBoxLayout(self.scene_task_details_widget)
+    details_layout.setContentsMargins(0, 0, 0, 0)
+    details_layout.setSpacing(6)
+    self.scene_task_objects_label = QLabel()
+    self.scene_task_objects_label.setWordWrap(True)
+    self.scene_task_subtasks_label = QLabel()
+    self.scene_task_subtasks_label.setWordWrap(True)
+    self.scene_task_sensors_label = QLabel()
+    self.scene_task_sensors_label.setWordWrap(True)
+    details_layout.addWidget(self.scene_task_objects_label)
+    details_layout.addWidget(self.scene_task_subtasks_label)
+    details_layout.addWidget(self.scene_task_sensors_label)
+    self.scene_task_details_widget.setVisible(False)
+    selection_layout.addWidget(self.scene_task_details_widget)
+
+    root.addWidget(selection_card)
+
+    # ── 2. 初始化随机 ─────────────────────────────────────────
+    randomization_card, randomization_layout = card('sceneTaskRandomizationCard')
+    randomization_layout.addWidget(card_title('初始化随机'))
+
+    # 种子行
+    seed_form = QGridLayout()
+    seed_form.setHorizontalSpacing(12)
+    seed_form.setVerticalSpacing(10)
+    seed_form.addWidget(QLabel('随机种子'), 0, 0)
+    seed_mode_row = QHBoxLayout()
+    seed_mode_row.setSpacing(8)
+    self.seed_mode_combo_page2 = QComboBox()
+    self.seed_mode_combo_page2.setObjectName('sceneTaskSeedModeCombo')
+    self.seed_mode_combo_page2.addItem('固定种子', 'fixed')
+    self.seed_mode_combo_page2.addItem('每次随机', 'random')
+    seed_mode_row.addWidget(self.seed_mode_combo_page2)
+    self.seed_spin_page2 = QSpinBox()
+    self.seed_spin_page2.setObjectName('sceneTaskSeedSpin')
+    self.seed_spin_page2.setRange(0, 2**31 - 1)
+    self.seed_spin_page2.setValue(42)
+    seed_mode_row.addWidget(self.seed_spin_page2)
+    seed_mode_row.addStretch(1)
+    seed_form.addLayout(seed_mode_row, 0, 1)
+    randomization_layout.addLayout(seed_form)
+
+    # 随机选项分组容器
+    self.randomization_groups_widget = QWidget()
+    self.randomization_groups_widget.setObjectName('randomizationGroupsWidget')
+    self.randomization_groups_layout = QVBoxLayout(self.randomization_groups_widget)
+    self.randomization_groups_layout.setContentsMargins(0, 8, 0, 0)
+    self.randomization_groups_layout.setSpacing(12)
+    randomization_layout.addWidget(self.randomization_groups_widget)
+
+    root.addWidget(randomization_card)
+
+    # ── 运行日志 ──────────────────────────────────────────────
+    log_card, self.scene_task_log, _ = self._build_log_panel(
+        '运行日志', 'sceneTaskLogCard', 'sceneTaskLog',
+        '场景、任务变更记录',
     )
-    subtitle.setObjectName("pageSubtitle")
-    subtitle.setWordWrap(True)
-    root.addWidget(title)
-    root.addWidget(subtitle)
+    root.addWidget(log_card, 1)
 
-    classic_card = QGroupBox("统一 Embodiment / Scene / Task")
-    classic_card.setObjectName("sceneTaskClassicCard")
-    self.scene_task_classic_card = classic_card
-    classic_layout = QVBoxLayout(classic_card)
+    # ── 连接信号与初始化 ─────────────────────────────────────
+    self._init_scene_task_page_sync()
 
-    self.session_catalog = SessionCatalog()
-    self.scene_task_store = self.session_catalog
-    config_root = self.scene_task_store.root
-    self.scene_task_config_path = QLabel(str(config_root))
-    self.scene_task_config_path.setObjectName("sceneTaskConfigPath")
-    self.scene_task_config_path.setTextInteractionFlags(Qt.TextSelectableByMouse)
-    self.scene_task_config_path.setWordWrap(True)
-
-    selection_card = QGroupBox("配置选择")
-    selection_grid = QGridLayout(selection_card)
-    selection_grid.setHorizontalSpacing(12)
-    selection_grid.setVerticalSpacing(9)
-    self.scene_environment_combo = QComboBox()
-    self.scene_environment_combo.setObjectName("sceneEnvironmentCombo")
-    for scene_id, scene in self.session_catalog.scenes.items():
-        scene_label = str(scene.get("display_name") or scene.get("description") or scene_id)
-        self.scene_environment_combo.addItem(scene_label, scene_id)
-    default_environment_index = self.scene_environment_combo.findData("flat_navigation")
-    if default_environment_index >= 0:
-        self.scene_environment_combo.setCurrentIndex(default_environment_index)
-    self.scene_embodiment_combo = QComboBox()
-    self.scene_embodiment_combo.setObjectName("sceneEmbodimentCombo")
-    self.scene_embodiment_combo.addItem("OpenFleX", "openflex")
-    selection_grid.addWidget(QLabel("机器人 Embodiment"), 0, 0)
-    selection_grid.addWidget(self.scene_embodiment_combo, 0, 1)
-    self.scene_task_combo = QComboBox()
-    self.scene_task_combo.setObjectName("sceneTaskCombo")
-    selection_grid.addWidget(QLabel("环境 Scene"), 1, 0)
-    selection_grid.addWidget(self.scene_environment_combo, 1, 1)
-    selection_grid.addWidget(QLabel("任务 Task"), 2, 0)
-    selection_grid.addWidget(self.scene_task_combo, 2, 1)
-    self.scene_registry_status = QLabel()
-    self.scene_registry_status.setObjectName("sceneRegistryStatus")
-    self.task_registry_status = QLabel()
-    self.task_registry_status.setObjectName("taskRegistryStatus")
-    self.scene_registry_path = self.scene_task_config_path
-    self.task_registry_path = self.scene_task_config_path
-    selection_grid.addWidget(self.scene_registry_status, 1, 2)
-    selection_grid.addWidget(self.task_registry_status, 2, 2)
-    selection_grid.addWidget(self.scene_task_config_path, 3, 0, 1, 3)
-    classic_layout.addWidget(selection_card)
-
-    detail_card = QGroupBox("任务说明")
-    detail_layout = QVBoxLayout(detail_card)
-    self.scene_task_description = QLabel()
-    self.scene_task_description.setObjectName("sceneTaskDescription")
-    self.scene_task_description.setWordWrap(True)
-    self.scene_task_goal = QLabel()
-    self.scene_task_goal.setObjectName("sceneTaskGoal")
-    self.scene_task_goal.setWordWrap(True)
-    detail_layout.addWidget(self.scene_task_description)
-    detail_layout.addWidget(self.scene_task_goal)
-    classic_layout.addWidget(detail_card)
-
-    random_card = QGroupBox("配置声明的复位随机化范围")
-    self.scene_randomization_card = random_card
-    random_layout = QVBoxLayout(random_card)
-    self.scene_randomize_per_reset = QCheckBox("按任务/场景 YAML 中声明的范围进行复位随机化")
-    self.scene_randomize_per_reset.setObjectName("sceneRandomizePerReset")
-    random_layout.addWidget(self.scene_randomize_per_reset)
-    range_container = QWidget()
-    self.scene_randomization_range_container = range_container
-    range_grid = QGridLayout(range_container)
-    range_grid.addWidget(QLabel("变量"), 0, 0)
-    range_grid.addWidget(QLabel("最小值"), 0, 1)
-    range_grid.addWidget(QLabel("最大值"), 0, 2)
-    self.scene_randomization_controls = {}
-    for row, (key, label, minimum, maximum, step, decimals) in enumerate((
-        ("x_m", "X (m)", -5.0, 5.0, 0.05, 3),
-        ("y_m", "Y (m)", -5.0, 5.0, 0.05, 3),
-        ("z_m", "Z (m)", -2.0, 5.0, 0.02, 3),
-        ("yaw_deg", "偏航角 (°)", -180.0, 180.0, 5.0, 1),
-    ), start=1):
-        low = QDoubleSpinBox()
-        high = QDoubleSpinBox()
-        for spin in (low, high):
-            spin.setRange(minimum, maximum)
-            spin.setDecimals(decimals)
-            spin.setSingleStep(step)
-            spin.setButtonSymbols(QDoubleSpinBox.ButtonSymbols.PlusMinus)
-            spin.setMinimumWidth(110)
-        low.setObjectName(f"sceneRandom{key}Min")
-        high.setObjectName(f"sceneRandom{key}Max")
-        range_grid.addWidget(QLabel(label), row, 0)
-        range_grid.addWidget(low, row, 1)
-        range_grid.addWidget(high, row, 2)
-        self.scene_randomization_controls[key] = (low, high)
-    random_layout.addWidget(range_container)
-    range_container.setVisible(False)
-    random_note = QLabel("随机化范围只读展示；要改变范围，请编辑共享任务或场景 YAML 并重新启动环境。")
-    random_note.setWordWrap(True)
-    random_layout.addWidget(random_note)
-    classic_layout.addWidget(random_card)
-
-    self.scene_task_runtime_status = QLabel("场景与任务将在启动采集环境时一起创建。")
-    self.scene_task_runtime_status.setObjectName("sceneTaskRuntimeStatus")
-    self.scene_task_runtime_status.setWordWrap(True)
-    classic_layout.addWidget(self.scene_task_runtime_status)
-
-    actions = QHBoxLayout()
-    self.scene_task_apply_button = self._button("加载配置到当前 Isaac Sim", "primary")
-    self.scene_task_apply_button.setObjectName("sceneTaskApplyButton")
-    self.scene_task_apply_button.setEnabled(False)
-    self.scene_task_apply_button.clicked.connect(self._on_apply_scene_task)
-    self.scene_task_reload_button = self._button("重新应用 / 重新抽样", "secondary")
-    self.scene_task_reload_button.setObjectName("sceneTaskReloadButton")
-    self.scene_task_reload_button.setEnabled(False)
-    self.scene_task_reload_button.clicked.connect(self._on_apply_scene_task)
-    self.scene_task_collection_button = self._button("前往数据采集", "secondary")
-    self.scene_task_collection_button.setObjectName("sceneTaskCollectionButton")
-    self.scene_task_collection_button.clicked.connect(
-        lambda: self._set_page(PAGE_DATA_COLLECTION)
-    )
-    self.scene_task_refresh_button = self._button("刷新 YAML 配置", "secondary")
-    self.scene_task_apply_button.setVisible(False)
-    self.scene_task_reload_button.setVisible(False)
-    self.scene_task_refresh_button.setObjectName("sceneTaskRefreshButton")
-    actions.addWidget(self.scene_task_apply_button)
-    actions.addWidget(self.scene_task_reload_button)
-    actions.addWidget(self.scene_task_collection_button)
-    actions.addStretch(1)
-    actions.addWidget(self.scene_task_refresh_button)
-    classic_layout.addLayout(actions)
-    root.addWidget(classic_card)
-
-    arena_selection_panel = self.arena_control_panel.selection_panel
-    arena_parent = arena_selection_panel.parentWidget()
-    if arena_parent is not None and arena_parent.layout() is not None:
-        arena_parent.layout().removeWidget(arena_selection_panel)
-    arena_selection_panel.setParent(page)
-    # Arena's catalog is retained for diagnostics/benchmark development but
-    # is not a second formal task selector in the capture workflow.
-    arena_selection_panel.setVisible(False)
-    root.addWidget(arena_selection_panel)
-
-    self.arena_control_panel.scene_combo.currentIndexChanged.connect(
-        lambda _index: self._on_arena_scene_task_changed()
-    )
-    self.arena_control_panel.task_combo.currentIndexChanged.connect(
-        lambda _index: self._on_arena_scene_task_changed()
-    )
-    self.arena_control_panel.reset_randomization_changed.connect(
-        self._on_arena_scene_task_changed
-    )
-
-    def populate_task_combo():
-        scene_id = self.scene_environment_combo.currentData()
-        tasks = self.session_catalog.tasks_for_scene(
-            scene_id,
-            str(self.scene_embodiment_combo.currentData() or "openflex"),
-        )
-        self.scene_task_combo.blockSignals(True)
-        self.scene_task_combo.clear()
-        for task_id, task in tasks.items():
-            label = str(task.get("display_name") or task.get("description") or task_id)
-            self.scene_task_combo.addItem(label, task_id)
-        self.scene_task_combo.blockSignals(False)
-        update_task_details()
-
-    def update_task_details(*_args):
-        scene_id = self.scene_environment_combo.currentData()
-        task_id = self.scene_task_combo.currentData()
-        scene = self.session_catalog.scenes.get(scene_id, {})
-        task = self.session_catalog.tasks.get(task_id, {})
-        self.scene_task_description.setText(
-            f"场景：{scene.get('description', '未选择')}\n任务：{task.get('description', '未选择')}"
-        )
-        criteria = task.get("success_criteria", [])
-        criterion_text = "；".join(
-            str(item.get("criterion_type", "条件")) + " " + json.dumps(
-                item.get("params", {}), ensure_ascii=False, sort_keys=True
-            )
-            for item in criteria
-        ) or "未声明成功条件"
-        required_sensor_text = "、".join(task.get("required_sensors", [])) or "无"
-        teleop_text = "、".join(task.get("allowed_teleop_modes", [])) or "未声明"
-        maturity = str(task.get("maturity", "draft"))
-        self.scene_task_goal.setText(
-            f"成功条件：{criterion_text}\n必需传感器：{required_sensor_text}\n"
-            f"允许遥操作：{teleop_text}\n成熟度：{maturity}"
-        )
-        randomization = {
-            **(scene.get("randomization_config") or {}),
-            **(task.get("randomization_config") or {}),
-        }
-        self.scene_randomize_per_reset.blockSignals(True)
-        self.scene_randomize_per_reset.setChecked(bool(randomization))
-        self.scene_randomize_per_reset.setEnabled(False)
-        self.scene_randomize_per_reset.blockSignals(False)
-        for key, controls in self.scene_randomization_controls.items():
-            for control in controls:
-                control.setEnabled(False)
-                control.setValue(0.0)
-        random_note.setText(
-            "YAML 声明范围：" +
-            (json.dumps(randomization, ensure_ascii=False, sort_keys=True) if randomization else "未声明复位随机化")
-        )
-        self.scene_task_runtime_status.setText(
-            "配置已选择；启动时将冻结配置哈希并完整创建环境。"
-        )
-        self._refresh_single_entry_output_summary()
-
-    self.scene_environment_combo.currentIndexChanged.connect(populate_task_combo)
-    self.scene_task_combo.currentIndexChanged.connect(update_task_details)
-
-    def refresh_registry():
-        self.scene_registry_status.setText(
-            f"{len(self.session_catalog.scenes)} 个场景 YAML"
-        )
-        self.task_registry_status.setText(
-            f"{len(self.session_catalog.tasks)} 个采集任务 YAML"
-        )
-        self.scene_task_log.append(
-            "场景与任务注册表检查完成："
-            f"{len(self.session_catalog.scenes)} 个共享场景配置，"
-            f"{len(self.session_catalog.tasks)} 个可采集任务配置。"
-        )
-
-    def reload_registry():
-        try:
-            selected_scene = self.scene_environment_combo.currentData()
-            self.session_catalog = SessionCatalog(config_root)
-            self.scene_task_store = self.session_catalog
-            blocker = self.scene_environment_combo.blockSignals(True)
-            self.scene_environment_combo.clear()
-            for scene_id, scene in self.session_catalog.scenes.items():
-                label = str(scene.get("display_name") or scene.get("description") or scene_id)
-                self.scene_environment_combo.addItem(label, scene_id)
-            target_index = self.scene_environment_combo.findData(selected_scene)
-            if target_index < 0:
-                target_index = self.scene_environment_combo.findData("flat_navigation")
-            self.scene_environment_combo.setCurrentIndex(max(0, target_index))
-            self.scene_environment_combo.blockSignals(blocker)
-            populate_task_combo()
-            refresh_registry()
-            self.scene_task_log.append("已从 YAML 重新加载环境和任务配置。")
-        except (OSError, ValueError) as exc:
-            self.scene_task_log.append(f"[配置错误] {exc}")
-
-    self.scene_task_refresh_button.clicked.connect(reload_registry)
-    populate_task_combo()
-
-    diagnostic_card, self.scene_task_log, _ = self._build_log_panel(
-        "运行日志", "sceneTaskLogCard", "sceneTaskLog",
-        "配置校验、USD 动态加载与回合复位状态会显示在这里。",
-    )
-    root.addWidget(diagnostic_card, 1)
-    refresh_registry()
     return page
+
+
+def _init_scene_task_page_sync(self):
+    """Initialize scene/task page synchronization with arena_control_panel."""
+    # 同步下拉框
+    def sync_scene_combo():
+        self.scene_combo_page2.blockSignals(True)
+        self.scene_combo_page2.clear()
+        for i in range(self.arena_control_panel.scene_combo.count()):
+            text = self.arena_control_panel.scene_combo.itemText(i)
+            data = self.arena_control_panel.scene_combo.itemData(i)
+            self.scene_combo_page2.addItem(text, data)
+        current_idx = self.arena_control_panel.scene_combo.currentIndex()
+        self.scene_combo_page2.setCurrentIndex(current_idx)
+        self.scene_combo_page2.blockSignals(False)
+        # 更新统计
+        self._update_arena_catalog_stats()
+
+    def sync_task_combo():
+        self.task_combo_page2.blockSignals(True)
+        self.task_combo_page2.clear()
+        for i in range(self.arena_control_panel.task_combo.count()):
+            text = self.arena_control_panel.task_combo.itemText(i)
+            data = self.arena_control_panel.task_combo.itemData(i)
+            self.task_combo_page2.addItem(text, data)
+        current_idx = self.arena_control_panel.task_combo.currentIndex()
+        self.task_combo_page2.setCurrentIndex(current_idx)
+        self.task_combo_page2.blockSignals(False)
+
+    # 双向绑定
+    self.arena_control_panel.scene_combo.currentIndexChanged.connect(sync_scene_combo)
+    self.arena_control_panel.task_combo.currentIndexChanged.connect(sync_task_combo)
+    self.scene_combo_page2.currentIndexChanged.connect(
+        lambda idx: self.arena_control_panel.scene_combo.setCurrentIndex(idx)
+    )
+    self.task_combo_page2.currentIndexChanged.connect(
+        lambda idx: self.arena_control_panel.task_combo.setCurrentIndex(idx)
+    )
+    self.btn_scene_refresh.clicked.connect(
+        self.arena_control_panel.refresh_arena_catalog
+    )
+
+    # 同步种子
+    def sync_seed_mode():
+        mode_idx = self.arena_control_panel.seed_mode_combo.currentIndex()
+        self.seed_mode_combo_page2.blockSignals(True)
+        self.seed_mode_combo_page2.setCurrentIndex(mode_idx)
+        self.seed_mode_combo_page2.blockSignals(False)
+        self.seed_spin_page2.setEnabled(
+            self.seed_mode_combo_page2.currentData() == 'fixed'
+        )
+
+    def sync_seed_value():
+        value = self.arena_control_panel.seed_spin.value()
+        self.seed_spin_page2.blockSignals(True)
+        self.seed_spin_page2.setValue(value)
+        self.seed_spin_page2.blockSignals(False)
+
+    self.arena_control_panel.seed_mode_combo.currentIndexChanged.connect(sync_seed_mode)
+    self.arena_control_panel.seed_spin.valueChanged.connect(sync_seed_value)
+    self.seed_mode_combo_page2.currentIndexChanged.connect(
+        lambda idx: self.arena_control_panel.seed_mode_combo.setCurrentIndex(idx)
+    )
+    self.seed_spin_page2.valueChanged.connect(
+        lambda val: self.arena_control_panel.seed_spin.setValue(val)
+    )
+
+    # 详情折叠
+    def toggle_details(checked):
+        self.scene_task_details_widget.setVisible(checked)
+        self.btn_scene_task_details.setText('收起详情' if checked else '显示详情')
+
+    self.btn_scene_task_details.toggled.connect(toggle_details)
+
+    # 场景/任务变更时更新UI
+    def update_scene_task_ui():
+        self._update_scene_task_summary()
+        self._update_randomization_options_page2()
+        self._on_arena_scene_task_changed()
+
+    self.arena_control_panel.scene_combo.currentIndexChanged.connect(update_scene_task_ui)
+    self.arena_control_panel.task_combo.currentIndexChanged.connect(update_scene_task_ui)
+    self.arena_control_panel.catalog_refresh_button.clicked.connect(update_scene_task_ui)
+
+    # 初始同步
+    sync_scene_combo()
+    sync_task_combo()
+    sync_seed_mode()
+    sync_seed_value()
+    update_scene_task_ui()
+
+    # 隐藏不属于此页的控件
+    self.arena_control_panel.camera_stream_check.setVisible(False)
+    self.arena_control_panel.camera_stream_hz_spin.setVisible(False)
+    self.arena_control_panel.episode_count_spin.setVisible(False)
+
+
+def _update_arena_catalog_stats(self):
+    """更新 Arena 目录统计信息。"""
+    catalog = self.arena_control_panel._arena_catalog
+    if catalog is None:
+        self.arena_catalog_stats_label.setText('未加载目录')
+        return
+
+    total_scenes = len(catalog.scenes)
+    total_tasks = len(catalog.tasks)
+    compatible_scenes = sum(1 for s in catalog.scenes.values() if s.openflex_compatible)
+    compatible_tasks = sum(1 for t in catalog.tasks.values() if t.openflex_compatible)
+
+    stats_text = f'{total_scenes} 场景 / {total_tasks} 任务 · OpenFlex {compatible_scenes} / {compatible_tasks}'
+    self.arena_catalog_stats_label.setText(stats_text)
+
+
+def _update_scene_task_summary(self):
+    """Update scene/task summary and details."""
+    catalog = self.arena_control_panel._arena_catalog
+    if catalog is None:
+        self.scene_task_summary_label.setText('未加载目录')
+        self.scene_task_objects_label.setText('')
+        self.scene_task_subtasks_label.setText('')
+        self.scene_task_sensors_label.setText('')
+        return
+
+    scene_id = self.scene_combo_page2.currentData()
+    task_id = self.task_combo_page2.currentData()
+
+    scene = catalog.scenes.get(scene_id) if scene_id else None
+    task = catalog.tasks.get(task_id) if task_id else None
+
+    # 一行摘要
+    if not scene:
+        summary = '未选择场景'
+    elif not task:
+        scene_desc = generate_scene_summary(scene)
+        scene_state = "可运行" if scene.openflex_compatible else "暂不可运行"
+        summary = f'{scene.name} · {scene_desc} · {scene_state}'
+    else:
+        task_desc = generate_task_summary(task)
+        task_state = "可运行" if task.openflex_compatible else "暂不可运行"
+        summary = f'{scene.name} · {task.name} · {task_desc} · {task_state}'
+
+    self.scene_task_summary_label.setText(f'当前：{summary}')
+
+    # 详情
+    details = []
+
+    if scene:
+        if scene.object_ids:
+            obj_display = "、".join(scene.object_ids)
+            details.append(f"场景物体：{obj_display}")
+        else:
+            details.append("场景物体：未声明")
+
+    if task:
+        if task.task_kinds:
+            kinds_text = "、".join(task.task_kinds)
+            details.append(f"子任务类型：{kinds_text}")
+        else:
+            details.append("子任务类型：未定义")
+
+        details.append("所需传感器：相机在数据采集页配置")
+
+    if scene:
+        scene_state = "可运行" if scene.openflex_compatible else "暂不可运行"
+        scene_note = scene.compatibility_note
+        details.append(
+            f"场景兼容性：{scene_state}"
+            + (f" · {scene_note}" if scene_note else "")
+        )
+
+    if task:
+        task_state = "可运行" if task.openflex_compatible else "暂不可运行"
+        task_note = task.compatibility_note
+        details.append(
+            f"任务兼容性：{task_state}"
+            + (f" · {task_note}" if task_note else "")
+        )
+
+    if details:
+        self.scene_task_objects_label.setText(details[0] if len(details) > 0 else "")
+        self.scene_task_subtasks_label.setText(details[1] if len(details) > 1 else "")
+        self.scene_task_sensors_label.setText("\n".join(details[2:]) if len(details) > 2 else "")
+    else:
+        self.scene_task_objects_label.setText('')
+        self.scene_task_subtasks_label.setText('')
+        self.scene_task_sensors_label.setText('')
+
+
+def _update_randomization_options_page2(self):
+    """Update randomization options using discovery module with 3-column layout."""
+    # 清空现有选项（强制立即删除）
+    while self.randomization_groups_layout.count():
+        item = self.randomization_groups_layout.takeAt(0)
+        widget = item.widget()
+        if widget:
+            widget.setParent(None)  # 立即断开父子关系
+            widget.deleteLater()
+
+    # 清空checkbox引用
+    if hasattr(self, '_randomization_checkboxes_page2'):
+        self._randomization_checkboxes_page2.clear()
+
+    catalog = self.arena_control_panel._arena_catalog
+    if not catalog:
+        hint = QLabel('未加载目录')
+        hint.setWordWrap(True)
+        self.randomization_groups_layout.addWidget(hint)
+        return
+
+    scene_id = self.scene_combo_page2.currentData()
+    task_id = self.task_combo_page2.currentData()
+    declared = self.arena_control_panel._randomization_catalog.for_selection(
+        scene_id=scene_id, task_id=task_id
+    )
+
+    # 使用发现模块
+    discovery = ArenaRandomizationDiscovery(catalog)
+    groups = discovery.discover(scene_id, task_id, declared)
+
+    # 获取任务信息用于判断置灰规则
+    task = catalog.tasks.get(task_id) if task_id else None
+    task_keys = set(task.randomization_keys) if task else set()
+    target_objects = self._get_target_objects_for_task(task) if task else set()
+    has_task = bool(task_id and task)
+
+    # 创建横向三栏布局
+    columns_container = QWidget()
+    columns_container.setObjectName('randomizationColumns')
+    columns_row = QHBoxLayout(columns_container)
+    columns_row.setContentsMargins(0, 0, 0, 0)
+    columns_row.setSpacing(12)
+
+    # 物体栏
+    object_card, object_layout = card('randomizationObjectColumn')
+    object_layout.addWidget(QLabel('<b>物体</b>'))
+    object_has_content = False
+
+    # 光照栏
+    light_card, light_layout = card('randomizationLightColumn')
+    light_layout.addWidget(QLabel('<b>光照</b>'))
+    light_has_content = False
+
+    # 机器人栏
+    robot_card, robot_layout = card('randomizationRobotColumn')
+    robot_layout.addWidget(QLabel('<b>机器人</b>'))
+
+    # 处理物体和光照组
+    for group in groups:
+        # 判断整组是否可用
+        group_enabled = has_task
+        if group_enabled:
+            if group.category == "object" and "objects" not in task_keys:
+                group_enabled = False
+            elif group.category == "light" and "light" not in task_keys:
+                group_enabled = False
+
+        target_layout = None
+        if group.category == "object":
+            target_layout = object_layout
+            object_has_content = True
+        elif group.category == "light":
+            target_layout = light_layout
+            light_has_content = True
+
+        if target_layout:
+            # 对物体栏按物体分小组
+            if group.category == "object":
+                # 按物体ID分组
+                obj_groups = {}
+                for option in group.options:
+                    obj_id = None
+                    if option.key.startswith("object:"):
+                        parts = option.key.split(":")
+                        if len(parts) >= 3:
+                            obj_id = parts[1]
+                    if obj_id:
+                        if obj_id not in obj_groups:
+                            obj_groups[obj_id] = []
+                        obj_groups[obj_id].append(option)
+
+                for obj_id in sorted(obj_groups.keys()):
+                    obj_label = QLabel(f'<small>{obj_id}</small>')
+                    obj_label.setEnabled(group_enabled)
+                    target_layout.addWidget(obj_label)
+
+                    for option in obj_groups[obj_id]:
+                        option_enabled = group_enabled
+                        if option_enabled and obj_id not in target_objects:
+                            option_enabled = False
+
+                        short_label = self._shorten_randomization_label(option.label, option.range_text)
+                        checkbox = QCheckBox(short_label)
+                        checkbox.setObjectName(f'randomizationOption_{option.key}')
+                        checkbox.setChecked(option.default_enabled and option_enabled)
+                        checkbox.setEnabled(option_enabled)
+                        checkbox.setProperty('randomization_key', option.key)
+                        checkbox.setProperty('randomization_data', option.range_data)
+                        if not hasattr(self, '_randomization_checkboxes_page2'):
+                            self._randomization_checkboxes_page2 = {}
+                        self._randomization_checkboxes_page2[option.key] = checkbox
+                        target_layout.addWidget(checkbox)
+            else:
+                # 光照组：直接列出选项
+                for option in group.options:
+                    short_label = self._shorten_randomization_label(option.label, option.range_text)
+                    checkbox = QCheckBox(short_label)
+                    checkbox.setObjectName(f'randomizationOption_{option.key}')
+                    checkbox.setChecked(option.default_enabled and group_enabled)
+                    checkbox.setEnabled(group_enabled)
+                    checkbox.setProperty('randomization_key', option.key)
+                    checkbox.setProperty('randomization_data', option.range_data)
+                    if not hasattr(self, '_randomization_checkboxes_page2'):
+                        self._randomization_checkboxes_page2 = {}
+                    self._randomization_checkboxes_page2[option.key] = checkbox
+                    target_layout.addWidget(checkbox)
+
+    # 机器人栏：添加完整子分组（全部置灰）
+    # 底盘位姿
+    robot_layout.addWidget(QLabel('<small>底盘位姿</small>'))
+    self._add_robot_checkbox(robot_layout, 'robot_random_base_xy', 'base XY ±0.05m', enabled=False)
+    self._add_robot_checkbox(robot_layout, 'robot_random_base_yaw', 'base 偏航 [-10°,+10°]', enabled=False)
+
+    # 关节参数
+    robot_layout.addWidget(QLabel('<small>关节参数</small>'))
+    self._add_robot_checkbox(robot_layout, 'robot_random_joint_init', '初始关节角', enabled=False)
+    self._add_robot_checkbox(robot_layout, 'robot_random_joint_damping', '关节阻尼', enabled=False)
+    self._add_robot_checkbox(robot_layout, 'robot_random_control_gain', '控制增益', enabled=False)
+
+    # 传感器安装
+    robot_layout.addWidget(QLabel('<small>传感器安装</small>'))
+    self._add_robot_checkbox(robot_layout, 'robot_random_head_cam_pose', '头部相机位姿', enabled=False)
+    self._add_robot_checkbox(robot_layout, 'robot_random_wrist_cam_pose', '腕部相机位姿', enabled=False)
+
+    # 添加弹性间距
+    object_layout.addStretch(1)
+    light_layout.addStretch(1)
+    robot_layout.addStretch(1)
+
+    # 添加三栏到行
+    columns_row.addWidget(object_card, 1)
+    columns_row.addWidget(light_card, 1)
+    columns_row.addWidget(robot_card, 1)
+
+    self.randomization_groups_layout.addWidget(columns_container)
+
+    # 无任务时的提示
+    if not has_task:
+        hint = QLabel('请先选择任务')
+        hint.setWordWrap(True)
+        hint.setStyleSheet('color: #666; font-size: 12px;')
+        self.randomization_groups_layout.addWidget(hint)
+
+
+def _get_target_objects_for_task(self, task: 'ArenaTaskProfile') -> set[str]:
+    """根据任务类型推断目标物体。"""
+    target_objects = set()
+
+    # 根据 task_kinds 推断
+    kind_to_objects = {
+        "pick_cube": ["cube"],
+        "pick": ["target_object"],
+        "dual_arm_box_transport": ["transport_box"],
+        "box_transport": ["transport_box"],
+        "transport": ["transport_object"],
+        "push": ["push_object"],
+    }
+
+    for kind in task.task_kinds:
+        if kind in kind_to_objects:
+            target_objects.update(kind_to_objects[kind])
+        else:
+            # 尝试从 kind 字符串推断物体名
+            # 如 "pick_cube" → "cube", "transport_box" → "box"
+            if "cube" in kind:
+                target_objects.add("cube")
+            elif "box" in kind or "transport" in kind:
+                target_objects.add("transport_box")
+
+    return target_objects
+
+
+def _add_robot_checkbox(self, layout, object_name: str, label: str, enabled: bool = False):
+    """添加机器人随机checkbox（占位用）。"""
+    checkbox = QCheckBox(label)
+    checkbox.setObjectName(object_name)
+    checkbox.setChecked(False)
+    checkbox.setEnabled(enabled)
+    # 不加入 _randomization_checkboxes_page2，因为这些是占位项，不参与数据收集
+    layout.addWidget(checkbox)
+
+
+def _shorten_randomization_label(self, label: str, range_text: str) -> str:
+    """缩短随机选项的显示文字。"""
+    # "方块：XY 位置" + "±0.03 m" → "cube XY ±0.03 m"
+    # "方块：偏航角" + "[-15°, +15°]" → "cube 偏航 [-15°, +15°]"
+
+    # 物体名映射（中文→英文简写）
+    obj_map = {
+        "方块": "cube",
+        "芥末瓶": "mustard",
+        "葡萄干盒": "raisin_box",
+        "搬运箱": "transport_box",
+        "苹果": "apple",
+        "香蕉": "banana",
+        "百吉饼": "bagel",
+        "马克杯": "mug",
+        "碗": "bowl",
+        "盘子": "plate",
+    }
+
+    # 参数类型简化
+    param_map = {
+        "XY 位置": "XY",
+        "偏航角": "偏航",
+        "Z 位置": "Z",
+        "灯光强度": "灯光",
+        "灯光颜色": "色温",
+        "机器人：基座 XY": "机器人 XY",
+        "机器人：基座偏航": "机器人偏航",
+    }
+
+    # 简化标签
+    for cn, en in obj_map.items():
+        label = label.replace(f"{cn}：", f"{en} ")
+
+    for full, short in param_map.items():
+        label = label.replace(full, short)
+
+    # 简化范围文字
+    range_text = range_text.replace(" m", "m").replace("°", "°")
+
+    return f"{label} {range_text}"

@@ -26,7 +26,9 @@ class ArenaControlPanel(QGroupBox):
 
     def __init__(
         self, repo_root: str, python_path: str = "", *,
-        catalog_repo_root: str | None = None, parent=None,
+        catalog_repo_root: str | None = None,
+        catalog_additional_roots=(),
+        parent=None,
     ):
         super().__init__("Arena 场景/任务验证", parent)
         self.setObjectName("arenaControlPanel")
@@ -77,26 +79,45 @@ class ArenaControlPanel(QGroupBox):
         self.task_compatibility = QLabel()
         self.task_compatibility.setObjectName("arenaTaskCompatibility")
         self.task_compatibility.setWordWrap(True)
-        self.camera_stream_check = QCheckBox(
-            "启用四路 RGB 相机（写入原始 HDF5；VR ROS 桥运行时可同步发布图像）"
-        )
+        self.camera_stream_check = QCheckBox("启用相机采集")
         self.camera_stream_check.setObjectName("arenaCameraStreamEnabled")
         self.camera_stream_check.setChecked(True)
         self.camera_stream_hz_spin = QSpinBox()
         self.camera_stream_hz_spin.setObjectName("arenaCameraStreamHz")
         self.camera_stream_hz_spin.setRange(1, 60)
         self.camera_stream_hz_spin.setValue(15)
-        self.catalog_refresh_button = QPushButton("刷新 YAML")
+        self.seed_mode_combo = QComboBox()
+        self.seed_mode_combo.setObjectName("arenaSeedMode")
+        self.seed_mode_combo.addItem("固定种子", "fixed")
+        self.seed_mode_combo.addItem("每次随机", "random")
+        self.seed_spin = QSpinBox()
+        self.seed_spin.setObjectName("arenaSeed")
+        self.seed_spin.setRange(0, 2**31 - 1)
+        self.seed_spin.setValue(42)
+        self.seed_mode_combo.currentIndexChanged.connect(self._update_seed_state)
+        self.episode_count_spin = QSpinBox()
+        self.episode_count_spin.setObjectName("arenaEpisodeCount")
+        self.episode_count_spin.setRange(1, 10000)
+        self.episode_count_spin.setValue(10)
+        self.catalog_refresh_button = QPushButton("刷新")
         self.catalog_refresh_button.setObjectName("arenaCatalogRefreshButton")
-        selection_grid.addWidget(QLabel("Arena 场景"), 0, 0)
+        selection_grid.addWidget(QLabel("场景"), 0, 0)
         selection_grid.addWidget(self.scene_combo, 0, 1)
-        selection_grid.addWidget(QLabel("Arena 任务"), 1, 0)
+        selection_grid.addWidget(QLabel("任务"), 1, 0)
         selection_grid.addWidget(self.task_combo, 1, 1)
         selection_grid.addWidget(self.catalog_refresh_button, 0, 2, 2, 1)
         selection_grid.addWidget(self.catalog_status, 2, 0, 1, 3)
         selection_grid.addWidget(self.task_compatibility, 3, 0, 1, 3)
+        selection_grid.addWidget(QLabel("种子"), 4, 0)
+        seed_row = QHBoxLayout()
+        seed_row.addWidget(self.seed_mode_combo)
+        seed_row.addWidget(self.seed_spin)
+        seed_row.addStretch(1)
+        selection_grid.addLayout(seed_row, 4, 1, 1, 2)
+        selection_grid.addWidget(QLabel("回合数"), 5, 0)
+        selection_grid.addWidget(self.episode_count_spin, 5, 1)
         selection_layout.addLayout(selection_grid)
-        self.reset_randomization_panel = QGroupBox("每次复位随机化")
+        self.reset_randomization_panel = QGroupBox("复位随机化")
         self.reset_randomization_panel.setObjectName("arenaResetRandomization")
         self.reset_randomization_layout = QVBoxLayout(self.reset_randomization_panel)
         self.reset_randomization_status = QLabel()
@@ -182,6 +203,9 @@ class ArenaControlPanel(QGroupBox):
 
         self._arena_catalog = None
         self._local_repo_root = Path(catalog_repo_root or repo_root).expanduser().resolve()
+        self._catalog_additional_roots = tuple(
+            Path(root).expanduser().resolve() for root in catalog_additional_roots
+        )
         local_repo = self._local_repo_root
         self._catalog_environments_root = (
             local_repo.parent
@@ -240,6 +264,10 @@ class ArenaControlPanel(QGroupBox):
                 }
         return result
 
+    @property
+    def random_seed(self) -> int | None:
+        return self.seed_spin.value() if self.seed_mode_combo.currentData() == "fixed" else None
+
     def set_reset_randomization(self, selection: dict | None) -> None:
         selected = set()
         if isinstance(selection, dict):
@@ -267,7 +295,7 @@ class ArenaControlPanel(QGroupBox):
             raise ValueError(
                 f"所选任务暂不能替换为 OpenFlex：{profile.compatibility_note}"
             )
-        return str(profile.source_path)
+        return None if profile.first_party else str(profile.source_path)
 
     @property
     def selected_scene_yaml_path(self) -> str | None:
@@ -281,7 +309,25 @@ class ArenaControlPanel(QGroupBox):
             raise ValueError(
                 f"所选 Arena 场景暂不能替换为 OpenFlex：{profile.compatibility_note}"
             )
-        return str(profile.source_path)
+        return None if profile.first_party else str(profile.source_path)
+
+    @property
+    def selected_task_id(self) -> str | None:
+        task_id = self.task_combo.currentData()
+        return str(task_id) if task_id else None
+
+    @property
+    def selected_native_task_id(self) -> str | None:
+        task_id = self.selected_task_id
+        if not task_id or self._arena_catalog is None:
+            return None
+        profile = self._arena_catalog.tasks.get(task_id)
+        return task_id if profile is not None and profile.first_party else None
+
+    @property
+    def selected_scene_id(self) -> str | None:
+        scene_id = self.scene_combo.currentData()
+        return str(scene_id) if scene_id else None
 
     @property
     def selected_scene_profile(self):
@@ -315,7 +361,10 @@ class ArenaControlPanel(QGroupBox):
         previous_scene = self.scene_combo.currentData()
         previous_task = self.task_combo.currentData()
         try:
-            catalog = ArenaYamlCatalog(self._catalog_environments_root)
+            catalog = ArenaYamlCatalog(
+                self._catalog_environments_root,
+                additional_roots=self._catalog_additional_roots,
+            )
         except (OSError, ValueError) as error:
             self._arena_catalog = None
             self.scene_combo.clear()
@@ -342,10 +391,19 @@ class ArenaControlPanel(QGroupBox):
                 (
                     scene_id
                     for scene_id, profile in catalog.scenes.items()
-                    if profile.openflex_compatible
+                    if scene_id == "openflex_box_transport"
                 ),
                 None,
             )
+            if default_scene is None:
+                default_scene = next(
+                    (
+                        scene_id
+                        for scene_id, profile in catalog.scenes.items()
+                        if profile.openflex_compatible
+                    ),
+                    None,
+                )
             if default_scene is not None:
                 selected_scene = self.scene_combo.findData(default_scene)
         self.scene_combo.setCurrentIndex(max(0, selected_scene))
@@ -353,7 +411,7 @@ class ArenaControlPanel(QGroupBox):
         self._populate_tasks(preferred_task=previous_task)
         compatible_count = sum(task.openflex_compatible for task in catalog.tasks.values())
         self.catalog_status.setText(
-            f"只读上游目录：{len(catalog.scenes)} 个场景 / {len(catalog.tasks)} 个任务；"
+            f"Arena 目录：{len(catalog.scenes)} 个场景 / {len(catalog.tasks)} 个任务；"
             f"当前可映射到 OpenFlex：{compatible_count} 个。"
         )
         self.scene_combo.setEnabled(True)
@@ -366,9 +424,12 @@ class ArenaControlPanel(QGroupBox):
         self.task_combo.addItem("仅加载所选场景（NoTask，不带操作任务）", "")
         if self._arena_catalog is not None:
             scene_id = self.scene_combo.currentData()
-            for task_id, profile in self._arena_catalog.tasks_for_scene(scene_id).items():
+            scene_tasks = self._arena_catalog.tasks_for_scene(scene_id)
+            for task_id, profile in scene_tasks.items():
                 status = "OpenFlex 可用" if profile.openflex_compatible else "不兼容"
                 self.task_combo.addItem(f"[{status}] {profile.name}", task_id)
+            if not preferred_task and scene_id == "openflex_box_transport":
+                preferred_task = "openflex_dual_arm_box_transport"
         if preferred_task:
             task_index = self.task_combo.findData(preferred_task)
             if task_index >= 0:
@@ -499,6 +560,7 @@ class ArenaControlPanel(QGroupBox):
         self.task_combo.setEnabled(self._arena_catalog is not None)
         self.catalog_refresh_button.setEnabled(not running)
         self.camera_stream_check.setEnabled(True)
+        self._update_seed_state()
         self.arena_vr_udp_optional_check.setEnabled(not running)
         self.set_classic_import_availability(self._classic_import_can)
 
@@ -532,6 +594,9 @@ class ArenaControlPanel(QGroupBox):
         if selected:
             self.repo_path_edit.setText(str(Path(selected)))
             self.refresh_arena_catalog()
+
+    def _update_seed_state(self, *_args) -> None:
+        self.seed_spin.setEnabled(self.seed_mode_combo.currentData() == "fixed")
 
     def _browse_python(self) -> None:
         selected, _ = QFileDialog.getOpenFileName(

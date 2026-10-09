@@ -1,68 +1,16 @@
-## 📦 Package Introduction
-
-`openflex_vr_apk` is the VR teleoperation APK repository for OpenArmX, specifically designed for centralized storage and distribution of VR device-side bridge application packages, facilitating user downloads and device deployment.
-
-## Pico
-
-## 1) Connect Device
-
-1. Enable developer mode and enter USB debugging mode.
-   Enable developer mode: `Settings > About > Tap software version number multiple times`
-   Enable USB debugging: `Settings > Developer options > USB debugging`
-2. Connect Pico to PC using a USB Type-C data cable.
-
-## 2) Install Pico Bridge APK
-
-```bash
-# Install ADB tools
-sudo apt install adb
-
-# Navigate to the APK directory
-cd <Directory containing your APK files>
-
-# Install the bridge application
-adb install (the corresponding apk)
-
-Example:
-adb install OpenFlex.apk
-```
-
-## Meta Quest
-
-The installation method is similar to Pico. First enable **developer mode**, then connect the device to PC, and install the application via adb.
-
-However, the Meta Quest installation process is quite complicated. Chinese users can watch this video: [Enable Developer Mode](https://www.bilibili.com/video/BV16hyLBpE6L?buvid=XU5420159AA4697154A0DC4C9BD238EE7A6BC&from_spmid=united.player-video-detail.relatedvideo.0&is_story_h5=false&mid=xX5%2BKHmnsR16JMhsd10cQH8FTQ%2FSZMtL1rElX6M3iMo%3D&plat_id=116&share_from=ugc&share_medium=android&share_plat=android&share_session_id=82fb3460-d9a1-4610-8286-987995bca399&share_source=WEIXIN&share_tag=s_i&spmid=united.player-video-detail.0.0&timestamp=1774775521&unique_k=MR4mqSC&up_id=32985573&vd_source=b22b744a9e6ff37e0464bd12a5e08df2)
-
-
-## License
-
-This work is licensed under a Creative Commons Attribution-NonCommercial-ShareAlike 4.0 International License (CC BY-NC-SA 4.0).
-
-Copyright (c) 2026 Chengdu Changshu Robot Co., Ltd.
-
-For details, please refer to the [LICENSE.md](LICENSE) file or visit: http://creativecommons.org/licenses/by-nc-sa/4.0/
-
-## Author
-
-- **Li QingRan** (李青燃)
-- Company: Chengdu Changshu Robot Co., Ltd. (成都长数机器人有限公司)
-- Website: https://openarmx.com/
-
-## Acknowledgments
-
-This package is part of the OpenArmX robot platform ecosystem, developed specifically for research and industrial applications in the collaborative robotics field.
-
----
-
-## 📞 Contact Us
-
-### Chengdu Changshu Robotics Co., Ltd.
-**成都长数机器人有限公司**
-
-| Contact | Information |
-|---------|------------|
-| 📧 Email | openarmrobot@gmail.com |
-| 📱 Phone/WeChat | +86-17746530375 |
-| 🌐 Website | <https://openarmx.com/> |
-| 📍 Address | Huacheng Machinery Factory, No. 11 Xinye 8th Street, West Area, Tianjin Economic-Technological Development Area |
-| 👤 Contact Person | Mr. Wang |
+# Pico Native OpenXR SDK/Samples
+## Introduction
+This is a project which contains header files for both experimental and pre-release OpenXR APIs and features and samples aimed to help you understand and utilize these features. These samples serve as practical demonstrations, showing you how to integrate and use the APIs effectively.
+## Structure of project
+### OpenXR
+This directory contains experimental OpenXR features from Pico. If you want to be an early bird and try out new features, check it out now!
+### Samples
+There are practical demonstrations showing you how to intergrate and use the OpenXR APIs list on head files in the OpenXR directory mentioned above.
+#### 3rdParty
+This directory contains some open source library codes from three parties. Thanks a lot!
+#### framework
+All framework codes are concentrated here, and all XrApp demonstrations in the [samples](https://bits.bytedance.net/code/pico-xr-runtime/OpenXR_Native_SDK/tree/master/Samples/samples) directory are built on this part of the code. They greatly simplify the difficulty and complexity of developing a XR application. Developers no longer need to spend a lot of energy on openxr, platform, and graphics API as before, but only need to focus on the rendering and interaction logic of the application. Of course, this part is still under continuous iteration and improvement. If you want to contribute code to it, just contact us or submit MR directly, and they will be merged into it after being carefully reviewed and processed. Join this work, come on!
+#### samples
+All XrApp demonstrations are concentrated in this directory. You can quickly create and develop your own app module based on the existing templates. Welcome to contribute your own various applications, which can be used to test a new feature or a new openxr extension, can be used to run unit tests, or even just for fun. Compared with the framework part, its code review rules are more lenient and flexible.
+### More
+If you want to learn more about creating app modules efficiently using templates, go [here](https://bits.bytedance.net/code/pico-xr-runtime/OpenXR_Native_SDK/tree/master/Samples/templates/README.md).

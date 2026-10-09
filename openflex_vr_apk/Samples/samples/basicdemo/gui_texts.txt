@@ -1,0 +1,113 @@
+主控制面板
+
+[主窗口标题]
+中文=OpenFlex-VR 控制面板
+英文=OpenFlex-VR Control Panel
+
+[主窗口欢迎文本]
+中文=你好，OpenFlex-VR 已就绪！
+英文=Hello, OpenFlex-VR is ready for you!
+
+[运行倍率]
+中文=运行倍率：10%
+英文=Running Rate: 10%
+动态中文=运行倍率：{倍率百分比}%
+动态英文=Running Rate: {rate_percent}%
+
+[语言切换按钮]
+固定=CN|EN
+
+[ROS IP 按钮]
+中文=重新配置 ROS IP
+英文=Reconfigure ROS IP
+
+[当前 ROS PC IP]
+中文未设置=ROS PC IP: 未设置
+英文未设置=ROS PC IP: Not Set
+已设置=ROS PC IP: {ros_pc_ip_}
+
+[UDP 统计]
+中文=UDP：已发送=0 失败=0
+英文=UDP: Sent=0 Failed=0
+动态中文=UDP：已发送={发送数量} 失败={失败数量}
+动态英文=UDP: Sent={sent_count} Failed={failed_count}
+
+[左手相对位姿]
+中文初始=左手  P(0.000,0.000,0.000) R(0.0,0.0,0.0,1.0)
+英文初始=Left  P(0.000,0.000,0.000) R(0.0,0.0,0.0,1.0)
+动态中文=左手 P({x},{y},{z}) R({qx},{qy},{qz},{qw})
+动态英文=Left P({x},{y},{z}) R({qx},{qy},{qz},{qw})
+
+[右手相对位姿]
+中文初始=右手 P(0.000,0.000,0.000) R(0.0,0.0,0.0,1.0)
+英文初始=Right P(0.000,0.000,0.000) R(0.0,0.0,0.0,1.0)
+动态中文=右手 P({x},{y},{z}) R({qx},{qy},{qz},{qw})
+动态英文=Right P({x},{y},{z}) R({qx},{qy},{qz},{qw})
+
+[左手扳机]
+中文初始=左手扳机：0.000
+英文初始=Left Trigger: 0.000
+动态中文=左手扳机：{trigger_value}
+动态英文=Left Trigger: {trigger_value}
+
+[右手扳机]
+中文初始=右手扳机：0.000
+英文初始=Right Trigger: 0.000
+动态中文=右手扳机：{trigger_value}
+动态英文=Right Trigger: {trigger_value}
+
+网络配置窗口
+
+[窗口标题]
+中文=[ 网络配置 ]
+英文=[ Network Config ]
+
+[窗口主文本]
+中文=>> ROS PC IP 地址 <<
+英文=>> ROS PC IP Address <<
+
+[窗口副标题]
+中文=[ 输入目标IP并确认连接 ]
+英文=[ Enter target IP and confirm ]
+
+[IP 输入框默认值]
+默认=192.168.0.110
+当前值={ros_pc_ip_}
+
+[状态提示 - IP 格式错误]
+中文=[错误] IP格式无效 - 请重试
+英文=[ERROR] Invalid IP Format - Retry
+
+[状态提示 - UDP 初始化失败]
+中文=[失败] UDP初始化错误 - 请检查IP
+英文=[FAILED] UDP Init Error - Check IP
+
+[状态提示 - 连接成功]
+中文=[成功] 连接已建立！
+英文=[SUCCESS] Connection Established!
+
+[数字键盘]
+按键=7
+按键=8
+按键=9
+按键=4
+按键=5
+按键=6
+按键=1
+按键=2
+按键=3
+按键=0
+按键=.
+按键=<-
+
+[确认按钮]
+中文=[ 确认 ]
+英文=[ Confirm ]
+
+[清除按钮]
+中文=[ 清除 ]
+英文=[ Clear ]
+
+[取消按钮]
+中文=[ 取消 ]
+英文=[ Cancel ]

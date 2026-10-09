@@ -1,6 +1,8 @@
 """UI builder for one OpenFleX control-center page."""
 from __future__ import annotations
 
+from PySide6.QtWidgets import QWidget
+
 from ..main_window import (
     _SRC_DIR,
     os

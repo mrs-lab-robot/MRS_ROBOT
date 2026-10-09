@@ -1,5 +1,7 @@
 """Compact, hardware-independent widgets for the sensing/recording workflow."""
 
+import os
+
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QWidget, QFrame, QLabel, QVBoxLayout, QHBoxLayout, QGridLayout,
@@ -397,17 +399,54 @@ def workflow_styles(night=False):
         ('#111827', '#182235', '#edf3fa', '#a5b4c9', '#34435a', '#111a29')
         if night else ('#eef2f7', '#ffffff', '#203149', '#63748b', '#d6e0ed', '#ffffff')
     )
+    arrow, hover_border, popup_bg, item_hover, item_selected, selected_text = (
+        ('#a5b4c9', '#5a6e8c', '#182235', '#222f45', '#26406a', '#edf3fa')
+        if night else ('#63748b', '#9fb6d4', '#ffffff', '#f1f6fd', '#e3eefc', '#1f4f8f')
+    )
+    _assets = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'assets')
+    arrow_img = os.path.join(_assets, 'combo_arrow_night.svg' if night else 'combo_arrow_day.svg')
+    arrow_disabled_img = os.path.join(_assets, 'combo_arrow_night.svg' if night else 'combo_arrow_day.svg')
+    spin_up_img = os.path.join(_assets, 'spin_up_night.svg' if night else 'spin_up_day.svg')
+    spin_down_img = os.path.join(_assets, 'spin_down_night.svg' if night else 'spin_down_day.svg')
     return f'''
         QWidget#dataCollectionPage, QWidget#dataManagementPage, QWidget#inferencePage,
         QScrollArea#dataCollectionScroll, QScrollArea#inferenceScroll,
         QScrollArea#dataCollectionScroll > QWidget > QWidget {{ background: {bg}; }}
         QScrollArea#inferenceScroll > QWidget > QWidget {{ background: {bg}; }}
-        QFrame[workflowCard="true"] {{
+        QFrame[workflowCard="true"], QFrame[card="true"], QGroupBox[card="true"] {{
             background: {card_bg}; border: 1px solid {border}; border-radius: 10px;
         }}
         QWidget#sensorsPage QLabel, QWidget#dataCollectionPage QLabel,
         QWidget#dataManagementPage QLabel, QWidget#dataManagementPage QGroupBox,
-        QWidget#inferencePage QLabel {{ color: {text}; }}
+        QWidget#inferencePage QLabel, QWidget#simulationConfigurationPage QLabel {{ color: {text}; }}
+        /* 诊断日志标题固定浅色：日志卡片两种主题下都是深底，白天通用深色字会不可读 */
+        QWidget#simulationConfigurationPage QLabel[standardLogTitle="true"] {{ color: #f2f6fb; }}
+        QLabel#dataSourceGroupTitle {{ color: #2f80ed; font-weight: 700; }}
+        QComboBox {{
+            min-height: 34px; padding: 0 28px 0 10px; font-size: 12px;
+            color: {text}; background: {field_bg};
+            border: 1px solid {border}; border-radius: 6px;
+            combobox-popup: 0;
+        }}
+        QComboBox:hover {{ border-color: {hover_border}; }}
+        QComboBox:focus, QComboBox:on {{ border-color: #3d7ef0; }}
+        QComboBox:disabled {{ color: {muted}; background: {bg}; }}
+        QComboBox::drop-down {{
+            subcontrol-origin: padding; subcontrol-position: top right;
+            width: 24px; border: none; background: transparent;
+        }}
+        QComboBox::down-arrow {{
+            image: url({arrow_img}); width: 14px; height: 10px;
+        }}
+        QComboBox::down-arrow:disabled {{ image: url({arrow_disabled_img}); }}
+        QComboBox QAbstractItemView {{
+            background: {popup_bg}; color: {text}; border: 1px solid {border};
+            border-radius: 6px; padding: 4px; outline: 0;
+            selection-background-color: {item_selected}; selection-color: {selected_text};
+        }}
+        QComboBox QAbstractItemView::item {{ min-height: 28px; padding: 4px 10px; border-radius: 4px; }}
+        QComboBox QAbstractItemView::item:hover {{ background: {item_hover}; color: {text}; }}
+        QComboBox QAbstractItemView::item:selected {{ background: {item_selected}; color: {selected_text}; }}
         QLabel#workflowCopy, QLabel#dataOutputPreview, QLabel#dataProfileDescription,
         QLabel#dataProfileDependencies, QLabel#dataShortcutHint,
         QLabel#dataConditionSummary, QLabel#dataCollectionStatus,
@@ -417,10 +456,11 @@ def workflow_styles(night=False):
         }}
         QLabel#cardTitle {{ color: {text}; font-size: 14px; font-weight: 700; }}
         QWidget#sensorsPage QLineEdit, QWidget#dataCollectionPage QLineEdit,
-        QWidget#inferencePage QLineEdit,
-        QWidget#sensorsPage QComboBox, QWidget#dataCollectionPage QComboBox,
-        QWidget#dataCollectionPage QSpinBox, QWidget#inferencePage QComboBox,
-        QWidget#inferencePage QSpinBox {{
+        QWidget#inferencePage QLineEdit, QWidget#simulationConfigurationPage QLineEdit,
+        QWidget#sceneTaskPage QLineEdit,
+        QWidget#dataCollectionPage QSpinBox, QWidget#sceneTaskPage QSpinBox,
+        QWidget#inferencePage QSpinBox, QWidget#simulationConfigurationPage QSpinBox,
+        QWidget#sceneTaskPage QDoubleSpinBox {{
             min-height: 34px; padding: 0 9px; color: {text}; background: {field_bg};
             border: 1px solid {border}; border-radius: 6px; font-size: 12px;
         }}
@@ -432,7 +472,6 @@ def workflow_styles(night=False):
             background: {card_bg}; border: 1px solid {border}; border-radius: 7px;
             margin-top: 8px; padding-top: 8px;
         }}
-        QWidget#simulationConfigurationPage QGroupBox,
         QWidget#sceneTaskPage QGroupBox,
         QWidget#taskCenterPage QGroupBox,
         QWidget#trainingPage QGroupBox,
@@ -444,7 +483,6 @@ def workflow_styles(night=False):
             margin-top: 8px; padding: 8px 10px 10px 10px;
             color: {text};
         }}
-        QWidget#simulationConfigurationPage QGroupBox::title,
         QWidget#sceneTaskPage QGroupBox::title,
         QWidget#taskCenterPage QGroupBox::title,
         QWidget#trainingPage QGroupBox::title,
@@ -457,19 +495,22 @@ def workflow_styles(night=False):
         QWidget#dataManagementPage QGroupBox::title {{
             subcontrol-origin: margin; left: 10px; padding: 0 4px;
         }}
-        QWidget#dataCollectionPage QSpinBox::up-arrow,
-        QWidget#dataCollectionPage QSpinBox::down-arrow {{ width: 9px; height: 9px; }}
+        QSpinBox::up-button, QDoubleSpinBox::up-button {{ subcontrol-origin: padding; subcontrol-position: top right;
+            width: 20px; border: none; background: transparent; }}
+        QSpinBox::down-button, QDoubleSpinBox::down-button {{ subcontrol-origin: padding; subcontrol-position: bottom right;
+            width: 20px; border: none; background: transparent; }}
+        QSpinBox::up-arrow, QDoubleSpinBox::up-arrow {{ image: url({spin_up_img}); width: 9px; height: 6px; }}
+        QSpinBox::down-arrow, QDoubleSpinBox::down-arrow {{ image: url({spin_down_img}); width: 9px; height: 6px; }}
+        QSpinBox::up-arrow:disabled, QDoubleSpinBox::up-arrow:disabled {{ image: url({spin_up_img}); }}
+        QSpinBox::down-arrow:disabled, QDoubleSpinBox::down-arrow:disabled {{ image: url({spin_down_img}); }}
         QWidget#dataCollectionPage QLineEdit:focus,
         QWidget#dataCollectionPage QSpinBox:focus,
         QWidget#inferencePage QLineEdit:focus,
         QWidget#inferencePage QSpinBox:focus {{ border-color: #3d7ef0; }}
         QWidget#dataCollectionPage QSpinBox:disabled,
         QWidget#dataCollectionPage QLineEdit:disabled,
-        QWidget#dataCollectionPage QComboBox:disabled,
         QWidget#inferencePage QSpinBox:disabled,
-        QWidget#inferencePage QLineEdit:disabled,
-        QWidget#inferencePage QComboBox:disabled,
-        QWidget#sensorsPage QComboBox:disabled {{ color: {muted}; background: {bg}; }}
+        QWidget#inferencePage QLineEdit:disabled {{ color: {muted}; background: {bg}; }}
         QToolButton#disclosureToggle {{
             color: {text}; background: transparent; border: none;
             text-align: left; font-size: 12px; font-weight: 600;

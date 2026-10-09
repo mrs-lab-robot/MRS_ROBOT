@@ -24,3 +24,23 @@
 # Python test and bytecode caches
 __pycache__/
 .pytest_cache/
+
+# Discussion-only drafts (临时评审稿不入仓，正式文档走 docs/)
+/discuss/
+
+# GUI refactor one-shot scripts and intermediate extracts
+/openflex_ws/src/openflex_integrated/openflex_gui/openflex_gui/extract_*.py
+/openflex_ws/src/openflex_integrated/openflex_gui/openflex_gui/*_methods.txt
+/openflex_ws/src/openflex_integrated/openflex_gui/openflex_gui/refactor_summary.md
+/openflex_ws/src/openflex_integrated/openflex_gui/openflex_gui/verify_*.sh
+/openflex_ws/src/openflex_integrated/openflex_gui/openflex_gui/*.py.new
+
+# UI prototype drafts and ad-hoc screenshot dumps
+/openflex_ws/src/openflex_integrated/openflex_gui/prototype/
+/*_screenshots_*/
+/build/
+
+# Agent/editor 散落产物：工作区根临时测试、空文件、codex 标记
+/openflex_ws/test_*.py
+/openflex_ws/untitled.txt
+**/.codex

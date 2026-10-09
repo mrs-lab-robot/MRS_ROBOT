@@ -82,9 +82,18 @@ class FakeMotorManagerAdapter:
 
     def initialize_controller(self):
         self.initialize_calls += 1
+        self.active = True
 
     def has_active_connection(self):
         return self.active
+
+    def activate(self):
+        self.active = True
+        self.initialize_controller()
+
+    def release(self):
+        self.active = False
+        self.shutdown_calls += 1
 
     def shutdown(self):
         self.shutdown_calls += 1
@@ -379,7 +388,6 @@ class MainWindowUiTest(unittest.TestCase):
         page_builders = (
             ("control_page", "_build_control_page"),
             ("sensors_page", "_build_sensors_page"),
-            ("collection_page", "_build_data_collection_page"),
             ("datasets_page", "_build_data_management_page"),
             ("training_page", "_build_training_page"),
             ("inference_page", "_build_inference_page"),
@@ -393,6 +401,34 @@ class MainWindowUiTest(unittest.TestCase):
                     page = getattr(self.window, builder_name)()
                 self.assertIsInstance(page, QWidget)
                 build.assert_called_once_with(self.window)
+
+    def test_data_collection_page_composes_real_and_simulation_segments(self):
+        real_module = importlib.import_module("openflex_gui.pages.real_collection_page")
+        sim_module = importlib.import_module("openflex_gui.pages.simulation_collection_page")
+        real_segment = QWidget()
+        sim_segment = QWidget()
+        with patch.object(real_module, "build_real", return_value=real_segment) as build_real, \
+                patch.object(sim_module, "build_simulation", return_value=sim_segment) as build_simulation:
+            page = self.window._build_data_collection_page()
+        self.assertIsInstance(page, QWidget)
+        build_real.assert_called_once_with(self.window)
+        build_simulation.assert_called_once_with(self.window)
+        self.assertEqual(page.objectName(), "dataCollectionPage")
+        self.assertIs(self.window.real_collection_segment, real_segment)
+        self.assertIs(self.window.sim_collection_segment, sim_segment)
+
+    def test_collection_segments_show_only_the_active_mode(self):
+        page = self.window.page_stack.widget(PAGE_DATA_COLLECTION).widget()
+        self.assertTrue(page.isAncestorOf(self.window.real_collection_segment))
+        self.assertTrue(page.isAncestorOf(self.window.sim_collection_segment))
+
+        self.window.btn_runtime_mode_sim.click()
+        self.assertTrue(self.window.real_collection_segment.isHidden())
+        self.assertFalse(self.window.sim_collection_segment.isHidden())
+
+        self.window.btn_runtime_mode_real.click()
+        self.assertFalse(self.window.real_collection_segment.isHidden())
+        self.assertTrue(self.window.sim_collection_segment.isHidden())
 
     def test_runtime_mode_switch_persists_and_locks_real_robot_pages_in_simulation(self):
         self.assertEqual(self.window.runtime_mode, "real")
@@ -414,7 +450,7 @@ class MainWindowUiTest(unittest.TestCase):
         self.assertIn("Isaac Sim", self.window.runtime_mode_status.toolTip())
         self.window.btn_bringup_start.click()
         self.assertIsNone(self.window._proc_bringup)
-        self.assertFalse(self.window.simulation_control_panel.isHidden())
+        self.assertTrue(self.window.simulation_control_panel.isHidden())
         self.assertTrue(self.window.arena_control_panel.configuration_panel.isHidden())
         self.assertTrue(self.window.arena_control_panel.runtime_panel.isHidden())
         self.assertTrue(self.window.control_splitter.isHidden())
@@ -445,12 +481,12 @@ class MainWindowUiTest(unittest.TestCase):
         ]
         self.assertEqual(
             visible_labels[:4],
-            ["仿真启动", "传感启动", "环境任务", "数据采集"],
+            ["仿真配置", "任务配置", "传感配置", "数据采集"],
         )
         self.assertNotIn("资产管理", visible_labels)
         self.assertEqual(self.window.page_stack.count(), 11)
 
-    def test_legacy_backend_selector_cannot_reveal_arena_capture_or_launch_panels(self):
+    def test_backend_selector_reveals_arena_capture_and_launch_panels(self):
         self.window.btn_runtime_mode_sim.click()
         isaacsim_backend = self.window.findChild(
             QPushButton, "simulationBackendIsaacSim"
@@ -468,21 +504,21 @@ class MainWindowUiTest(unittest.TestCase):
 
         self.assertTrue(arena_backend.isChecked())
         self.assertFalse(isaacsim_backend.isChecked())
-        self.assertTrue(self.window.findChild(QGroupBox, "simulationBackendSelector").isHidden())
+        self.assertFalse(self.window.findChild(QGroupBox, "simulationBackendSelector").isHidden())
         self.window._set_page(PAGE_DATA_COLLECTION)
-        self.assertTrue(self.window.findChild(QGroupBox, "arenaCaptureCard").isHidden())
+        self.assertFalse(self.window.findChild(QGroupBox, "arenaCaptureCard").isHidden())
         debug_toggle = self.window.findChild(QToolButton, "arenaDebugToolsToggle")
         self.assertIsNotNone(debug_toggle)
         self.assertTrue(debug_toggle.isHidden())
         self.assertFalse(debug_toggle.isChecked())
         debug_toggle.click()
-        self.assertTrue(self.window.findChild(QGroupBox, "arenaCaptureCard").isHidden())
+        self.assertFalse(self.window.findChild(QGroupBox, "arenaCaptureCard").isHidden())
         self.assertTrue(self.window.findChild(QFrame, "dataCollectionConfig").isHidden())
         self.window._set_page(PAGE_SCENE_TASK)
-        self.assertTrue(self.window.arena_control_panel.selection_panel.isHidden())
+        self.assertFalse(self.window.arena_control_panel.selection_panel.isHidden())
         self.assertTrue(self.window.scene_task_classic_card.isHidden())
 
-    def test_arena_episode_capture_controls_are_removed_from_formal_workflow(self):
+    def test_arena_episode_capture_controls_are_part_of_the_formal_workflow(self):
         self.window.btn_runtime_mode_sim.click()
         self.window.simulation_backend_buttons[main_window_module.ARENA_BACKEND].click()
         self.window._set_page(PAGE_DATA_COLLECTION)
@@ -493,29 +529,29 @@ class MainWindowUiTest(unittest.TestCase):
         self.assertIsNotNone(capture_card)
         self.assertTrue(debug_toggle.isHidden())
         self.assertFalse(debug_toggle.isChecked())
-        self.assertTrue(capture_card.isHidden())
+        self.assertFalse(capture_card.isHidden())
         self.assertTrue(self.window.arena_debug_tools_warning.isHidden())
 
         debug_toggle.click()
-        self.assertTrue(capture_card.isHidden())
+        self.assertFalse(capture_card.isHidden())
 
         self.window.simulation_backend_buttons[main_window_module.ISAACSIM_BACKEND].click()
         self.assertTrue(debug_toggle.isHidden())
         self.assertTrue(capture_card.isHidden())
 
-    def test_legacy_arena_backend_setting_does_not_create_a_second_capture_flow(self):
+    def test_arena_backend_setting_exposes_one_capture_flow(self):
         self.window.btn_runtime_mode_sim.click()
         self.window.simulation_backend_buttons[main_window_module.ARENA_BACKEND].click()
 
         self.assertEqual(self.window.runtime_mode, "sim")
         self.assertEqual(self.settings.value("runtime/mode"), "sim")
-        self.assertTrue(self.window.arena_control_panel.configuration_panel.isHidden())
+        self.assertFalse(self.window.arena_control_panel.configuration_panel.isHidden())
         self.assertTrue(self.window.arena_control_panel.runtime_panel.isHidden())
-        self.assertFalse(self.window.simulation_control_panel.isHidden())
-        self.assertIn("Arena 仅用于策略评测", self.window.data_collection_subtitle.text())
-        self.assertTrue(self.window.arena_control_panel.launch_panel.isHidden())
-        self.assertTrue(self.window.arena_control_panel.sensor_panel.isHidden())
-        self.assertTrue(self.window.findChild(QGroupBox, "arenaCaptureCard").isHidden())
+        self.assertTrue(self.window.simulation_control_panel.isHidden())
+        self.assertIn("Arena 采集", self.window.data_collection_subtitle.text())
+        self.assertFalse(self.window.arena_control_panel.launch_panel.isHidden())
+        self.assertFalse(self.window.arena_control_panel.sensor_panel.isHidden())
+        self.assertFalse(self.window.findChild(QGroupBox, "arenaCaptureCard").isHidden())
         self.assertIsNone(
             self.window.page_stack.widget(PAGE_DATA_COLLECTION).findChild(
                 QComboBox, "simulationDataBackend"
@@ -525,7 +561,7 @@ class MainWindowUiTest(unittest.TestCase):
         self.assertEqual(
             [button.text() for button in self.window.simulation_nav_buttons if not button.isHidden()],
             [
-                "仿真启动", "传感启动", "环境任务", "数据采集",
+                "仿真配置", "任务配置", "传感配置", "数据采集",
                 "数据管理", "模型训练", "模型评测", "任务中心",
             ],
         )
@@ -545,7 +581,7 @@ class MainWindowUiTest(unittest.TestCase):
         self.assertIsNotNone(launch_card)
         self.assertIsNotNone(rviz_card)
         self.assertIsNotNone(collection_button)
-        self.assertTrue(backend_selector.isHidden())
+        self.assertFalse(backend_selector.isHidden())
         self.assertTrue(launch_card.isHidden())
         self.assertTrue(rviz_card.isHidden())
         self.assertEqual(collection_button.text(), "启动采集环境")
@@ -569,7 +605,7 @@ class MainWindowUiTest(unittest.TestCase):
         self.assertEqual(self.isaacsim_runner.starts, [])
         self.assertTrue(self.window._single_entry_launch_pending)
         self.assertFalse(self.window.scene_task_combo.isEnabled())
-        self.assertFalse(self.window.camera_controls['base']['frequency'].isEnabled())
+        self.assertFalse(self.window.sim_camera_profile.isEnabled())
 
     def test_worker_preflight_failure_keeps_kit_unstarted_and_displays_reason(self):
         self.window.btn_runtime_mode_sim.click()
@@ -668,36 +704,34 @@ class MainWindowUiTest(unittest.TestCase):
             "http://127.0.0.1:24105/api/v1/episode/export",
         )
 
-    def test_unified_session_config_uses_independent_sensor_rates_and_localization_source(self):
+    def test_unified_session_config_uses_shared_camera_profile_and_localization_source(self):
         self.window.btn_runtime_mode_sim.click()
-        self.window.camera_controls['base']['frequency'].setCurrentIndex(
-            self.window.camera_controls['base']['frequency'].findData(10.0)
-        )
-        self.window.camera_controls['head']['frequency'].setCurrentIndex(
-            self.window.camera_controls['head']['frequency'].findData(15.0)
+        self.window.sim_camera_profile.setCurrentIndex(
+            self.window.sim_camera_profile.findData('stable_15fps')
         )
         self.window.sim_sensor_configuration_controls['lidar']['enabled'].setChecked(True)
-        self.window.sim_sensor_configuration_controls['lidar']['frequency'].setCurrentIndex(
-            self.window.sim_sensor_configuration_controls['lidar']['frequency'].findData(5.0)
-        )
         self.window.sim_sensor_configuration_controls['imu']['enabled'].setChecked(True)
+        self.window.sim_tactile_enabled.setChecked(True)
+        self.window.sim_tactile_profile.setCurrentIndex(1)
         self.window.sim_localization_source_combo.setCurrentIndex(
             self.window.sim_localization_source_combo.findData('fastlio2')
         )
 
         config = self.window._build_unified_session_config()
 
-        self.assertEqual(config.sensors['base_camera'], 10.0)
+        self.assertEqual(config.sensors['base_camera'], 15.0)
         self.assertEqual(config.sensors['head_camera'], 15.0)
-        self.assertEqual(config.sensors['lidar'], 5.0)
-        self.assertIn('imu', config.sensors)
-        self.assertIn('fastlio2', config.sensors)
+        self.assertEqual(config.sensors['lidar'], 30.0)
+        self.assertEqual(config.sensors['imu'], 30.0)
+        self.assertEqual(config.sensors['fastlio2'], 30.0)
+        self.assertEqual(config.sensors['tactile_proxy_left_inner'], 15.0)
 
     def test_simulation_configuration_exposes_control_frequency_and_gpu(self):
         self.window.btn_runtime_mode_sim.click()
 
         self.assertEqual(self.window.sim_control_spin.value(), 30)
-        self.assertEqual(self.window.sim_gpu_combo.currentData(), 0)
+        self.assertIsNone(self.window.sim_gpu_combo.currentData())
+        self.assertIn("未连接", self.window.sim_gpu_combo.currentText())
         self.assertEqual(self.window.sim_physics_spin.value(), 120)
         self.assertEqual(self.window.sim_render_spin.value(), 30)
 
@@ -720,7 +754,8 @@ class MainWindowUiTest(unittest.TestCase):
         self.window.sim_gpu_combo.blockSignals(False)
         self.window._load_simulation_profile("local")
         self.assertEqual(self.window.sim_control_spin.value(), 20)
-        self.assertEqual(self.window.sim_gpu_combo.currentData(), 2)
+        # 列表在「连接成功」后才重建（占位语义）；gpu_id=2 已存入 settings（上方已断言）
+        self.assertIsNone(self.window.sim_gpu_combo.currentData())
 
     def test_single_entry_capture_outputs_are_visible_and_frozen_into_session(self):
         self.window.btn_runtime_mode_sim.click()
@@ -780,9 +815,9 @@ class MainWindowUiTest(unittest.TestCase):
         self.window.btn_runtime_mode_sim.click()
         self.window.simulation_backend_buttons[main_window_module.ARENA_BACKEND].click()
 
-        self.assertFalse(self.window.simulation_control_panel.isHidden())
-        self.assertFalse(self.window.simulation_connection_card.isHidden())
-        self.assertFalse(self.window.simulation_options_card.isHidden())
+        self.assertTrue(self.window.simulation_control_panel.isHidden())
+        self.assertTrue(self.window.simulation_connection_card.isHidden())
+        self.assertTrue(self.window.simulation_options_card.isHidden())
         self.assertTrue(
             self.window.simulation_backend_buttons[main_window_module.ARENA_BACKEND].property("selected")
         )
@@ -858,7 +893,7 @@ class MainWindowUiTest(unittest.TestCase):
     def test_simulation_sidebar_routes_the_eight_four_character_workflow_pages(self):
         self.window.btn_runtime_mode_sim.click()
         expected = [
-            "仿真启动", "传感启动", "环境任务", "数据采集",
+            "仿真配置", "任务配置", "传感配置", "数据采集",
             "数据管理", "模型训练", "模型评测", "任务中心",
         ]
         buttons = [
@@ -875,9 +910,12 @@ class MainWindowUiTest(unittest.TestCase):
                     QLabel, "pageTitle"
                 )
                 self.assertIsNotNone(page_title)
-                if button.text() == "传感启动":
-                    self.assertEqual(page_title.text(), "传感启动")
-                self.assertEqual(page_title.text(), label)
+                if button.text() == "传感配置":
+                    self.assertEqual(self.window.simulation_sensors_page_title.text(), label)
+                elif button.text() == "数据采集":
+                    self.assertEqual(page_title.text(), "启动与采集")
+                else:
+                    self.assertEqual(page_title.text(), label)
                 self.assertTrue(button.isChecked())
         self.assertIn(
             "QPushButton#navButton:checked, QPushButton#simulationNavButton:checked",
@@ -1003,7 +1041,7 @@ class MainWindowUiTest(unittest.TestCase):
         self.assertFalse(self.window.btn_arena_start_all.isEnabled())
         self.assertFalse(self.window.btn_simulation_start.isEnabled())
 
-    def test_arena_capture_export_notice_is_not_shown_in_the_simulation_collection_flow(self):
+    def test_arena_capture_export_notice_is_shown_in_the_simulation_collection_flow(self):
         notice = self.window.findChild(QLabel, "arenaDataBackendNotice")
         self.assertIsNotNone(notice)
         self.assertTrue(notice.isHidden())
@@ -1011,7 +1049,7 @@ class MainWindowUiTest(unittest.TestCase):
         self.window.btn_runtime_mode_sim.click()
         self.window.simulation_backend_buttons[main_window_module.ARENA_BACKEND].click()
 
-        self.assertTrue(notice.isHidden())
+        self.assertFalse(notice.isHidden())
 
         self.window.btn_runtime_mode_real.click()
         self.assertTrue(notice.isHidden())
@@ -1055,7 +1093,8 @@ class MainWindowUiTest(unittest.TestCase):
         self.assertTrue(configuration_page.isAncestorOf(self.window.btn_simulation_rviz_start))
         self.assertFalse(self.window.btn_simulation_rviz_start.isEnabled())
         self.assertFalse(self.window.btn_simulation_rviz_stop.isEnabled())
-        self.assertTrue(configuration_page.isAncestorOf(self.window.simulation_rviz_optional_check))
+        collection_page = self.window.page_stack.widget(PAGE_DATA_COLLECTION)
+        self.assertTrue(collection_page.isAncestorOf(self.window.simulation_rviz_optional_check))
         self.window.simulation_rviz_optional_check.setChecked(True)
         self.assertTrue(self.window._build_unified_session_config().enable_rviz)
         self.window.simulation_rviz_optional_check.setChecked(False)
@@ -1077,7 +1116,7 @@ class MainWindowUiTest(unittest.TestCase):
 
         self.assertEqual(self.window.runtime_mode, "sim")
         self.assertEqual(self.settings.value("runtime/mode"), "sim")
-        self.assertFalse(self.window.simulation_control_panel.isHidden())
+        self.assertTrue(self.window.simulation_control_panel.isHidden())
         self.assertTrue(self.window.arena_control_panel.configuration_panel.isHidden())
         self.assertTrue(self.window.arena_control_panel.runtime_panel.isHidden())
 
@@ -1103,66 +1142,217 @@ class MainWindowUiTest(unittest.TestCase):
         self.window.btn_runtime_mode_simulation.click()
         self.window._set_page(PAGE_SENSORS)
 
+        self.assertEqual(self.window.simulation_sensors_page_title.text(), "传感配置")
         self.assertFalse(self.window.sensor_content_container.isHidden())
-        self.assertFalse(self.window.camera_controls["head"]["enabled"].isHidden())
-        self.assertFalse(self.window.camera_controls["head"]["frequency"].isHidden())
-        self.assertFalse(self.window.camera_controls["left"]["frequency"].isHidden())
+        self.assertFalse(self.window.sim_camera_controls["head"]["enabled"].isHidden())
+        self.assertFalse(self.window.sim_camera_profile.isHidden())
+        self.assertTrue(self.window.simulation_sensor_camera_frequency_header.isHidden())
         self.assertTrue(self.window.btn_camera_ros.isHidden())
         self.assertTrue(self.window.btn_camera_stop.isHidden())
         self.assertTrue(self.window.sim_sensor_controls["camera_head"].isHidden())
+        self.assertFalse(self.window.sim_radar_enabled.isHidden())
+        self.assertFalse(self.window.sim_localization_enabled.isHidden())
+        self.assertFalse(self.window.sim_tactile_enabled.isHidden())
         self.assertFalse(self.window.sim_sensor_configuration_controls['lidar']['enabled'].isHidden())
         self.assertFalse(self.window.sim_sensor_configuration_controls['imu']['enabled'].isHidden())
         self.assertEqual(self.isaaclab_runners[0].starts, [])
         self.assertEqual(self.simulation_task_runners[-1].starts, [])
 
-    def test_simulation_sensor_start_reuses_the_real_sensor_page_cards(self):
-        self.window.btn_runtime_mode_sim.click()
-        sensor_page = self.window.page_stack.widget(PAGE_SENSORS)
-        camera_card = self.window.findChild(QFrame, "sensorCameraCard")
-        radar_card = self.window.findChild(QFrame, "sensorRadarCard")
-        tactile_card = self.window.findChild(QFrame, "sensorTactileCard")
+    def test_simulation_sensor_configuration_is_separate_from_the_real_sensor_page(self):
+        self.window.btn_runtime_mode_simulation.click()
+        self.window._set_page(PAGE_SENSORS)
 
-        self.assertEqual(self.window.sensors_page_title.text(), "传感启动")
+        simulation_page = self.window.findChild(
+            QWidget, "simulationSensorConfigurationPage"
+        )
+        self.assertIsNotNone(simulation_page)
+        self.assertEqual(
+            simulation_page.findChild(QLabel, "pageTitle").text(), "传感配置"
+        )
+        self.assertIs(
+            self.window.sensor_runtime_pages.currentWidget(), simulation_page
+        )
+        self.assertEqual(self.window.simulation_nav_buttons[2].text(), "传感配置")
+        self.assertEqual(self.window.nav_buttons[1].text(), "传感启动")
+
+        for key in ("head", "left", "right", "base"):
+            self.assertIsNot(
+                self.window.sim_camera_controls[key]["enabled"],
+                self.window.real_camera_controls[key]["enabled"],
+            )
+            self.assertNotIn("frequency", self.window.sim_camera_controls[key])
+            self.assertIn("frequency", self.window.real_camera_controls[key])
+
+        self.assertIsNotNone(
+            simulation_page.findChild(QCheckBox, "simulationRadarEnabled")
+        )
+        self.assertIsNotNone(
+            simulation_page.findChild(QCheckBox, "simulationLocalizationEnabled")
+        )
+        self.assertIsNotNone(
+            simulation_page.findChild(QCheckBox, "simulationTactileEnabled")
+        )
+        self.assertIsNotNone(
+            simulation_page.findChild(QTextEdit, "simulationSensorLog")
+        )
+        self.assertFalse(
+            any(button.text() == "创建传感器"
+                and button.isVisible()
+                for button in simulation_page.findChildren(QPushButton))
+        )
+
+        self.window.btn_runtime_mode_real.click()
+        self.window._set_page(PAGE_SENSORS)
+        self.assertIs(
+            self.window.sensor_runtime_pages.currentWidget(),
+            self.window.real_sensor_page,
+        )
+        self.assertEqual(self.window.nav_buttons[1].text(), "传感启动")
+
+    def test_simulation_sensor_configuration_uses_shared_real_style_profiles(self):
+        self.window.btn_runtime_mode_simulation.click()
+        self.window._set_page(PAGE_SENSORS)
+
+        profile = getattr(self.window, "sim_camera_profile", None)
+        self.assertIsNotNone(profile)
+        if profile is None:
+            return
+        self.assertEqual(
+            [
+                profile.itemData(index)
+                for index in range(profile.count())
+            ],
+            ["vla_30fps", "stable_15fps", "stable_10fps"],
+        )
+        profile.setCurrentIndex(1)
+        self.assertEqual(profile.currentData(), "stable_15fps")
+        for controls in self.window.sim_camera_controls.values():
+            self.assertNotIn("frequency", controls)
+
+        simulation_page = self.window.simulation_sensor_page
+        self.assertFalse(profile.isHidden())
+        self.assertTrue(self.window.simulation_sensor_camera_frequency_header.isHidden())
+        self.assertTrue(self.window.sim_lidar_frequency.isHidden())
+        self.assertTrue(self.window.sim_imu_frequency.isHidden())
+        self.assertTrue(self.window.sim_localization_frequency_combo.isHidden())
+        self.assertTrue(self.window.sim_tactile_frequency.isHidden())
+        self.assertFalse(self.window.sim_radar_enabled.isHidden())
+        self.assertFalse(self.window.sim_localization_enabled.isHidden())
+        self.assertFalse(self.window.sim_tactile_enabled.isHidden())
+
+        lifecycle_texts = {
+            "启动相机", "停止相机", "启动雷达", "停止雷达", "启动定位",
+            "停止定位", "启动图传", "停止图传", "启动触觉", "停止",
+            "创建传感器", "销毁传感器",
+        }
+        self.assertFalse(
+            any(
+                button.isVisible() and button.text() in lifecycle_texts
+                for button in simulation_page.findChildren(QPushButton)
+            )
+        )
+
+    def test_simulation_page_reuses_real_sensor_card_structure_without_actions(self):
+        self.window.btn_runtime_mode_simulation.click()
+        self.window._set_page(PAGE_SENSORS)
+        simulation_page = self.window.simulation_sensor_page
+
+        for object_name in ("sensorCameraCard", "sensorRadarCard", "sensorTactileCard"):
+            self.assertIsNotNone(simulation_page.findChild(QFrame, object_name))
+        self.assertIsNotNone(simulation_page.findChild(QComboBox, "sensorCameraProfile"))
+        self.assertIsNotNone(simulation_page.findChild(QComboBox, "sensorTactileProfile"))
+
+        lifecycle_prefixes = ("启动", "停止", "创建", "销毁")
+        self.assertFalse(
+            any(
+                button.isVisible()
+                and button.text().startswith(lifecycle_prefixes)
+                for button in simulation_page.findChildren(QPushButton)
+            )
+        )
+
+    def test_radar_layout_keeps_real_fast_lio_actions_and_simulation_keeps_one_clean_copy(self):
+        self.window.btn_runtime_mode_real.click()
+        self.window._set_page(PAGE_SENSORS)
+        real_radar = self.window.real_sensor_page.findChild(QFrame, "sensorRadarCard")
+        real_localization = real_radar.findChild(QFrame, "sensorLocalizationCard")
+        self.assertFalse(self.window.real_btn_fast_lio_start.isHidden())
+        self.assertFalse(self.window.real_btn_fast_lio_stop.isHidden())
+        self.assertTrue(real_radar.isAncestorOf(self.window.real_btn_fast_lio_start))
+        self.assertEqual(
+            real_localization.findChildren(QLabel, "cardTitle")[0].text(),
+            "FAST-LIO 定位 / 建图",
+        )
+
+        self.window.btn_runtime_mode_simulation.click()
+        self.window._set_page(PAGE_SENSORS)
+        simulation_radar = self.window.simulation_sensor_page.findChild(
+            QFrame, "sensorRadarCard"
+        )
+        simulation_lidar = simulation_radar.findChild(QFrame, "sensorLidarCard")
+        simulation_localization = simulation_radar.findChild(
+            QFrame, "sensorLocalizationCard"
+        )
+        self.assertEqual(
+            simulation_radar.findChildren(QLabel, "cardTitle")[0].text(),
+            "雷达传感",
+        )
+        self.assertEqual(
+            simulation_lidar.findChildren(QLabel, "cardTitle")[0].text(),
+            "Livox MID360S 雷达",
+        )
+        self.assertEqual(
+            simulation_localization.findChildren(QLabel, "cardTitle")[0].text(),
+            "FAST-LIO 定位 / 建图",
+        )
+        self.assertFalse(simulation_lidar.isHidden())
+        self.assertTrue(simulation_lidar.isAncestorOf(self.window.sim_radar_enabled))
+        self.assertTrue(self.window.btn_fast_lio_start.isHidden())
+        self.assertTrue(self.window.btn_fast_lio_stop.isHidden())
+
+    def test_simulation_sensor_page_has_separate_configuration_cards(self):
+        self.window.btn_runtime_mode_sim.click()
+        sensor_page = self.window.simulation_sensor_page
+        camera_card = sensor_page.findChild(QFrame, "sensorCameraCard")
+        radar_card = sensor_page.findChild(QFrame, "sensorRadarCard")
+        tactile_card = sensor_page.findChild(QFrame, "sensorTactileCard")
+
+        self.assertEqual(self.window.simulation_sensors_page_title.text(), "传感配置")
         self.assertFalse(self.window.sensor_content_container.isHidden())
         self.assertTrue(sensor_page.isAncestorOf(camera_card))
         self.assertTrue(sensor_page.isAncestorOf(radar_card))
         self.assertTrue(sensor_page.isAncestorOf(tactile_card))
-        self.assertTrue(camera_card.isAncestorOf(self.window.camera_controls["head"]["enabled"]))
-        self.assertTrue(radar_card.isAncestorOf(self.window.sim_sensor_controls["lidar"]))
-        self.assertTrue(radar_card.isAncestorOf(self.window.sim_sensor_controls["imu"]))
-        self.assertTrue(tactile_card.isAncestorOf(
-            self.window.findChild(QLabel, "simulationSensorTactileNotice")
-        ))
+        self.assertTrue(camera_card.isAncestorOf(self.window.sim_camera_controls["head"]["enabled"]))
+        self.assertTrue(radar_card.isAncestorOf(self.window.sim_radar_enabled))
+        self.assertTrue(radar_card.isAncestorOf(self.window.sim_radar_enabled))
+        self.assertTrue(tactile_card.isAncestorOf(self.window.sim_tactile_enabled))
         self.assertIs(
             self.window.sim_sensor_preview_checks["camera_head"],
-            self.window.camera_controls["head"]["preview"],
+            self.window.sim_camera_controls["head"]["preview"],
         )
         self.assertIs(
             self.window.sim_sensor_preview_labels["camera_head"],
-            self.window.camera_preview_labels["head"],
+            self.window.sim_camera_preview_labels["head"],
         )
-        self.assertEqual(
-            self.window.sim_sensor_preview_labels["camera_head"].minimumHeight(),
-            160,
-        )
-        self.assertTrue(self.window.sensor_tactile_hardware_panel.isHidden())
+        self.assertEqual(self.window.sim_camera_preview_labels["head"].minimumHeight(), 160)
         self.assertTrue(self.window.btn_camera_ros.isHidden())
         self.assertTrue(self.window.btn_camera_stop.isHidden())
-        self.assertFalse(self.window.sensor_camera_frequency_header.isHidden())
-        self.assertFalse(self.window.camera_controls['head']['frequency'].isHidden())
+        self.assertTrue(self.window.sensor_camera_frequency_header.isHidden())
+        self.assertFalse(self.window.sim_camera_profile.isHidden())
         self.assertFalse(self.window.sensor_lidar_title.isHidden())
         self.assertTrue(self.window.btn_lidar.isHidden())
         self.assertTrue(self.window.btn_lidar_stop.isHidden())
         self.assertFalse(self.window.sim_sensor_configuration_controls['lidar']['enabled'].isHidden())
-        self.assertFalse(self.window.sim_sensor_configuration_controls['imu']['frequency'].isHidden())
+        self.assertTrue(self.window.sim_sensor_configuration_controls['imu']['frequency'].isHidden())
         self.assertFalse(self.window.sensor_localization_card.isHidden())
         self.assertTrue(self.window.btn_fast_lio_start.isHidden())
         self.assertTrue(self.window.btn_fast_lio_stop.isHidden())
         self.assertFalse(self.window.sim_localization_source_combo.isHidden())
         self.assertTrue(self.window.sim_sensor_controls["lidar"].isHidden())
         self.assertTrue(self.window.sim_sensor_controls["imu"].isHidden())
-        self.assertFalse(self.window.sim_tactile_controls['tactile_proxy_left_inner']['enabled'].isHidden())
-        self.assertIsNone(self.window.findChild(QGroupBox, "simulationSensorCameraCard"))
+        self.assertTrue(self.window.sim_sensor_tactile_panel.isHidden())
+        self.assertFalse(self.window.sensor_tactile_hardware_panel.isHidden())
+        self.assertIsNotNone(self.window.findChild(QTextEdit, "simulationSensorLog"))
 
     def test_simulation_radar_buttons_create_and_destroy_lidar_and_imu_together(self):
         self.window.btn_runtime_mode_sim.click()
@@ -1192,6 +1382,7 @@ class MainWindowUiTest(unittest.TestCase):
             runner.finish(0)
 
         emit_sensor_status(set())
+        self.window.sim_radar_enabled.setChecked(True)
         self.assertTrue(self.window.btn_lidar.isEnabled())
         self.window.btn_lidar.click()
         self.assertIn('"action":"create"', runner.starts[-1][1].arguments[-1])
@@ -1272,13 +1463,14 @@ class MainWindowUiTest(unittest.TestCase):
         self.window.btn_runtime_mode_sim.click()
         self.window._set_page(PAGE_SENSORS)
 
-        self.assertFalse(self.window.sensor_camera_header_labels[2].isHidden())
+        # Match the real page's compact header treatment; each camera row
+        # still exposes its own 图传/显示 checkboxes.
+        self.assertTrue(self.window.sensor_camera_header_labels[2].isHidden())
         for key in ("head", "left", "right", "base"):
             self.assertFalse(self.window.camera_controls[key]["video"].isHidden())
             self.assertTrue(self.window.camera_controls[key]["video"].isEnabled())
-        self.assertFalse(self.window.btn_video_start.isHidden())
-        self.assertFalse(self.window.btn_video_stop.isHidden())
-        self.assertFalse(self.window.btn_video_start.isEnabled())
+        self.assertTrue(self.window.btn_video_start.isHidden())
+        self.assertTrue(self.window.btn_video_stop.isHidden())
 
     def test_simulation_video_uses_dedicated_runner_and_requires_active_selected_camera(self):
         self.window.btn_runtime_mode_sim.click()
@@ -1793,7 +1985,7 @@ class MainWindowUiTest(unittest.TestCase):
             expected_python,
         )
 
-    def test_arena_collection_panel_selects_upstream_scene_and_related_task_yaml(self):
+    def test_arena_collection_panel_selects_upstream_and_first_party_scene_tasks(self):
         from PySide6.QtWidgets import QComboBox
 
         scenes = self.window.findChild(QComboBox, "arenaSceneCombo")
@@ -1801,7 +1993,8 @@ class MainWindowUiTest(unittest.TestCase):
 
         self.assertIsNotNone(scenes)
         self.assertIsNotNone(tasks)
-        self.assertEqual(scenes.count(), 51)
+        self.assertEqual(scenes.count(), 54)
+        self.assertGreaterEqual(scenes.findData("openflex_box_transport"), 0)
         self.assertEqual(
             scenes.findData("robolab/scenes/banana_bowl") >= 0,
             True,
@@ -1822,15 +2015,15 @@ class MainWindowUiTest(unittest.TestCase):
         tasks.setCurrentIndex(tasks.findData("robolab/tasks/banana_in_bowl"))
         self.assertIsNone(self.window.arena_control_panel.selected_scene_yaml_path)
 
-    def test_legacy_arena_panel_is_not_a_launchable_capture_backend(self):
+    def test_arena_panel_is_a_launchable_capture_backend(self):
         self.window.btn_runtime_mode_sim.click()
         self.window.simulation_backend_buttons[main_window_module.ARENA_BACKEND].click()
 
         panel = self.window.arena_control_panel
-        self.assertTrue(panel.configuration_panel.isHidden())
-        self.assertTrue(panel.selection_panel.isHidden())
-        self.assertTrue(panel.launch_panel.isHidden())
-        self.assertFalse(panel.start_all_button.isEnabled())
+        self.assertFalse(panel.configuration_panel.isHidden())
+        self.assertFalse(panel.selection_panel.isHidden())
+        self.assertFalse(panel.launch_panel.isHidden())
+        self.assertTrue(panel.start_all_button.isEnabled())
         self.assertFalse(self.window.btn_single_entry_session_start.isHidden())
 
     def test_arena_capture_page_uses_hdf5_controls_instead_of_the_lerobot_form(self):
@@ -1841,9 +2034,9 @@ class MainWindowUiTest(unittest.TestCase):
 
         self.assertIsNone(page.findChild(QComboBox, "simulationDataBackend"))
         self.assertIsNone(page.findChild(QPushButton, "arenaStartAllButton"))
-        self.assertTrue(self.window.arena_capture_card.isHidden())
-        self.window.arena_debug_tools_toggle.click()
-        self.assertTrue(self.window.arena_capture_card.isHidden())
+        self.assertFalse(self.window.arena_capture_card.isHidden())
+        self.assertTrue(self.window.arena_debug_tools_toggle.isHidden())
+        self.assertIsNotNone(page.findChild(QPushButton, "arenaCaptureStartButton"))
         self.assertTrue(self.window.data_config_card.isHidden())
         self.assertFalse(self.window.arena_capture_start_button.isEnabled())
 
@@ -2054,7 +2247,7 @@ class MainWindowUiTest(unittest.TestCase):
         saved_local = yaml.safe_load(
             self.window.simulation_profile_store.path_for("local").read_text(encoding="utf-8")
         )
-        self.assertEqual(Path(saved_local["arena_repo_root"]), arena_root)
+        self.assertEqual(Path(saved_local["arena_repo_root"]), arena_root.parent)
         self.assertFalse(self.settings.contains("arena/repo_root"))
         self.assertTrue(self.settings.value(
             main_window_module.SIMULATION_PROFILE_MIGRATION_KEY, type=bool
@@ -2063,9 +2256,9 @@ class MainWindowUiTest(unittest.TestCase):
     def test_simulation_start_page_exposes_only_the_unified_worker_entry(self):
         self.window.btn_runtime_mode_sim.click()
 
-        self.assertEqual(self.window.control_page_title.text(), "仿真启动")
+        self.assertEqual(self.window.control_page_title.text(), "仿真配置")
         self.assertTrue(
-            self.window.findChild(QGroupBox, "simulationBackendSelector").isHidden()
+            not self.window.findChild(QGroupBox, "simulationBackendSelector").isHidden()
         )
         self.assertTrue(self.window.simulation_launch_card.isHidden())
         self.assertTrue(self.window.arena_control_panel.isHidden())
@@ -2073,7 +2266,7 @@ class MainWindowUiTest(unittest.TestCase):
         self.assertIn("Isaac Lab 单入口", self.window.control_page_subtitle.text())
         self.assertIn("真机控制在仿真模式下锁定", self.window.control_page_subtitle.text())
 
-    def test_legacy_arena_start_button_cannot_launch_a_second_kit(self):
+    def test_arena_start_button_launches_the_selected_capture_kit(self):
         self.window.btn_runtime_mode_sim.click()
         self.window.simulation_backend_buttons[main_window_module.ARENA_BACKEND].click()
         self.window.arena_python_edit.setText(sys.executable)
@@ -2087,13 +2280,12 @@ class MainWindowUiTest(unittest.TestCase):
 
         self.assertEqual(self.window.runtime_mode, "sim")
         arena_runner, bridge_runner = self.arena_task_runners
-        self.assertEqual(arena_runner.starts, [])
-        self.assertEqual(bridge_runner.starts, [])
-        self.assertFalse(self.window.btn_arena_start_all.isEnabled())
+        self.assertEqual(len(arena_runner.starts), 1)
+        self.assertIn("--task-id openflex_dual_arm_box_transport", arena_runner.starts[0][1].arguments[-1])
         self.assertTrue(self.window.data_config_card.isHidden())
-        self.assertTrue(self.window.arena_capture_card.isHidden())
+        self.assertFalse(self.window.arena_capture_card.isHidden())
 
-    def test_legacy_arena_remote_configuration_is_not_a_capture_start_path(self):
+    def test_arena_remote_configuration_is_a_capture_start_path(self):
         self.window.btn_arena_start_all.click()
         self.assertFalse(any(runner.starts for runner in self.arena_task_runners))
 
@@ -2103,8 +2295,8 @@ class MainWindowUiTest(unittest.TestCase):
         self.window.simulation_target_combo.setCurrentIndex(
             self.window.simulation_target_combo.findData("workstation-6000ada")
         )
-        self.assertFalse(self.window.simulation_control_panel.isHidden())
-        self.assertTrue(self.window.arena_control_panel.configuration_panel.isHidden())
+        self.assertTrue(self.window.simulation_control_panel.isHidden())
+        self.assertFalse(self.window.arena_control_panel.configuration_panel.isHidden())
         self.assertTrue(self.window.arena_control_panel.runtime_panel.isHidden())
         self.assertFalse(self.window.btn_arena_start_all.isEnabled())
 
@@ -2426,8 +2618,8 @@ class MainWindowUiTest(unittest.TestCase):
             [content.layout().itemAt(index).widget().objectName()
              for index in range(content.layout().count())
              if content.layout().itemAt(index).widget() is not None],
-            ["inferenceModelCard", "inferenceTaskCard", "inferenceSensorsCard",
-             "inferenceRuntimeCard", "inferenceLogCard"],
+            ["inferenceModelCard", "inferenceTaskCard", "arenaInferenceCard",
+             "inferenceSensorsCard", "inferenceRuntimeCard", "inferenceLogCard"],
         )
         self.assertEqual(
             set(self.window.inference_sensor_condition_labels),
@@ -3548,18 +3740,19 @@ class MainWindowUiTest(unittest.TestCase):
         ]
 
         self.assertEqual(
-            ordered_objects[-3:],
-            ["sensorCameraCard", "sensorRadarCard", "sensorTactileCard"],
+            ordered_objects,
+            [
+                "sensorOverviewCard",
+                "sensorCameraCard",
+                "sensorRadarCard",
+                "sensorTactileCard",
+            ],
         )
-        self.assertIsNone(panel.findChild(QGroupBox, "simulationSensorRangeCard"))
-        tactile_status = panel.findChild(QLabel, "simulationSensorTactileNotice")
-        self.assertIn("ContactSensor", tactile_status.text())
-        self.assertIn("尚未接入", tactile_status.text())
+        self.assertIn("柔电触觉", self.window.simulation_sensor_tactile_copy.text())
 
-        sensor_page = self.window.page_stack.widget(PAGE_SENSORS)
-        sensor_log = sensor_page.findChild(QTextEdit, "sensorLog")
+        sensor_page = self.window.simulation_sensor_page
+        sensor_log = sensor_page.findChild(QTextEdit, "simulationSensorLog")
         self.assertIsNotNone(sensor_log)
-        self.assertIsNone(sensor_page.findChild(QTextEdit, "simulationSensorLog"))
         self.assertFalse(self.window.sensor_content_container.isAncestorOf(sensor_log))
 
     def test_ros_domain_id_is_injected_into_child_process_environment(self):
@@ -3674,17 +3867,30 @@ class MainWindowUiTest(unittest.TestCase):
 
         self.assertIn("场景与任务注册表检查完成", scene_log.toPlainText())
 
-    def test_scene_task_page_exposes_shared_yaml_and_readonly_randomization(self):
+    def test_scene_task_page_exposes_shared_yaml_and_editable_randomization(self):
         scene_page = self.window.page_stack.widget(PAGE_SCENE_TASK)
         environment_combo = scene_page.findChild(QComboBox, "sceneEnvironmentCombo")
         task_combo = scene_page.findChild(QComboBox, "sceneTaskCombo")
         randomize = scene_page.findChild(QCheckBox, "sceneRandomizePerReset")
         apply_button = scene_page.findChild(QPushButton, "sceneTaskApplyButton")
+        random_card = scene_page.findChild(QFrame, "sceneRandomizationCard")
+        seed = scene_page.findChild(QSpinBox, "sceneRandomizeSeed")
+        position_enable = scene_page.findChild(QCheckBox, "sceneRandomizePositionEnable")
+        lighting_enable = scene_page.findChild(QCheckBox, "sceneRandomizeLightingEnable")
 
         self.assertIsNotNone(environment_combo)
         self.assertIsNotNone(task_combo)
         self.assertIsNotNone(randomize)
         self.assertIsNotNone(apply_button)
+        self.assertIsNotNone(random_card)
+        self.assertFalse(random_card.isHidden())
+        self.assertFalse(position_enable.isEnabled())
+        randomize.setChecked(True)
+        self.assertTrue(seed.isEnabled())
+        self.assertTrue(position_enable.isEnabled())
+        self.assertTrue(position_enable.isChecked())
+        self.assertFalse(lighting_enable.isEnabled())
+        randomize.setChecked(False)
         self.assertEqual(environment_combo.currentData(), "flat_navigation")
         self.assertEqual(
             {environment_combo.itemData(index) for index in range(environment_combo.count())},
@@ -3694,13 +3900,16 @@ class MainWindowUiTest(unittest.TestCase):
             {task_combo.itemData(index) for index in range(task_combo.count())},
             {"navigation_to_goal"},
         )
-        self.assertFalse(randomize.isEnabled())
+        self.assertTrue(randomize.isEnabled())
         self.assertTrue(apply_button.isHidden())
         environment_combo.setCurrentIndex(environment_combo.findData("dual_arm_box_tabletop"))
         self.assertEqual(
             {task_combo.itemData(index) for index in range(task_combo.count())},
             {"dual_arm_box_transport"},
         )
+        randomize.setChecked(True)
+        self.assertTrue(position_enable.isChecked())
+        self.assertFalse(lighting_enable.isEnabled())
         self.assertIsNotNone(
             self.window.page_stack.widget(PAGE_DATA_COLLECTION).findChild(
                 QLabel, "activeSceneTaskLabel"
@@ -3730,6 +3939,20 @@ class MainWindowUiTest(unittest.TestCase):
         )
         self.assertFalse(collection_page.isAncestorOf(self.window.btn_arena_start_all))
         self.assertTrue(collection_page.isAncestorOf(self.window.arena_capture_card))
+
+    def test_arena_configuration_and_launch_panels_are_in_simulation_page_layout(self):
+        self.window.btn_runtime_mode_sim.click()
+        self.window.simulation_backend_buttons[main_window_module.ARENA_BACKEND].click()
+        page = self.window.page_stack.widget(PAGE_SIMULATION_CONFIG).widget()
+        layout = page.layout()
+        self.assertIsNotNone(layout)
+        widgets = {
+            layout.itemAt(index).widget().objectName()
+            for index in range(layout.count())
+            if layout.itemAt(index).widget() is not None
+        }
+        self.assertIn("arenaConfigurationPanel", widgets)
+        self.assertIn("arenaLaunchPanel", widgets)
 
     def test_scene_task_selection_never_hot_adds_usd_to_a_running_stage(self):
         scene_page = self.window.page_stack.widget(PAGE_SCENE_TASK)
@@ -3766,7 +3989,7 @@ class MainWindowUiTest(unittest.TestCase):
         self.app.processEvents()
 
         self.assertTrue(self.window.sensor_content_container.isVisible())
-        sensor_log_card = self.window.findChild(QFrame, "sensorLogCard")
+        sensor_log_card = self.window.findChild(QFrame, "simulationSensorLogCard")
         self.assertIsNotNone(sensor_log_card)
         self.assertTrue(sensor_log_card.isVisible())
 
@@ -3903,7 +4126,7 @@ class MainWindowUiTest(unittest.TestCase):
         )
 
     def test_tactile_frequency_preset_is_written_to_runtime_config(self):
-        profile = self.window.findChild(QComboBox, "sensorTactileProfile")
+        profile = self.window.sensor_tactile_profile
         profile.setCurrentIndex(1)
         self.window._prepare_tactile_runtime_config()
         self.assertIsNotNone(self.window._tactile_runtime_config)
@@ -3911,8 +4134,12 @@ class MainWindowUiTest(unittest.TestCase):
         self.assertEqual(config["publish_rate_hz"], 15.0)
 
     def test_tactile_driver_status_shares_start_stop_action_row(self):
-        actions = self.window.findChild(QHBoxLayout, "sensorTactileActions")
-        status = self.window.findChild(QLabel, "sensorTactileDriverStatus")
+        actions = self.window.real_sensor_tactile_hardware_panel.findChild(
+            QHBoxLayout, "sensorTactileActions"
+        )
+        status = self.window.real_sensor_tactile_hardware_panel.findChild(
+            QLabel, "sensorTactileDriverStatus"
+        )
         self.assertIsNotNone(actions)
         self.assertIsNotNone(status)
         self.assertGreaterEqual(actions.indexOf(status), 0)
@@ -3959,7 +4186,7 @@ class MainWindowUiTest(unittest.TestCase):
         self.assertIsNotNone(self.window.findChild(QFrame, "sensorLocalizationCard"))
         self.assertIsNotNone(self.window.findChild(QLabel, "sensorRuntimeVideo"))
 
-        camera_profile = self.window.findChild(QComboBox, "sensorCameraProfile")
+        camera_profile = self.window.sensor_camera_profile
         localization_mode = self.window.findChild(QComboBox, "sensorLocalizationMode")
         self.assertEqual(camera_profile.count(), 3)
         self.assertEqual(localization_mode.count(), 2)
@@ -3972,7 +4199,7 @@ class MainWindowUiTest(unittest.TestCase):
             ["navigation", "mapping"],
         )
         for name in ("camera", "lidar", "fast_lio"):
-            status = self.window.findChild(QLabel, f"sensorRuntime{name.title().replace('_', '')}")
+            status = self.window.sensor_runtime_labels[name]
             self.assertIsNotNone(status)
             self.assertIn("未检测", status.text())
 
@@ -3985,6 +4212,76 @@ class MainWindowUiTest(unittest.TestCase):
             self.assertFalse(controls["preview"].isChecked())
             self.assertTrue(controls["preview"].isEnabled())
             self.assertIn("未选择预览", self.window.camera_preview_labels[key].text())
+
+    def test_real_sensor_page_keeps_camera_switches_and_hardware_radar_controls_visible(self):
+        self.window.btn_runtime_mode_real.click()
+        self.window._set_page(PAGE_SENSORS)
+
+        for key in ("head", "left", "right", "base"):
+            with self.subTest(camera=key):
+                self.assertFalse(self.window.camera_controls[key]["enabled"].isHidden())
+                self.assertFalse(self.window.camera_controls[key]["video"].isHidden())
+                self.assertFalse(self.window.camera_controls[key]["preview"].isHidden())
+
+        radar_card = self.window.findChild(QFrame, "sensorRadarCard")
+        self.assertIsNotNone(radar_card)
+        self.assertFalse(radar_card.isHidden())
+        self.assertFalse(self.window.btn_lidar.isHidden())
+        self.assertFalse(self.window.btn_fast_lio_start.isHidden())
+        self.assertTrue(self.window.sim_sensor_configuration_controls["lidar"]["enabled"].isHidden())
+        self.assertTrue(self.window.sim_sensor_configuration_controls["imu"]["enabled"].isHidden())
+
+        self.window.btn_runtime_mode_sim.click()
+        self.window.btn_runtime_mode_real.click()
+        self.window._set_page(PAGE_SENSORS)
+        self.assertFalse(self.window.camera_controls["head"]["enabled"].isHidden())
+        self.assertFalse(self.window.btn_lidar.isHidden())
+
+    def test_real_sensor_layout_hides_simulation_rows_but_simulation_keeps_them(self):
+        self.window.btn_runtime_mode_real.click()
+
+        self.assertIs(
+            self.window.sensor_runtime_pages.currentWidget(),
+            self.window.real_sensor_page,
+        )
+        for sensor_id in ("lidar", "imu"):
+            self.assertTrue(self.window.sim_sensor_rows[sensor_id].isHidden())
+        self.assertTrue(self.window.sim_sensor_tactile_panel.isHidden())
+        for label in self.window.camera_preview_labels.values():
+            self.assertEqual(label.minimumHeight(), 160)
+
+        self.window.btn_runtime_mode_sim.click()
+
+        self.assertIs(
+            self.window.sensor_runtime_pages.currentWidget(),
+            self.window.simulation_sensor_page,
+        )
+        for sensor_id in ("lidar", "imu"):
+            self.assertTrue(self.window.sim_sensor_rows[sensor_id].isHidden())
+        self.assertTrue(self.window.sim_sensor_tactile_panel.isHidden())
+        self.assertEqual(self.window.sensor_camera_grid.columnMinimumWidth(4), 92)
+        for label in self.window.camera_preview_labels.values():
+            self.assertEqual(label.minimumHeight(), 160)
+
+    def test_real_sensor_start_buttons_reenable_after_switching_from_simulation(self):
+        self.window.btn_runtime_mode_sim.click()
+        self.window.btn_runtime_mode_real.click()
+
+        self.assertTrue(self.window.btn_camera_ros.isEnabled())
+        self.assertTrue(self.window.btn_lidar.isEnabled())
+        self.assertTrue(self.window.btn_fast_lio_start.isEnabled())
+
+    def test_real_camera_rate_labels_use_sensor_name_without_changing_profiles(self):
+        self.window.btn_runtime_mode_real.click()
+
+        self.assertEqual(
+            [self.window.sensor_camera_profile.itemText(i) for i in range(3)],
+            ['相机传感 · 30 Hz', '相机传感 · 15 Hz', '相机传感 · 10 Hz'],
+        )
+        self.assertEqual(
+            [self.window.sensor_camera_profile.itemData(i) for i in range(3)],
+            ['vla_30fps', 'stable_15fps', 'stable_10fps'],
+        )
 
     def test_data_collection_status_uses_automatic_check_timer(self):
         self.assertEqual(self.window._data_status_timer.interval(), 3000)
@@ -3999,7 +4296,7 @@ class MainWindowUiTest(unittest.TestCase):
         self.assertIn("enable_base_camera:=false", command)
 
     def test_sensor_commands_follow_selected_profiles_without_rviz(self):
-        camera_profile = self.window.findChild(QComboBox, "sensorCameraProfile")
+        camera_profile = self.window.sensor_camera_profile
         camera_profile.setCurrentIndex(1)
         camera_command = self.window._sensor_camera_command()
         self.assertIn("camera_publisher.launch.py", camera_command)
@@ -4046,7 +4343,7 @@ class MainWindowUiTest(unittest.TestCase):
         self.window._refresh_sensor_runtime_statuses()
 
         for name in ("Camera", "Lidar", "FastLio"):
-            status = self.window.findChild(QLabel, f"sensorRuntime{name}")
+            status = self.window.sensor_runtime_labels[name.lower() if name != "FastLio" else "fast_lio"]
             self.assertIn("已就绪", status.text())
             self.assertIn("#2f80ed", status.styleSheet())
 

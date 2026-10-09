@@ -86,6 +86,11 @@ class ArenaTeleopCommandBuilder:
         arena_client_address: str = "",
         remote_profile: dict | None = None,
         reset_randomization: dict | None = None,
+        task_id: str | None = None,
+        scene_id: str | None = None,
+        random_seed: int | None = None,
+        episodes: int = 1,
+        session_metadata_path: str | None = None,
     ) -> IsaacSimCommand:
         if task_yaml_path and scene_yaml_path:
             raise ValueError("Arena 启动时只能选择任务 YAML 或仅场景 YAML 之一")
@@ -108,6 +113,12 @@ class ArenaTeleopCommandBuilder:
         destination = (record_dir or "outputs/datasets").strip()
         if not destination:
             raise ValueError("Arena HDF5 保存目录不能为空")
+        if int(episodes) < 1:
+            raise ValueError("Arena 回合数必须至少为 1")
+        if random_seed is not None and int(random_seed) < 0:
+            raise ValueError("Arena 随机种子必须是非负整数")
+        if task_id and (task_yaml_path or scene_yaml_path):
+            raise ValueError("Arena task_id 不能与 YAML 任务/场景同时使用")
         if remote_profile:
             if not PurePosixPath(arena_root.strip()).is_absolute():
                 raise ValueError("远端 Arena 项目目录必须是远端绝对路径")
@@ -169,6 +180,23 @@ class ArenaTeleopCommandBuilder:
             + (
                 f" --scene-yaml {shlex.quote(scene_yaml_path.strip())}"
                 if scene_yaml_path and scene_yaml_path.strip()
+                else ""
+            )
+            + (
+                f" --task-id {shlex.quote(task_id.strip())}"
+                if task_id and task_id.strip()
+                else ""
+            )
+            + (
+                f" --scene-id {shlex.quote(scene_id.strip())}"
+                if scene_id and scene_id.strip()
+                else ""
+            )
+            + (f" --seed {int(random_seed)}" if random_seed is not None else "")
+            + f" --episodes {int(episodes)}"
+            + (
+                f" --session-metadata {shlex.quote(session_metadata_path.strip())}"
+                if session_metadata_path and session_metadata_path.strip()
                 else ""
             )
             + (
