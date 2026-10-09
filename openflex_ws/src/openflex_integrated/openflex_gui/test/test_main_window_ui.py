@@ -3664,6 +3664,11 @@ class MainWindowUiTest(unittest.TestCase):
         frames = bridge.take_frames()
         self.assertIs(frames[('camera', 'head')], second)
         self.assertEqual(bridge.take_frames(), {})
+        old_worker_stop = bridge._stop
+        bridge.stop()
+        bridge._stop = threading.Event()
+        bridge._cache_image('camera', 'head', first, old_worker_stop)
+        self.assertEqual(bridge.take_frames(), {})
 
     def test_camera_preview_decodes_each_row_using_ros_image_step(self):
         # Two RGB pixels per row plus two bytes of row padding.
@@ -4424,6 +4429,8 @@ class MainWindowUiTest(unittest.TestCase):
         process.readAllStandardOutput.return_value = stream
         self.window._on_sensor_proc_output(process)
 
+        self.assertNotIn("camera node: device ready", sensor_log.toPlainText())
+        self.window._flush_sensor_log()
         self.assertIn("camera node: device ready", sensor_log.toPlainText())
         self.assertNotIn("camera node: device ready", self.window.log_view.toPlainText())
 
