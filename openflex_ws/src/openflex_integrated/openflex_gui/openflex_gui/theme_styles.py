@@ -177,7 +177,8 @@ def get_base_stylesheet() -> str:
         QFrame#dataCollectionSourcesCard, QFrame#dataCollectionSaveCard,
         QFrame#collectionFrequencyCard, QFrame#collectionSourcesCard,
         QFrame#collectionSaveCard, QFrame#collectionStatusCard,
-        QFrame#collectionConditionCardWholebody, QFrame#collectionConditionCardSchema {
+        QFrame#collectionConditionCardWholebody, QFrame#collectionConditionCardSchema,
+        QFrame#singleEntrySessionCard, QFrame#singleEntrySessionControls {
             background: #ffffff;
             border: 1px solid #d4deea;
             border-radius: 7px;
@@ -261,7 +262,11 @@ def get_base_stylesheet() -> str:
         QFrame#dataConditionCardWholebody, QFrame#dataConditionCardSchema,
         QFrame#collectionSourceGroupCamera, QFrame#collectionSourceGroupLidar,
         QFrame#collectionSourceGroupTactile, QFrame#collectionSourceGroupRobot,
-        QFrame#collectionConditionCardWholebody, QFrame#collectionConditionCardSchema {
+        QFrame#collectionConditionCardWholebody, QFrame#collectionConditionCardSchema,
+        QFrame#collectionConditionCardCamera, QFrame#collectionConditionCardTactile,
+        QFrame#collectionConditionCardRobot, QFrame#collectionConditionCardScene,
+        QFrame#collectionConditionCardTask, QFrame#collectionConditionCardSensor,
+        QFrame#collectionConditionCardEnv {
             background: #f7f9fc;
             border: 1px solid #dbe5f1;
             border-radius: 6px;
@@ -427,6 +432,17 @@ def get_base_stylesheet() -> str:
         QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {
             height: 0;
         }
+        QWidget#simulationCollectionSegment QLabel#collectionStatus,
+        QWidget#simulationCollectionSegment QLabel#collectionProgress,
+        QWidget#simulationCollectionSegment QLabel#singleEntrySessionStatus {
+            font-size: 13px;
+        }
+        QWidget#simulationCollectionSegment QLabel[state] {
+            font-size: 13px;
+        }
+        QWidget#simulationCollectionSegment QLabel#collectionReadySummary {
+            font-size: 13px;
+        }
     """
 
 
@@ -446,6 +462,7 @@ def get_night_theme_overrides() -> str:
         QFrame#collectionFrequencyCard, QFrame#collectionSourcesCard,
         QFrame#collectionSaveCard, QFrame#collectionStatusCard,
         QFrame#collectionConditionCardWholebody, QFrame#collectionConditionCardSchema,
+        QFrame#singleEntrySessionCard, QFrame#singleEntrySessionControls,
         QFrame#sensorOverviewCard, QFrame#sensorCameraCard, QFrame#sensorLidarCard,
         QFrame#sensorLocalizationCard, QFrame#sensorTactileCard,
         QFrame#sensorRadarCard,
@@ -490,7 +507,11 @@ def get_night_theme_overrides() -> str:
         QFrame#dataConditionCardWholebody, QFrame#dataConditionCardSchema,
         QFrame#collectionSourceGroupCamera, QFrame#collectionSourceGroupLidar,
         QFrame#collectionSourceGroupTactile, QFrame#collectionSourceGroupRobot,
-        QFrame#collectionConditionCardWholebody, QFrame#collectionConditionCardSchema {
+        QFrame#collectionConditionCardWholebody, QFrame#collectionConditionCardSchema,
+        QFrame#collectionConditionCardCamera, QFrame#collectionConditionCardTactile,
+        QFrame#collectionConditionCardRobot, QFrame#collectionConditionCardScene,
+        QFrame#collectionConditionCardTask, QFrame#collectionConditionCardSensor,
+        QFrame#collectionConditionCardEnv {
             background: #202d42;
             border-color: #34445c;
         }

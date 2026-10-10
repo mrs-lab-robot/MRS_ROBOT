@@ -13,7 +13,7 @@ import shlex
 import shutil
 from pathlib import Path
 
-from PySide6.QtWidgets import QWidget, QMessageBox, QFileDialog, QVBoxLayout
+from PySide6.QtWidgets import QWidget, QMessageBox, QFileDialog, QDialog, QVBoxLayout
 from PySide6.QtCore import QProcess, QSignalBlocker, QTimer
 from PySide6.QtGui import QTextCursor
 
@@ -53,6 +53,60 @@ class DataCollectionMixin:
         self._save_simulation_profile()
         self._refresh_single_entry_output_summary()
 
+
+
+# Method: collection storage path handlers (2026-10, 存放路径 ↔ arena_hdf5_root)
+    def _on_collection_storage_path_changed(self, value: str):
+        """「存放路径」实时写入当前机器的 arena_hdf5_root（内存即时生效，启动仿真即用）。"""
+        target_id = self.simulation_target_combo.currentData()
+        targets = getattr(self, 'simulation_targets', None)
+        target = targets.get(target_id) if targets else None
+        if isinstance(target, dict):
+            target['arena_hdf5_root'] = value.strip()
+        self._refresh_single_entry_output_summary()
+
+
+    def _on_collection_storage_path_edited(self):
+        """「存放路径」编辑完成 → 持久化到机器配置文件。"""
+        target_id = self.simulation_target_combo.currentData()
+        targets = getattr(self, 'simulation_targets', None)
+        target = targets.get(target_id) if targets else None
+        if not isinstance(target, dict):
+            return
+        value = self.collection_storage_path_edit.text().strip()
+        target['arena_hdf5_root'] = value
+        if value and not target.get('local', True) and not value.startswith('/'):
+            self._append_simulation_log(f'[Arena] 远端保存目录建议使用绝对路径：{value}')
+        try:
+            self.simulation_profile_store.save(target)
+        except (OSError, ValueError) as exc:
+            self._append_simulation_log(f'保存数据集存放路径失败：{exc}')
+            return
+        self._refresh_single_entry_output_summary()
+
+
+    def _on_collection_storage_browse(self):
+        """浏览：本机弹系统目录框；远程经 ssh 浏览目标机器目录。"""
+        target_id = self.simulation_target_combo.currentData()
+        targets = getattr(self, 'simulation_targets', None)
+        target = targets.get(target_id) if targets else None
+        if not isinstance(target, dict):
+            return
+        current = self.collection_storage_path_edit.text().strip()
+        if target.get('local', True):
+            start_dir = current or str(WORKSPACE_DIR)
+            path = QFileDialog.getExistingDirectory(self, '选择数据集存放目录', start_dir)
+            if path:
+                self.collection_storage_path_edit.setText(path)
+                self._on_collection_storage_path_edited()
+            return
+        from .remote_dir_browse import RemoteDirectoryChooserDialog
+        dialog = RemoteDirectoryChooserDialog(self, target, current)
+        if dialog.exec() == QDialog.Accepted:
+            selected = dialog.selected_path()
+            if selected:
+                self.collection_storage_path_edit.setText(selected)
+                self._on_collection_storage_path_edited()
 
 
 # Method: _on_single_entry_dataset_id_changed (lines 1148-1151)

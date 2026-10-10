@@ -23,6 +23,7 @@ from .helpers import parse_cuda_devices, parse_proc_cuda_devices
 from .isaacsim_workflow import IsaacSimConfig, IsaacSimCommandBuilder
 from .simulation_tasks import SimulationTaskConfig, SimulationTaskCommandBuilder
 from .arena_evaluation import ArenaEvaluationCommandBuilder
+from .simulation_sensor_runtime import ArenaCameraStreamReceiver, ArenaRuntimeProbe
 from .training_workflow import TrainingCommandBuilder
 from .config_dialogs import SimulationMachineConfigDialog
 from .constants import (
@@ -105,11 +106,9 @@ class SimulationMixin:
                 widget.setVisible(is_simulation)
         if hasattr(self, 'data_collection_subtitle'):
             self.data_collection_subtitle.setText(
-                'Arena 采集直接使用 OpenFlex task registry 或 Arena 场景 YAML；Episode 保存为 HDF5，'
-                '完成质检后可导出 LeRobot。'
+                'Arena 采集：Episode 存为 HDF5，质检通过后可导出 LeRobot。'
                 if is_arena else
-                '仿真示教由 Isaac Lab Worker 在唯一 Isaac Sim/Kit 进程中运行；Episode 先保存为 HDF5，'
-                '质检通过后导出 LeRobot。'
+                '仿真采集：Episode 存为 HDF5，质检通过后可导出 LeRobot。'
                 if is_simulation else
                 '配置要保存的数据，系统自动检查状态后开始录制。'
             )
@@ -290,10 +289,16 @@ class SimulationMixin:
         self.sim_webrtc_check.toggled.connect(
             lambda checked: self.sim_headless_check.setChecked(True) if checked else None
         )
-        self.simulation_rviz_optional_check = QCheckBox('启动采集环境后启动 RViz')
+        self.simulation_rviz_optional_check = QCheckBox('启动 RViz')
         self.simulation_rviz_optional_check.setObjectName('simulationOptionalRviz')
         self.simulation_rviz_optional_check.setToolTip(
             '可选 ROS 2 可视化 sidecar；由统一 Isaac Lab Session 一并检查和启动。'
+        )
+        self.simulation_optional_teleop = QCheckBox('启动遥操作')
+        self.simulation_optional_teleop.setObjectName('simulationOptionalTeleop')
+        self.simulation_optional_teleop.setChecked(True)
+        self.simulation_optional_teleop.setToolTip(
+            '勾选后启动仿真时连接遥操作；不勾选则场景静置，不生成或接收控制指令。'
         )
         options_form.addRow('ROS Domain ID', self.sim_domain_value_label)
         options_form.addRow('GPU', self.sim_gpu_combo)
@@ -497,14 +502,20 @@ class SimulationMixin:
         if hasattr(self, 'arena_repo_edit'):
             self.arena_repo_edit.setText(str(target.get('arena_repo_root', '')))
             self.arena_python_edit.setText(str(target.get('arena_python_path', '')))
-        self.sim_dataset_root_value = str(values.get('dataset_root', ''))
+        self.sim_dataset_root_value = str(
+            values.get('dataset_root') or target.get('dataset_root', '')
+        )
         if hasattr(self, 'sim_dataset_root_edit'):
             blocker = QSignalBlocker(self.sim_dataset_root_edit)
             self.sim_dataset_root_edit.setText(self.sim_dataset_root_value)
             del blocker
         if hasattr(self, 'single_entry_dataset_root_edit'):
+            # 数据采集页「存放路径」= 该机器的原始 Episode 保存目录（arena_hdf5_root），
+            # 与 LeRobot 导出根目录（dataset_root）解耦。
             blocker = QSignalBlocker(self.single_entry_dataset_root_edit)
-            self.single_entry_dataset_root_edit.setText(self.sim_dataset_root_value)
+            self.single_entry_dataset_root_edit.setText(
+                str(target.get('arena_hdf5_root', '') or '')
+            )
             del blocker
         if hasattr(self, 'single_entry_dataset_id_edit'):
             dataset_id_was_saved = 'dataset_id' in values
@@ -569,9 +580,7 @@ class SimulationMixin:
             return
         values = {
             'dataset_root': (
-                self.single_entry_dataset_root_edit.text().strip()
-                if hasattr(self, 'single_entry_dataset_root_edit')
-                else self.sim_dataset_root_edit.text().strip()
+                self.sim_dataset_root_edit.text().strip()
                 if hasattr(self, 'sim_dataset_root_edit')
                 else getattr(self, 'sim_dataset_root_value', '')
             ),
@@ -637,9 +646,9 @@ class SimulationMixin:
 
     def _on_simulation_dataset_root_edited(self):
         root = (
-            self.single_entry_dataset_root_edit.text().strip()
-            if hasattr(self, 'single_entry_dataset_root_edit')
-            else self.sim_dataset_root_edit.text().strip()
+            self.sim_dataset_root_edit.text().strip()
+            if hasattr(self, 'sim_dataset_root_edit')
+            else getattr(self, 'sim_dataset_root_value', '')
         )
         self.sim_dataset_root_value = root
         for name in ('single_entry_dataset_root_edit', 'sim_dataset_root_edit'):
@@ -655,11 +664,6 @@ class SimulationMixin:
 
 
     def _on_legacy_simulation_dataset_root_changed(self, value: str):
-        session_edit = getattr(self, 'single_entry_dataset_root_edit', None)
-        if session_edit is not None and session_edit.text() != value:
-            blocker = QSignalBlocker(session_edit)
-            session_edit.setText(value)
-            del blocker
         self.sim_dataset_root_value = value.strip()
         self._refresh_single_entry_output_summary()
 
@@ -806,6 +810,14 @@ class SimulationMixin:
         if diagnostic_view is not None and diagnostic_view is not self.simulation_log_view:
             diagnostic_view.append(text)
             diagnostic_view.moveCursor(QTextCursor.End)
+        # 数据采集页点击「启动仿真」等操作时，日志同样可见于该页运行日志区
+        collection_view = getattr(self, 'data_collection_log', None)
+        if collection_view is not None and collection_view not in (
+            self.simulation_log_view,
+            diagnostic_view,
+        ):
+            collection_view.append(text)
+            collection_view.moveCursor(QTextCursor.End)
 
 
 
@@ -841,11 +853,93 @@ class SimulationMixin:
         )
 
 
+    def _simulation_runtime_active(self) -> bool:
+        """Return whether the configured local simulation runtime is reachable."""
+        if self.runtime_mode != SIM_MODE:
+            return False
+        if self.simulation_backend == ARENA_BACKEND:
+            if self.simulation_target_combo.currentData() != 'local':
+                return False
+            probe = getattr(self, '_arena_runtime_probe', None)
+            if probe is None:
+                probe = self._arena_runtime_probe = ArenaRuntimeProbe()
+            return probe.is_active()
+        return self._isaacsim_launch_is_active()
+
+
+    def _arena_runtime_visible(self) -> bool:
+        """Arena 运行时是否对本机界面可见：本机探 24105；远程看 GUI 启动的仿真进程。
+
+        远程仿真机上的 24105 只监听其本机回环，本机探不到；GUI 启动的 ssh 会话
+        （runner.is_running）存活即视为仿真运行中，传感页据此开放相机预览。
+        """
+        if self.runtime_mode != SIM_MODE or self.simulation_backend != ARENA_BACKEND:
+            return False
+        if self.simulation_target_combo.currentData() == 'local':
+            return self._simulation_runtime_active()
+        runner = getattr(self, 'arena_kit_runner', None)
+        return bool(runner is not None and runner.is_running)
+
+
+    def _sync_arena_camera_preview(self):
+        should_receive = (
+            self.runtime_mode == SIM_MODE
+            and self.simulation_backend == ARENA_BACKEND
+            and self.page_stack.currentIndex() == PAGE_SENSORS
+            and self._arena_runtime_visible()
+            and any(
+                controls['enabled'].isChecked() and controls['preview'].isChecked()
+                for controls in self.sim_camera_controls.values()
+            )
+        )
+        receiver = getattr(self, '_arena_camera_receiver', None)
+        if not should_receive:
+            if receiver is not None:
+                receiver.stop()
+            self._arena_camera_preview_failed = False
+            return
+        if getattr(self, '_arena_camera_preview_failed', False):
+            return
+        if receiver is None:
+            receiver = ArenaCameraStreamReceiver(
+                self._on_camera_preview_frame,
+                self._on_arena_camera_stream_error,
+                parent=self,
+            )
+            self._arena_camera_receiver = receiver
+        if not receiver.is_running and receiver.start():
+            self._append_simulation_sensor_log(
+                f'正在接收 Arena 相机画面（UDP {receiver.port}）。'
+            )
+        elif not receiver.is_running:
+            self._arena_camera_preview_failed = True
+
+
+    def _on_arena_camera_stream_error(self, message: str):
+        self._append_simulation_sensor_log(f'[ERR] Arena 相机预览接收失败：{message}')
+        for sensor_id, preview in self.sim_sensor_preview_checks.items():
+            if preview.isChecked():
+                self._set_simulation_camera_preview_placeholder(
+                    sensor_id, 'Arena 相机流不可用'
+                )
+
+
+    def _stop_arena_camera_preview(self):
+        receiver = getattr(self, '_arena_camera_receiver', None)
+        if receiver is not None:
+            receiver.stop()
+        self._arena_camera_preview_failed = False
+
+
 
     def _refresh_simulation_sensor_controls(self):
         if not hasattr(self, 'sim_sensor_controls'):
             return
-        active = self.runtime_mode == 'sim' and self._isaacsim_launch_is_active()
+        arena_mode = (
+            self.runtime_mode == SIM_MODE
+            and self.simulation_backend == ARENA_BACKEND
+        )
+        active = self.runtime_mode == SIM_MODE and self._simulation_runtime_active()
         task_busy = any(runner.is_running for runner in (
             self.simulation_record_preflight_runner,
             self.simulation_record_runner,
@@ -870,18 +964,36 @@ class SimulationMixin:
             )
             preview = self.sim_sensor_preview_checks.get(sensor_id)
             if preview is not None and self.runtime_mode == 'sim':
-                if not local_preview and preview.isChecked():
-                    blocker = QSignalBlocker(preview)
-                    preview.setChecked(False)
-                    del blocker
-                preview.setEnabled(
-                    available and not request_busy and not batch_busy
-                    and state == 'active' and local_preview
-                )
-                preview.setToolTip(
-                    '' if local_preview else
-                    '远程仿真使用 ROS_LOCALHOST_ONLY 隔离；暂不支持跨主机实时预览。'
-                )
+                if arena_mode and sensor_id.startswith('camera_'):
+                    camera_key = sensor_id.removeprefix('camera_')
+                    camera_enabled = sim_camera_controls[camera_key]['enabled'].isChecked()
+                    if not camera_enabled and preview.isChecked():
+                        blocker = QSignalBlocker(preview)
+                        preview.setChecked(False)
+                        del blocker
+                    remote_runner = getattr(self, 'arena_kit_runner', None)
+                    remote_running = bool(
+                        remote_runner is not None and remote_runner.is_running
+                    )
+                    preview_ok = active if local_preview else remote_running
+                    preview.setEnabled(camera_enabled and preview_ok)
+                    preview.setToolTip(
+                        '' if preview_ok or local_preview else
+                        '远程仿真相机预览：启动仿真后可用。'
+                    )
+                else:
+                    if not local_preview and preview.isChecked():
+                        blocker = QSignalBlocker(preview)
+                        preview.setChecked(False)
+                        del blocker
+                    preview.setEnabled(
+                        available and not request_busy and not batch_busy
+                        and state == 'active' and local_preview
+                    )
+                    preview.setToolTip(
+                        '' if local_preview else
+                        '远程仿真使用 ROS_LOCALHOST_ONLY 隔离；暂不支持跨主机实时预览。'
+                    )
         if self.runtime_mode == SIM_MODE:
             for controls in sim_camera_controls.values():
                 controls['enabled'].setEnabled(not batch_busy)
@@ -966,6 +1078,8 @@ class SimulationMixin:
         self.btn_simulation_sensor_refresh.setEnabled(active and not request_busy)
         if self.runtime_mode == 'sim':
             self._refresh_sensor_runtime_statuses(write_log=False)
+        if arena_mode:
+            self._sync_arena_camera_preview()
         self._refresh_simulation_video_controls()
 
 
@@ -982,8 +1096,14 @@ class SimulationMixin:
 
     def _refresh_simulation_sensor_status(self):
         if (
+            self.runtime_mode == SIM_MODE
+            and self.simulation_backend == ARENA_BACKEND
+        ):
+            self._refresh_simulation_sensor_controls()
+            return
+        if (
             self.runtime_mode != 'sim'
-            or not self._isaacsim_launch_is_active()
+            or not self._simulation_runtime_active()
             or self.simulation_sensor_runner.is_running
         ):
             self._refresh_simulation_sensor_controls()
@@ -1485,9 +1605,9 @@ class SimulationMixin:
                 and not self._single_entry_launch_pending
                 and not task_busy
             )
-            self.btn_single_entry_session_start.setText('启动采集环境')
+            self.btn_single_entry_session_start.setText('启动仿真')
             self.btn_single_entry_session_stop.setEnabled(
-                simulation_mode and isaaclab_worker_running
+                simulation_mode and (isaaclab_worker_running or arena_running)
             )
             self.single_entry_teleop_combo.setEnabled(
                 simulation_mode and not isaaclab_worker_running
@@ -2714,6 +2834,22 @@ class SimulationMixin:
 
 
     def _on_simulation_camera_preview_toggled(self, sensor_id: str, enabled: bool):
+        if (
+            self.runtime_mode == SIM_MODE
+            and self.simulation_backend == ARENA_BACKEND
+        ):
+            names = {
+                'camera_head': '头部相机', 'camera_left': '左手相机',
+                'camera_right': '右手相机', 'camera_base': '底盘相机',
+            }
+            self._set_simulation_camera_preview_placeholder(
+                sensor_id, '等待 Arena 画面…' if enabled else '未选择预览'
+            )
+            self._append_simulation_sensor_log(
+                f"{'开始' if enabled else '停止'}接收 Arena 画面：{names.get(sensor_id, sensor_id)}。"
+            )
+            self._sync_preview_bridge()
+            return
         state = self._simulation_sensor_states.get(sensor_id, 'inactive')
         topic = self.sim_sensor_topics.get(sensor_id, '')
         if enabled:

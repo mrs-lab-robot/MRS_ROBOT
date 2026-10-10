@@ -1114,8 +1114,7 @@ class MainWindow(SceneArenaMixin, SensorMixin, MotorMixin, DataCollectionMixin, 
         if episode_label is not None:
             episode_label.setText(episode_root)
 
-        dataset_root_edit = getattr(self, 'single_entry_dataset_root_edit', None)
-        dataset_root = dataset_root_edit.text().strip() if dataset_root_edit else ''
+        dataset_root = str(getattr(self, 'sim_dataset_root_value', '') or '').strip()
         dataset_id = dataset_id_edit.text().strip()
         preview = getattr(self, 'single_entry_output_preview', None)
         if preview is not None:
@@ -1130,7 +1129,7 @@ class MainWindow(SceneArenaMixin, SensorMixin, MotorMixin, DataCollectionMixin, 
             self.single_entry_session_status.setText('请先切换到仿真模式。')
             return
         if self.isaaclab_worker_runner.is_running:
-            self.single_entry_session_status.setText('Isaac Lab Worker 正在运行；请使用“停止环境”。')
+            self.single_entry_session_status.setText('Isaac Lab Worker 正在运行；请使用“关闭仿真”。')
             return
         if self.isaaclab_preflight_runner.is_running:
             self.single_entry_session_status.setText('统一 Session 预检正在运行…')
@@ -1147,7 +1146,7 @@ class MainWindow(SceneArenaMixin, SensorMixin, MotorMixin, DataCollectionMixin, 
             return
         if self._simulation_tasks_busy():
             self.single_entry_session_status.setText(
-                '检测到仿真 sidecar 或评测任务仍在运行；请先停止后再启动采集环境。'
+                '检测到仿真 sidecar 或评测任务仍在运行；请先关闭仿真后再启动。'
             )
             return
         self._save_simulation_profile()
@@ -1311,11 +1310,7 @@ class MainWindow(SceneArenaMixin, SensorMixin, MotorMixin, DataCollectionMixin, 
                 if hasattr(self, 'single_entry_dataset_id_edit')
                 else ''
             ),
-            dataset_root=(
-                self.single_entry_dataset_root_edit.text().strip()
-                if hasattr(self, 'single_entry_dataset_root_edit')
-                else self.sim_dataset_root_edit.text().strip()
-            ),
+            dataset_root=str(getattr(self, 'sim_dataset_root_value', '') or '').strip(),
             gpu_id=int(self.sim_gpu_combo.currentData() or 0),
             physics_hz=float(self.sim_physics_spin.value()),
             control_hz=float(self.sim_control_spin.value()),
@@ -1335,11 +1330,29 @@ class MainWindow(SceneArenaMixin, SensorMixin, MotorMixin, DataCollectionMixin, 
         )
 
     def _on_single_entry_session_stop(self):
+        # NOTE(refactor 2026-10-R4): 关闭仿真 = 停 Isaac Lab Worker（旧流程）+
+        # 关 Arena Kit/ROS（当前正式流程）；采集中先提示保存。
+        if self._arena_capture_status.get('recording'):
+            QMessageBox.warning(
+                self, 'Episode 正在采集',
+                '请先保存或丢弃当前 Episode，再关闭仿真。',
+            )
+            return
+        stopped_any = False
         if self.isaaclab_worker_runner.is_running:
             self.single_entry_session_status.setText('正在停止 Isaac Lab Worker…')
             self.isaaclab_worker_runner.stop()
-        else:
-            self.single_entry_session_status.setText('Isaac Lab Worker 未运行。')
+            stopped_any = True
+        arena_controller = getattr(self, 'arena_runtime_controller', None)
+        if (
+            arena_controller is not None
+            and (self.arena_kit_runner.is_running or self.arena_ros_runner.is_running)
+        ):
+            self.single_entry_session_status.setText('正在关闭仿真…')
+            arena_controller.stop_all()
+            stopped_any = True
+        if not stopped_any:
+            self.single_entry_session_status.setText('仿真未在运行。')
         self._refresh_simulation_task_buttons()
 
     def _on_single_entry_episode_start(self):
@@ -1486,7 +1499,7 @@ class MainWindow(SceneArenaMixin, SensorMixin, MotorMixin, DataCollectionMixin, 
             self._refresh_simulation_task_buttons()
             return
         if not pending or self._pending_isaaclab_worker_config is None:
-            self.single_entry_session_status.setText('静态预检通过；未启动采集环境。')
+            self.single_entry_session_status.setText('静态预检通过；未启动仿真。')
             self._refresh_simulation_task_buttons()
             return
         pending_config = self._pending_isaaclab_worker_config

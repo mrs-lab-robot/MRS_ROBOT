@@ -21,6 +21,14 @@ from ..main_window import (
 )
 
 
+class _AutoHideStatusLabel(QLabel):
+    """状态标签：文本为空时自动隐藏，不占版面（去掉空提示行）。"""
+
+    def setText(self, text: str) -> None:  # type: ignore[override]
+        super().setText(text)
+        self.setVisible(bool(str(text).strip()))
+
+
 _COLLECTION_SENSORS = (
     ('camera_head', '头部相机'),
     ('camera_left', '左手相机'),
@@ -129,10 +137,7 @@ def build_simulation(self) -> QWidget:
     self.single_entry_teleop_combo.setObjectName('singleEntryTeleopMode')
     self.single_entry_teleop_combo.addItem('VR / Pico', 'vr')
     self.single_entry_teleop_combo.addItem('GUI 键盘', 'keyboard')
-    self.single_entry_teleop_combo.addItem('模拟 VR（仅诊断）', 'simulated_vr')
-    self.single_entry_teleop_combo.view().setRowHidden(
-        self.single_entry_teleop_combo.findData('simulated_vr'), True
-    )
+    self.single_entry_teleop_combo.addItem('模拟 VR', 'simulated_vr')
     self.single_entry_teleop_combo.currentIndexChanged.connect(
         self._on_arena_vr_input_source_changed
     )
@@ -141,6 +146,13 @@ def build_simulation(self) -> QWidget:
     )
     start_row.addWidget(self.single_entry_teleop_combo)
 
+    # 遥操作开关复选框（从 simulation_mixin 创建，仿照 RViz 复选框）
+    if hasattr(self, 'simulation_optional_teleop'):
+        start_row.addWidget(self.simulation_optional_teleop)
+        self.simulation_optional_teleop.toggled.connect(
+            self._on_arena_vr_input_source_changed
+        )
+
     # RViz 启动勾选（从 simulation_options_card 移过来）
     if hasattr(self, 'simulation_rviz_optional_check'):
         self.simulation_options_card.layout().removeWidget(self.simulation_rviz_optional_check)
@@ -148,21 +160,22 @@ def build_simulation(self) -> QWidget:
 
     start_row.addStretch(1)
 
-    self.btn_single_entry_session_start = self._button('START', 'primary')
+    self.btn_single_entry_session_start = self._button('启动仿真', 'primary')
     self.btn_single_entry_session_start.setObjectName('singleEntrySessionStartButton')
     self.btn_single_entry_session_start.clicked.connect(self._on_arena_start_all)
     start_row.addWidget(self.btn_single_entry_session_start)
 
-    self.btn_single_entry_session_stop = self._button('停止环境', 'danger')
+    self.btn_single_entry_session_stop = self._button('关闭仿真', 'danger')
     self.btn_single_entry_session_stop.setObjectName('singleEntrySessionStopButton')
     self.btn_single_entry_session_stop.setEnabled(False)
     self.btn_single_entry_session_stop.clicked.connect(self._on_single_entry_session_stop)
     start_row.addWidget(self.btn_single_entry_session_stop)
     start_layout.addLayout(start_row)
 
-    self.single_entry_session_status = QLabel('未启动 · 请先完成仿真配置检查')
+    self.single_entry_session_status = _AutoHideStatusLabel()
     self.single_entry_session_status.setObjectName('singleEntrySessionStatus')
     self.single_entry_session_status.setWordWrap(True)
+    self.single_entry_session_status.setVisible(False)
     start_layout.addWidget(self.single_entry_session_status)
     root.addWidget(start_card)
 
@@ -213,15 +226,35 @@ def build_simulation(self) -> QWidget:
 
     form.addWidget(QLabel('存放路径'), 1, 2)
     storage_row = QHBoxLayout()
-    self.collection_storage_path_edit = QLineEdit(
-        getattr(self, 'sim_dataset_root_value', '')
-    )
+    initial_storage_path = ''
+    storage_targets = getattr(self, 'simulation_targets', None)
+    storage_combo = getattr(self, 'simulation_target_combo', None)
+    if storage_targets and storage_combo is not None:
+        initial_storage_path = str(
+            storage_targets.get(storage_combo.currentData(), {}).get(
+                'arena_hdf5_root', ''
+            )
+            or ''
+        )
+    self.collection_storage_path_edit = QLineEdit(initial_storage_path)
     self.collection_storage_path_edit.setObjectName('collectionStoragePath')
     self.collection_storage_path_edit.setPlaceholderText('例如 /data/openflex/episodes')
     storage_row.addWidget(self.collection_storage_path_edit, 1)
     self.collection_storage_browse_button = self._button('浏览', 'secondary')
     self.collection_storage_browse_button.setObjectName('collectionStorageBrowseButton')
     storage_row.addWidget(self.collection_storage_browse_button)
+    self.collection_storage_path_edit.setToolTip(
+        '采集的原始 Episode 在仿真机器上的保存目录（本机 / 远程均可）'
+    )
+    self.collection_storage_path_edit.textChanged.connect(
+        self._on_collection_storage_path_changed
+    )
+    self.collection_storage_path_edit.editingFinished.connect(
+        self._on_collection_storage_path_edited
+    )
+    self.collection_storage_browse_button.clicked.connect(
+        self._on_collection_storage_browse
+    )
     form.addLayout(storage_row, 1, 3)
 
     # 第三行：采集集数 + 单集最大时长 + 休息最大时长

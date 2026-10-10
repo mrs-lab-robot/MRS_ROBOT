@@ -564,7 +564,8 @@ class MainWindowUiTest(unittest.TestCase):
             collection_button
         ))
         self.assertFalse(collection_button.isHidden())
-        self.assertEqual(collection_button.text(), "启动采集环境")
+        # NOTE(refactor 2026-10-R4): 按钮更名「启动采集环境 → 启动仿真」。
+        self.assertEqual(collection_button.text(), "启动仿真")
         # NOTE(refactor 2026-10): 单一正式入口固定为 Arena Kit；旧 backend selector 已删除。
 
     def test_formal_capture_entry_runs_worker_preflight_not_legacy_isaacsim(self):
@@ -740,9 +741,11 @@ class MainWindowUiTest(unittest.TestCase):
         self.assertEqual(self.window.runtime_mode, "sim")
         self.assertEqual(self.window.simulation_backend, "arena")
     def test_single_entry_dataset_id_root_and_fps_persist_per_machine(self):
+        # 2026-10：LeRobot 导出根目录（dataset_root）载体 = 仿真主机数据集根目录字段；
+        # 数据采集页「存放路径」已改绑 arena_hdf5_root（见下一个测试）。
         self.window.btn_runtime_mode_sim.click()
         self.window.single_entry_dataset_id_edit.setText("openflex_sim/navigation_v2")
-        self.window.single_entry_dataset_root_edit.setText("/data/lerobot-v2")
+        self.window.sim_dataset_root_edit.setText("/data/lerobot-v2")
         self.window.single_entry_output_fps_combo.setCurrentIndex(
             self.window.single_entry_output_fps_combo.findData("rate_15hz")
         )
@@ -754,7 +757,7 @@ class MainWindowUiTest(unittest.TestCase):
         self.assertEqual(saved["output_fps"], 15.0)
 
         self.window.single_entry_dataset_id_edit.setText("temporary")
-        self.window.single_entry_dataset_root_edit.setText("/tmp/dataset")
+        self.window.sim_dataset_root_edit.setText("/tmp/dataset")
         self.window.single_entry_output_fps_combo.blockSignals(True)
         self.window.single_entry_output_fps_combo.setCurrentIndex(
             self.window.single_entry_output_fps_combo.findData("rate_30hz")
@@ -762,8 +765,52 @@ class MainWindowUiTest(unittest.TestCase):
         self.window.single_entry_output_fps_combo.blockSignals(False)
         self.window._load_simulation_profile("local")
         self.assertEqual(self.window.single_entry_dataset_id_edit.text(), "openflex_sim/navigation_v2")
-        self.assertEqual(self.window.single_entry_dataset_root_edit.text(), "/data/lerobot-v2")
+        self.assertEqual(self.window.sim_dataset_root_edit.text(), "/data/lerobot-v2")
         self.assertEqual(self.window.single_entry_output_fps_combo.currentData(), "rate_15hz")
+
+    def test_collection_storage_path_binds_to_machine_arena_hdf5_root(self):
+        """数据采集页「存放路径」↔ 当前机器 arena_hdf5_root：编辑即存、切机器即跟随。"""
+        self.window.btn_runtime_mode_sim.click()
+        remote_index = self.window.simulation_target_combo.findData('workstation-6000ada')
+        self.assertGreaterEqual(remote_index, 0, '需要远程 target 配置')
+        self.window.simulation_target_combo.setCurrentIndex(remote_index)
+
+        field = self.window.collection_storage_path_edit
+        new_path = '/home/1024201092WYH/Robot/MRS_ROBOT_sim/arena_benchmark/outputs/collect-test'
+        field.setText(new_path)
+        self.window._on_collection_storage_path_edited()
+
+        self.assertEqual(
+            self.window.simulation_targets['workstation-6000ada']['arena_hdf5_root'],
+            new_path,
+        )
+        reloaded = self.window.simulation_profile_store.load()
+        self.assertEqual(reloaded['workstation-6000ada']['arena_hdf5_root'], new_path)
+
+        local_index = self.window.simulation_target_combo.findData('local')
+        self.window.simulation_target_combo.setCurrentIndex(local_index)
+        self.window.simulation_target_combo.setCurrentIndex(remote_index)
+        self.assertEqual(self.window.collection_storage_path_edit.text(), new_path)
+
+    def test_remote_directory_listing_parses_ssh_output(self):
+        """远程目录浏览：解析 ssh ls 输出（hermetic，mock subprocess）。"""
+        from unittest.mock import patch as _patch
+        from openflex_gui import remote_dir_browse
+
+        target = {'host': 'example', 'user': 'robot', 'port': 22, 'local': False}
+        fake = type(
+            'FakeResult', (),
+            {'returncode': 0, 'stdout': '/data\nsubA/\nsubB/\nfile.txt\n', 'stderr': ''},
+        )()
+        with _patch(
+            'openflex_gui.remote_dir_browse.subprocess.run', return_value=fake
+        ) as run_mock:
+            resolved, directories = remote_dir_browse.list_remote_directories(target, '/data')
+        self.assertEqual(resolved, '/data')
+        self.assertEqual(directories, ['subA', 'subB'])
+        argv = run_mock.call_args.args[0]
+        self.assertEqual(argv[0], 'ssh')
+        self.assertIn('robot@example', argv)
 
     def test_arena_backend_keeps_shared_machine_and_runtime_options_visible(self):
         self.window.btn_runtime_mode_sim.click()
@@ -1284,6 +1331,8 @@ class MainWindowUiTest(unittest.TestCase):
 
     def test_simulation_radar_buttons_create_and_destroy_lidar_and_imu_together(self):
         self.window.btn_runtime_mode_sim.click()
+        # NOTE(refactor 2026-10): Arena 就绪门控来自运行时探测；测试里固定为活跃。
+        self.window._arena_runtime_probe = SimpleNamespace(is_active=lambda: True)
         self.isaacsim_runner.is_running = True
         self.window._on_isaacsim_state_changed("running")
         self.window._set_page(PAGE_SENSORS)
@@ -1331,6 +1380,8 @@ class MainWindowUiTest(unittest.TestCase):
 
     def test_simulation_localization_reuses_real_mode_controls_on_sim_host(self):
         self.window.btn_runtime_mode_sim.click()
+        # NOTE(refactor 2026-10): Arena 就绪门控来自运行时探测；测试里固定为活跃。
+        self.window._arena_runtime_probe = SimpleNamespace(is_active=lambda: True)
         self.isaacsim_runner.is_running = True
         self.window._on_isaacsim_state_changed("running")
         self.window._set_page(PAGE_SENSORS)
@@ -1400,6 +1451,93 @@ class MainWindowUiTest(unittest.TestCase):
         self.assertTrue(self.window.btn_video_start.isHidden())
         self.assertTrue(self.window.btn_video_stop.isHidden())
 
+    # NOTE(refactor 2026-10): Arena readiness must come from its control API,
+    # not the legacy Isaac sensor endpoint or the GUI-owned kit runner.
+    def test_arena_simulation_runtime_is_detected_from_local_status_api(self):
+        self.window.simulation_target_combo.setCurrentIndex(
+            self.window.simulation_target_combo.findData("local")
+        )
+        self.assertFalse(self.window._simulation_runtime_active())
+
+        self.window.btn_runtime_mode_sim.click()
+        response = FakeHttpResponse(200, b'{"api_version":1}')
+        with patch("urllib.request.urlopen", return_value=response) as open_url, patch.object(
+            self.window, "_isaacsim_launch_is_active", side_effect=AssertionError("legacy probe")
+        ):
+            self.window._arena_runtime_probe = None  # 强制在 mock 下重新探测（避开真实 kit/缓存）
+            self.assertTrue(self.window._simulation_runtime_active())
+            self.assertTrue(self.window._simulation_runtime_active())
+
+        open_url.assert_called_once()
+        call = open_url.call_args
+        url = call.args[0] if call.args else call.kwargs.get("url")
+        url = getattr(url, "full_url", url)
+        self.assertEqual(str(url), "http://127.0.0.1:24105/api/v1/status")
+        timeout = call.kwargs.get("timeout", 0.3)
+        self.assertLessEqual(timeout, 0.3)
+
+        self.window.simulation_target_combo.setCurrentIndex(
+            self.window.simulation_target_combo.findData("workstation-6000ada")
+        )
+        self.assertFalse(self.window._simulation_runtime_active())
+
+    # NOTE(refactor 2026-10): pin the Arena camera/status text to the enabled
+    # configuration and the observed runtime, independently of legacy states.
+    def test_arena_sensor_statuses_reflect_runtime_and_camera_configuration(self):
+        self.window.btn_runtime_mode_sim.click()
+        self.window._set_page(PAGE_SENSORS)
+        self.window.sim_camera_controls["left"]["enabled"].setChecked(False)
+        with patch.object(self.window, "_simulation_runtime_active", return_value=True):
+            self.window._refresh_sensor_runtime_statuses(write_log=False)
+
+        self.assertEqual(self.window.sensor_runtime_labels["camera"].text(), "● 3/4 已启动")
+        self.assertEqual(self.window.sensor_runtime_labels["video"].text(), "● 可选图传")
+        self.assertEqual(self.window.sensor_runtime_labels["lidar"].text(), "● 本次仿真未提供")
+        self.assertEqual(self.window.sensor_runtime_labels["fast_lio"].text(), "● 未启动")
+        self.assertEqual(self.window.sensor_runtime_labels["tactile"].text(), "● 本次仿真未提供")
+        self.assertEqual(self.window.sim_sensor_status_labels["camera_head"].text(), "● 已启动")
+        self.assertEqual(self.window.sim_sensor_status_labels["camera_left"].text(), "● 未启用")
+
+        with patch.object(self.window, "_simulation_runtime_active", return_value=False):
+            self.window._refresh_sensor_runtime_statuses(write_log=False)
+        self.assertEqual(self.window.sensor_runtime_labels["camera"].text(), "● 环境未启动")
+        self.assertEqual(self.window.sim_sensor_status_labels["camera_head"].text(), "● 未启动")
+        self.assertEqual(self.window.sim_sensor_status_labels["camera_left"].text(), "● 未启用")
+
+    # NOTE(refactor 2026-10 + 10-10 远程预览): configured Arena cameras offer the
+    # UDP preview control whenever the runtime is visible: local via the 24105
+    # probe, remote via the GUI-launched simulation runner. Remote before launch
+    # stays disabled with an explanatory tooltip.
+    def test_arena_camera_preview_requires_runtime_and_enabled_camera(self):
+        self.window.btn_runtime_mode_sim.click()
+        self.window._set_page(PAGE_SENSORS)
+        with patch.object(self.window, "_simulation_runtime_active", return_value=True):
+            self.window._refresh_simulation_sensor_controls()
+        preview = self.window.sim_camera_controls["head"]["preview"]
+        self.assertTrue(preview.isEnabled())
+
+        self.window.sim_camera_controls["head"]["enabled"].setChecked(False)
+        self.window._refresh_simulation_sensor_controls()
+        self.assertFalse(preview.isEnabled())
+
+        self.window.sim_camera_controls["head"]["enabled"].setChecked(True)
+        self.window.simulation_target_combo.setCurrentIndex(
+            self.window.simulation_target_combo.findData("workstation-6000ada")
+        )
+        self.window._refresh_simulation_sensor_controls()
+        # 远程仿真未运行（runner 未启动）→ 禁用并提示先启动仿真
+        self.assertFalse(preview.isEnabled())
+        self.assertIn("启动仿真", preview.toolTip())
+
+        # 远程仿真运行中（runner.is_running=True）→ 「显示」放开
+        self.window.arena_kit_runner.is_running = True
+        try:
+            self.window._refresh_simulation_sensor_controls()
+            self.assertTrue(preview.isEnabled())
+            self.assertEqual(preview.toolTip(), "")
+        finally:
+            self.window.arena_kit_runner.is_running = False
+
     def test_simulation_video_uses_dedicated_runner_and_requires_active_selected_camera(self):
         self.window.btn_runtime_mode_sim.click()
         self.window._set_page(PAGE_SENSORS)
@@ -1432,6 +1570,8 @@ class MainWindowUiTest(unittest.TestCase):
 
     def test_bulk_camera_stop_stops_selected_vr_video_before_destroying_sensor(self):
         self.window.btn_runtime_mode_sim.click()
+        # NOTE(refactor 2026-10): Arena 就绪门控来自运行时探测；测试里固定为活跃。
+        self.window._arena_runtime_probe = SimpleNamespace(is_active=lambda: True)
         self.isaacsim_runner.is_running = True
         self.window._simulation_sensor_ready = True
         self.window._simulation_sensor_states["camera_head"] = "active"
@@ -1473,6 +1613,8 @@ class MainWindowUiTest(unittest.TestCase):
 
     def test_sensor_cleanup_error_offers_destroy_retry_not_duplicate_create(self):
         self.window.btn_runtime_mode_simulation.click()
+        # NOTE(refactor 2026-10): Arena 就绪门控来自运行时探测；测试里固定为活跃。
+        self.window._arena_runtime_probe = SimpleNamespace(is_active=lambda: True)
         self.isaacsim_runner.is_running = True
         self.window._on_isaacsim_state_changed("running")
         self.window._simulation_sensor_ready = True
@@ -1743,12 +1885,16 @@ class MainWindowUiTest(unittest.TestCase):
     def test_local_sensor_api_detects_isaac_sim_started_outside_this_gui(self):
         import io
 
-        response = io.BytesIO(
-            b'{"ready":true,"error":"","sensors":{"camera_head":{"state":"active","active":true}}}'
-        )
-        response.status = 200
+        def _fresh_response(*_args, **_kwargs):
+            # NOTE(refactor 2026-10): 同一代码路径上 Arena 探测可能先吃掉这一个
+            # 响应；每次 urlopen 都发放新的 BytesIO，保证 8086 探测读到完整载荷。
+            fresh = io.BytesIO(
+                b'{"ready":true,"error":"","sensors":{"camera_head":{"state":"active","active":true}}}'
+            )
+            fresh.status = 200
+            return fresh
 
-        with patch("urllib.request.urlopen", return_value=response):
+        with patch("urllib.request.urlopen", side_effect=_fresh_response):
             self.window.btn_runtime_mode_sim.click()
             self.assertEqual(self.window.simulation_target_combo.currentData(), "local")
             self.assertTrue(self.window._isaacsim_launch_is_active())
@@ -1976,6 +2122,97 @@ class MainWindowUiTest(unittest.TestCase):
             # just verify no crash and state stays valid
             self.assertFalse(self.window._single_entry_launch_pending)
 
+    def test_single_entry_stop_button_closes_arena_simulation(self):
+        # NOTE(refactor 2026-10-R4): 「关闭仿真」按钮 = Arena Kit/ROS 运行中即可点；
+        # 点击走 arena_runtime_controller.stop_all()；采集中先弹窗提示保存。
+        self.window.btn_runtime_mode_sim.click()
+        self.window.arena_kit_runner.is_running = True
+        self.window._refresh_simulation_task_buttons()
+        self.assertTrue(self.window.btn_single_entry_session_stop.isEnabled())
+        self.assertFalse(self.window.btn_single_entry_session_start.isEnabled())
+
+        self.window._arena_capture_status = {}
+        with patch.object(
+            self.window.arena_runtime_controller, "stop_all"
+        ) as stop_all:
+            self.window._on_single_entry_session_stop()
+        stop_all.assert_called_once_with()
+        self.assertIn("关闭仿真", self.window.single_entry_session_status.text())
+
+        self.window._arena_capture_status = {"recording": True}
+        with (
+            patch("openflex_gui.main_window.QMessageBox.warning") as warning,
+            patch.object(
+                self.window.arena_runtime_controller, "stop_all"
+            ) as stop_all_blocked,
+        ):
+            self.window._on_single_entry_session_stop()
+        stop_all_blocked.assert_not_called()
+        self.assertTrue(warning.called)
+
+        self.window.arena_kit_runner.is_running = False
+        self.window._refresh_simulation_task_buttons()
+        self.assertFalse(self.window.btn_single_entry_session_stop.isEnabled())
+
+    def test_single_entry_teleop_checkbox_and_simulated_vr_option_are_exposed(self):
+        # NOTE(refactor 2026-10-R5): 遥操作=复选框开关（默认勾选，位于环境启动卡内）；
+        # 「模拟 VR」下拉项可见可选（自驱动，无需人工操作头显）。
+        self.window.btn_runtime_mode_sim.click()
+        checkbox = self.window.simulation_optional_teleop
+        self.assertTrue(checkbox.isChecked())
+        self.assertEqual(checkbox.text(), '启动遥操作')
+        self.assertTrue(
+            self.window.single_entry_session_controls.isAncestorOf(checkbox)
+        )
+        combo = self.window.single_entry_teleop_combo
+        index = combo.findData('simulated_vr')
+        self.assertGreaterEqual(index, 0)
+        self.assertEqual(combo.itemText(index), '模拟 VR')
+        self.assertFalse(combo.view().isRowHidden(index))
+        # 环境启动卡底部提示行：空文本自动隐藏（不再有「未启动 · …」占位行）
+        status = self.window.single_entry_session_status
+        status.setText('')
+        self.assertTrue(status.isHidden())
+        status.setText('测试状态')
+        self.assertFalse(status.isHidden())
+        status.setText('')
+
+    def test_arena_start_applies_teleop_checkbox_and_simulated_vr_input(self):
+        # NOTE(refactor 2026-10-R5): 启动仿真三态——vr→relay+外部 Pico；
+        # 模拟 VR→synthetic（Kit 自动生成指令）；遥操作不勾选→两者皆关（场景静置）。
+        self.window.btn_runtime_mode_sim.click()
+        combo = self.window.single_entry_teleop_combo
+        checkbox = self.window.simulation_optional_teleop
+
+        def start_kwargs():
+            with patch.object(
+                self.window.arena_runtime_controller, "start_all"
+            ) as start_all:
+                self.window._on_arena_start_all()
+            start_all.assert_called_once()
+            return start_all.call_args
+
+        combo.setCurrentIndex(combo.findData('vr'))
+        checkbox.setChecked(True)
+        call = start_kwargs()
+        self.assertTrue(call.kwargs['enable_vr_udp'])
+        self.assertFalse(call.kwargs['synthetic_vr'])
+
+        combo.setCurrentIndex(combo.findData('simulated_vr'))
+        call = start_kwargs()
+        self.assertFalse(call.kwargs['enable_vr_udp'])
+        self.assertTrue(call.kwargs['synthetic_vr'])
+
+        self.window.arena_control_panel.arena_vr_udp_optional_check.setChecked(False)
+        checkbox.setChecked(False)
+        combo.setCurrentIndex(combo.findData('vr'))
+        call = start_kwargs()
+        self.assertFalse(call.kwargs['enable_vr_udp'])
+        self.assertFalse(call.kwargs['synthetic_vr'])
+        self.assertFalse(
+            self.window.arena_control_panel.arena_vr_udp_optional_check.isChecked()
+        )
+
     def test_remote_arena_capture_accepts_only_hdf5_paths_under_the_configured_root(self):
         self.window.btn_runtime_mode_sim.click()
         # NOTE(refactor 2026-10): Arena is now the only backend; no button selection needed
@@ -2121,7 +2358,8 @@ class MainWindowUiTest(unittest.TestCase):
         self.assertIsNone(self.window.findChild(QGroupBox, "simulationBackendSelector"))
         self.assertTrue(self.window.simulation_launch_card.isHidden())
         self.assertTrue(self.window.arena_control_panel.isHidden())
-        self.assertEqual(self.window.btn_single_entry_session_start.text(), "启动采集环境")
+        # NOTE(refactor 2026-10-R4): 按钮更名「启动采集环境 → 启动仿真」。
+        self.assertEqual(self.window.btn_single_entry_session_start.text(), "启动仿真")
         self.assertTrue(self.window.page_stack.widget(PAGE_DATA_COLLECTION).isAncestorOf(
             self.window.btn_single_entry_session_start
         ))
@@ -3568,6 +3806,9 @@ class MainWindowUiTest(unittest.TestCase):
             CameraPreviewBridge._decode_image_message(message)
 
     def test_simulation_camera_preview_survives_sensor_status_refresh(self):
+        # NOTE(refactor 2026-10): 本用例覆盖经典 ROS 订阅桥路径；Arena 预览走
+        # UDP 接收器，另有专用用例与 E2E 覆盖。
+        self.window.simulation_backend = "isaacsim"
         self.window.btn_runtime_mode_simulation.click()
         self.window.isaacsim_runner.is_running = True
         self.window._simulation_sensor_ready = True
@@ -3613,6 +3854,8 @@ class MainWindowUiTest(unittest.TestCase):
         )
 
     def test_simulation_camera_preview_timeout_explains_missing_ros_frames(self):
+        # NOTE(refactor 2026-10): 经典 ROS 订阅桥路径用例（Arena 预览不走 ROS 话题）。
+        self.window.simulation_backend = "isaacsim"
         self.window.btn_runtime_mode_simulation.click()
         self.window.isaacsim_runner.is_running = True
         self.window._simulation_sensor_ready = True
@@ -3683,6 +3926,8 @@ class MainWindowUiTest(unittest.TestCase):
         self.assertEqual(subprocess_environment["XAUTHORITY"], xauthority)
 
     def test_changing_ros_domain_restarts_an_active_simulation_camera_subscription(self):
+        # NOTE(refactor 2026-10): 经典 ROS 订阅桥路径用例（Arena 预览不走 ROS 话题）。
+        self.window.simulation_backend = "isaacsim"
         self.window.btn_runtime_mode_sim.click()
         self.window.isaacsim_runner.is_running = True
         self.window.isaacsim_runner.operation = "launch"

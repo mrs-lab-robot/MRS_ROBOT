@@ -171,9 +171,25 @@ class SceneArenaMixin:
     def _arena_synthetic_input(self) -> bool:
         return self._arena_input_mode() in self._SIMULATED_INPUT_VALUES
 
+    def _arena_teleop_enabled(self) -> bool:
+        """Return whether teleop should be enabled (checkbox state; defaults to True if not present)."""
+        if hasattr(self, 'simulation_optional_teleop'):
+            return self.simulation_optional_teleop.isChecked()
+        return True
+
+
+    def _reload_simulation_profiles_from_disk(self):
+        """启动前重读机器配置文件：GUI 运行期间被外部编辑的 YAML 启动即生效。"""
+        try:
+            self.simulation_targets = self.simulation_profile_store.load()
+        except (OSError, ValueError) as exc:
+            self._append_simulation_log(f'[Arena] 机器配置重读失败，沿用当前内存配置：{exc}')
+
 
     def _on_arena_start_all(self):
-        external_input = self._arena_external_input()
+        self._reload_simulation_profiles_from_disk()
+        teleop_enabled = self._arena_teleop_enabled()
+        external_input = self._arena_external_input() and teleop_enabled
         if external_input:
             blocker = QSignalBlocker(self.arena_control_panel.arena_vr_udp_optional_check)
             self.arena_control_panel.arena_vr_udp_optional_check.setChecked(True)
@@ -181,10 +197,11 @@ class SceneArenaMixin:
         self.arena_runtime_controller.start_all(
             self._arena_start_block_reason(),
             enable_vr_udp=(
-                self.arena_control_panel.arena_vr_udp_optional_check.isChecked()
-                or external_input
+                (self.arena_control_panel.arena_vr_udp_optional_check.isChecked()
+                 or external_input)
+                and teleop_enabled
             ),
-            synthetic_vr=not external_input,
+            synthetic_vr=teleop_enabled and not external_input,
         )
         if self.arena_kit_runner.is_running:
             self._arena_running_selection = self._arena_capture_current_selection()
@@ -330,10 +347,11 @@ class SceneArenaMixin:
             self._request_arena_capture_restart('Arena 相机配置/采集频率已更改')
 
 
-    def _on_arena_vr_input_source_changed(self, _index: int):
+    def _on_arena_vr_input_source_changed(self, _index: int | None = None):
         if not hasattr(self, 'arena_control_panel'):
             return
-        external = self._arena_external_input()
+        teleop_enabled = self._arena_teleop_enabled()
+        external = self._arena_external_input() and teleop_enabled
         bridge_check = self.arena_control_panel.arena_vr_udp_optional_check
         blocker = QSignalBlocker(bridge_check)
         bridge_check.setChecked(external)
@@ -341,8 +359,17 @@ class SceneArenaMixin:
         if not self.arena_kit_runner.is_running:
             bridge_check.setEnabled(external)
             return
+        if self._arena_restart_pending:
+            return
+        # toggled 传 bool、combo 传 int（bool 是 int 子类，按类型区分信号源）
+        is_checkbox_signal = isinstance(_index, bool)
+        reason = (
+            '遥操作开关已更改（启用/禁用）'
+            if is_checkbox_signal
+            else 'VR 输入来源已更改（模拟 VR / 外部 Pico / GUI 键盘）'
+        )
         self._request_arena_capture_restart(
-            'VR 输入来源已更改（模拟 VR / 外部 Pico）',
+            reason,
             require_vr_udp=external,
         )
 
@@ -682,16 +709,20 @@ class SceneArenaMixin:
 
 
     def _on_arena_start_kit(self):
+        self._reload_simulation_profiles_from_disk()
         reason = self._arena_start_block_reason()
         if reason:
             self._append_simulation_log(f'[Arena] {reason}')
             return
-        external_input = self._arena_external_input()
+        teleop_enabled = self._arena_teleop_enabled()
+        external_input = self._arena_external_input() and teleop_enabled
         if external_input:
             blocker = QSignalBlocker(self.arena_control_panel.arena_vr_udp_optional_check)
             self.arena_control_panel.arena_vr_udp_optional_check.setChecked(True)
             del blocker
-        self.arena_runtime_controller.start_kit(synthetic_vr=not external_input)
+        self.arena_runtime_controller.start_kit(
+            synthetic_vr=teleop_enabled and not external_input
+        )
         if self.arena_kit_runner.is_running:
             self._arena_running_selection = self._arena_capture_current_selection()
 
@@ -711,6 +742,7 @@ class SceneArenaMixin:
 
 
     def _on_arena_start_ros(self):
+        self._reload_simulation_profiles_from_disk()
         reason = self._arena_start_block_reason()
         if reason:
             self._append_simulation_log(f'[Arena] {reason}')
@@ -778,7 +810,9 @@ class SceneArenaMixin:
         self.arena_runtime_controller.start_all(
             self._arena_start_block_reason(),
             enable_vr_udp=self._arena_restart_enable_vr_udp,
-            synthetic_vr=self._arena_synthetic_input(),
+            synthetic_vr=(
+                self._arena_teleop_enabled() and self._arena_synthetic_input()
+            ),
         )
         if self.arena_kit_runner.is_running:
             self._arena_running_selection = self._arena_capture_current_selection()

@@ -30,7 +30,8 @@ from .helpers import (
 )
 from .constants import (
     WORKSPACE_DIR, CAMERA_CONFIG, TACTILE_CONFIG, TACTILE_DRIVER_CONFIG,
-    PAGE_DATA_COLLECTION, PAGE_SENSORS, PAGE_INFERENCE, SRC_DIR
+    PAGE_DATA_COLLECTION, PAGE_SENSORS, PAGE_INFERENCE, SRC_DIR,
+    ARENA_BACKEND,
 )
 from .runtime_modes import SIM_MODE
 
@@ -469,6 +470,76 @@ class SensorMixin:
 
     def _refresh_sensor_runtime_statuses(self, write_log: bool = True, topics: set[str] | None = None):
         if self.runtime_mode == 'sim':
+            if self.simulation_backend == ARENA_BACKEND:
+                # NOTE(2026-10 收尾): 真机页先于仿真页构建，构建期的刷新调用
+                # 不能触碰尚未创建的仿真控件（否则构造 AttributeError）。
+                if not (
+                    hasattr(self, 'sim_camera_controls')
+                    and hasattr(self, 'sim_radar_status')
+                    and hasattr(self, 'sim_tactile_enabled')
+                ):
+                    return
+                active = self._arena_runtime_visible()
+                enabled_cameras = sum(
+                    controls['enabled'].isChecked()
+                    for controls in self.sim_camera_controls.values()
+                )
+                camera_status = (
+                    f'● {enabled_cameras}/4 已启动' if active else '● 环境未启动'
+                )
+                summary = {
+                    'camera': camera_status,
+                    'video': (
+                        '● 图传运行中' if self.simulation_video_runner.is_running else
+                        '● 可选图传' if active and enabled_cameras else '● 未启动'
+                    ),
+                    'lidar': '● 本次仿真未提供',
+                    'fast_lio': (
+                        '● FAST-LIO 运行中'
+                        if self.simulation_localization_runner.is_running else
+                        '● 未启动' if active else '● 环境未启动'
+                    ),
+                    'tactile': (
+                        '● 未启用' if not self.sim_tactile_enabled.isChecked()
+                        else '● 本次仿真未提供'
+                    ),
+                }
+                for key, text in summary.items():
+                    label = self.sensor_runtime_labels[key]
+                    label.setText(text)
+                    ready = text in {'● 图传运行中', '● 可选图传', '● FAST-LIO 运行中'}
+                    label.setProperty('state', 'ready' if ready else 'missing')
+                    label.setStyleSheet(
+                        'color: #2f80ed;' if ready else 'color: #9aa4b2;'
+                    )
+
+                for key, controls in self.sim_camera_controls.items():
+                    enabled = controls['enabled'].isChecked()
+                    text = (
+                        '● 已启动' if active and enabled else
+                        '● 未启用' if not enabled else '● 未启动'
+                    )
+                    status = controls['status']
+                    status.setText(text)
+                    ready = text == '● 已启动'
+                    status.setProperty('state', 'ready' if ready else 'missing')
+                    status.setStyleSheet(
+                        'color: #2f80ed;' if ready else 'color: #9aa4b2;'
+                    )
+                self.sim_radar_status.setText('● 本次仿真未提供')
+                self.sim_radar_status.setProperty('state', 'missing')
+                self.sim_radar_status.setStyleSheet('color: #9aa4b2;')
+                self.sim_tactile_status.setText(summary['tactile'])
+                self.sim_tactile_status.setProperty(
+                    'state', 'missing'
+                )
+                self.sim_tactile_status.setStyleSheet('color: #9aa4b2;')
+                if write_log:
+                    self._append_simulation_sensor_log(
+                        f'仿真传感状态：相机 {summary["camera"][2:]}，'
+                        f'{summary["lidar"][2:]}，定位 {summary["fast_lio"][2:]}'
+                    )
+                return
             camera_ids = ('camera_head', 'camera_left', 'camera_right', 'camera_base')
             active_cameras = sum(
                 self._simulation_sensor_states.get(sensor_id) == 'active'
@@ -795,6 +866,7 @@ class SensorMixin:
         if self.runtime_mode == SIM_MODE:
             self._refresh_simulation_sensor_controls()
             self._refresh_simulation_video_controls()
+            self._sync_preview_bridge()
             return
         controls = self.camera_controls[key]
         controls['video'].setEnabled(enabled and not self._process_running(self._proc_video))
@@ -859,8 +931,14 @@ class SensorMixin:
         if self.page_stack.currentIndex() != PAGE_SENSORS:
             self._preview_display_timer.stop()
             self._camera_preview_bridge.stop()
+            self._stop_arena_camera_preview()
             return
         if self.runtime_mode == 'sim':
+            if self.simulation_backend == ARENA_BACKEND:
+                self._preview_display_timer.stop()
+                self._camera_preview_bridge.stop()
+                self._sync_arena_camera_preview()
+                return
             sim_preview_checks = getattr(self, 'sim_sensor_preview_checks', {})
             sim_preview_labels = getattr(self, 'sim_sensor_preview_labels', {})
             sim_topics = getattr(self, 'sim_sensor_topics', {})
@@ -905,6 +983,7 @@ class SensorMixin:
                             timer.start()
                         label.setText('等待 ROS 2 图像…')
         else:
+            self._stop_arena_camera_preview()
             self._camera_preview_bridge.set_localhost_only(None)
             if camera_topics is None:
                 camera_topics = {
@@ -957,10 +1036,20 @@ class SensorMixin:
                 label.size(), Qt.KeepAspectRatio, Qt.SmoothTransformation
             ))
             if first_frame:
-                self._append_simulation_sensor_log(
-                    f'已收到图像：{self.sim_sensor_topics.get(key, key)} '
-                    f'({image.width()}×{image.height()})'
-                )
+                if self.simulation_backend == ARENA_BACKEND:
+                    camera_names = {
+                        'camera_head': '头部相机', 'camera_left': '左手相机',
+                        'camera_right': '右手相机', 'camera_base': '底盘相机',
+                    }
+                    self._append_simulation_sensor_log(
+                        f'已收到画面：{camera_names.get(key, key)} '
+                        f'({image.width()}x{image.height()})'
+                    )
+                else:
+                    self._append_simulation_sensor_log(
+                        f'已收到图像：{self.sim_sensor_topics.get(key, key)} '
+                        f'({image.width()}×{image.height()})'
+                    )
             return
         label = self.camera_preview_labels.get(key)
         if label is None or not self.camera_controls[key]['preview'].isChecked():
