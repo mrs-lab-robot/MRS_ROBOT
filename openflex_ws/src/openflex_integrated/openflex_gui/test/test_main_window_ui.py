@@ -3750,6 +3750,17 @@ class MainWindowUiTest(unittest.TestCase):
 
         init.assert_called_once_with(args=[], context=context, domain_id=37)
 
+    def test_sensor_bridges_reuse_the_shared_tested_rclpy_context_initializer(self):
+        # 回归防线：sensor_bridges 曾携带调用 rclpy.InitOptions（不存在的 API）
+        # 的私有副本，导致传感/采集页的频率检测桥启动即报错。
+        import openflex_gui.sensor_bridges as sensor_bridges_module
+        import openflex_gui.utils as utils_module
+
+        self.assertIs(
+            sensor_bridges_module._initialize_rclpy_context,
+            utils_module.initialize_rclpy_context,
+        )
+
     def test_camera_preview_bridge_keeps_worker_for_unchanged_topics(self):
         bridge = CameraPreviewBridge(19)
         release_worker = threading.Event()

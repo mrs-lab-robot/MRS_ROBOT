@@ -15,6 +15,10 @@ from collections import deque
 from PySide6.QtCore import QObject, Signal
 from PySide6.QtGui import QImage
 
+# 共用 utils 中带单测的唯一实现，勿在本模块重建私有副本：
+# 旧副本调用了并不存在的 rclpy.InitOptions，导致传感器频率检测等桥在启动时立刻报错。
+from .utils import initialize_rclpy_context as _initialize_rclpy_context
+
 
 def _parse_ros_domain_id(value) -> int:
     """Parse and clamp ROS_DOMAIN_ID to [0, 232]."""
@@ -23,22 +27,6 @@ def _parse_ros_domain_id(value) -> int:
     except (TypeError, ValueError):
         domain_id = 0
     return max(0, min(232, domain_id))
-
-
-def _initialize_rclpy_context(rclpy, context, domain_id, *, localhost_only=None):
-    """Initialize an isolated rclpy context with explicit domain and DDS isolation."""
-    init_options = rclpy.InitOptions(context=context)
-    init_options.domain_id = domain_id
-    if localhost_only is not None:
-        init_options.use_global_arguments = False
-        if localhost_only:
-            context.init(
-                args=['--ros-args', '-p', 'use_sim_time:=false'],
-                initialize_logging=False,
-                domain_id=domain_id,
-            )
-            return
-    context.init(initialize_logging=False, domain_id=domain_id)
 
 
 class CameraPreviewBridge(QObject):
