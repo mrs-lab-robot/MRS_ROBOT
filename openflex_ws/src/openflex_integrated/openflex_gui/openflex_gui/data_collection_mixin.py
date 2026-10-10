@@ -466,8 +466,8 @@ class DataCollectionMixin:
             if self.simulation_inference_runner.is_running:
                 self.data_collection_status.setText('请先停止当前仿真推理任务。')
                 return
-            source = self.simulation_vr_input_source_combo.currentData()
-            if source == 'simulated':
+            source = self._arena_input_mode()
+            if source == 'simulated_vr':
                 if self.simulation_vr_runner.is_running:
                     if self._simulation_vr_input_mode != 'simulated':
                         self.data_collection_status.setText(

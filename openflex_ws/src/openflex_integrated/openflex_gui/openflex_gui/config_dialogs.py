@@ -203,7 +203,7 @@ class SimulationMachineConfigDialog(QDialog):
         self.lerobot_pythonpath_edit.setText(str(profile.get('lerobot_pythonpath', '')))
         self.display_edit.setText(str(profile.get('display', ':0')))
         self.arena_repo_edit.setText(
-            str(profile.get('repo_root', '') or profile.get('arena_repo_root', ''))
+            str(profile.get('arena_repo_root', '') or profile.get('repo_root', ''))
         )
         self.arena_python_edit.setText(
             str(profile.get('isaac_lab_python', '') or profile.get('arena_python_path', ''))

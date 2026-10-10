@@ -48,7 +48,7 @@ class SensorMixin:
         self._set_sensor_page_aliases(is_simulation)
         if is_simulation:
             self.btn_simulation_sensor_refresh.setVisible(True)
-            self.sim_sensor_core_status.setVisible(True)
+            self.sim_sensor_core_status.setVisible(False)
             self._refresh_simulation_sensor_controls()
             return
 
@@ -500,11 +500,7 @@ class SensorMixin:
                     ) else '● 未启动'
                 ),
                 'tactile': (
-                    '● 已配置' if getattr(
-                        getattr(self, 'sim_tactile_enabled', None),
-                        'isChecked',
-                        lambda: False,
-                    )()
+                    '● 等待仿真接口' if not self._simulation_sensor_ready
                     else '● 未启用'
                 ),
             }

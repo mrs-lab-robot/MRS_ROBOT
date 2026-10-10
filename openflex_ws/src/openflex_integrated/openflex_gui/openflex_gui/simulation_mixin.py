@@ -93,17 +93,8 @@ class SimulationMixin:
             arena_panel.configuration_panel.setVisible(is_arena)
             arena_panel.launch_panel.setVisible(is_arena)
             arena_panel.selection_panel.setVisible(is_arena)
-            arena_panel.sensor_panel.setVisible(is_arena)
         if hasattr(self, 'arena_capture_card'):
             self.arena_capture_card.setVisible(is_arena)
-        if hasattr(self, 'data_config_card'):
-            self.data_config_card.setVisible(not is_simulation)
-        if hasattr(self, 'data_collection_controls_card'):
-            self.data_collection_controls_card.setVisible(not is_simulation)
-        if hasattr(self, 'sensor_content_container'):
-            self.sensor_content_container.setVisible(True)
-        if hasattr(self, 'arena_sensor_panel'):
-            self.arena_sensor_panel.setVisible(is_arena)
         if hasattr(self, 'scene_task_classic_card'):
             self.scene_task_classic_card.setVisible(not (is_simulation and self.simulation_backend == ARENA_BACKEND))
         for widget in (
@@ -111,7 +102,7 @@ class SimulationMixin:
             getattr(self, 'single_entry_session_controls', None),
         ):
             if widget is not None:
-                widget.setVisible(is_simulation and not is_arena)
+                widget.setVisible(is_simulation)
         if hasattr(self, 'data_collection_subtitle'):
             self.data_collection_subtitle.setText(
                 'Arena 采集直接使用 OpenFlex task registry 或 Arena 场景 YAML；Episode 保存为 HDF5，'
@@ -290,9 +281,15 @@ class SimulationMixin:
         self.sim_physics_spin.setObjectName('simulationPhysicsHz')
         self.sim_physics_spin.setRange(1, 500)
         self.sim_physics_spin.setValue(120)
-        self.sim_headless_check = QCheckBox('无界面运行')
+        self.sim_headless_check = QCheckBox('Headless')
         self.sim_headless_check.setObjectName('simulationHeadless')
         self.sim_headless_check.setChecked(True)
+        self.sim_webrtc_check = QCheckBox('启动 WebRTC')
+        self.sim_webrtc_check.setObjectName('simulationWebrtc')
+        # WebRTC livestream only exists in the headless launch path.
+        self.sim_webrtc_check.toggled.connect(
+            lambda checked: self.sim_headless_check.setChecked(True) if checked else None
+        )
         self.simulation_rviz_optional_check = QCheckBox('启动采集环境后启动 RViz')
         self.simulation_rviz_optional_check.setObjectName('simulationOptionalRviz')
         self.simulation_rviz_optional_check.setToolTip(
@@ -303,7 +300,12 @@ class SimulationMixin:
         options_form.addRow('渲染频率（Hz）', self.sim_render_spin)
         options_form.addRow('物理频率（Hz）', self.sim_physics_spin)
         options_form.addRow('环境控制频率（Hz）', self.sim_control_spin)
-        options_form.addRow('显示模式', self.sim_headless_check)
+        display_mode_row = QHBoxLayout()
+        display_mode_row.setContentsMargins(0, 0, 0, 0)
+        display_mode_row.addWidget(self.sim_headless_check)
+        display_mode_row.addWidget(self.sim_webrtc_check)
+        display_mode_row.addStretch()
+        options_form.addRow('显示模式', display_mode_row)
         options_form.addRow('运行时辅助服务', self.simulation_rviz_optional_check)
         root.addWidget(options)
 
@@ -958,7 +960,8 @@ class SimulationMixin:
                 self.sim_tactile_enabled.setEnabled(not task_busy and not batch_busy)
                 self.sim_tactile_profile.setEnabled(not task_busy and not batch_busy)
                 self.sim_tactile_status.setText(
-                    '● 已配置' if tactile_enabled else '● 未启用'
+                    '● 等待仿真接口' if not self._simulation_sensor_ready
+                    else '● 未启用'
                 )
         self.btn_simulation_sensor_refresh.setEnabled(active and not request_busy)
         if self.runtime_mode == 'sim':
@@ -1443,7 +1446,7 @@ class SimulationMixin:
             getattr(self, 'single_entry_session_controls', None),
         ):
             if widget is not None:
-                widget.setVisible(simulation_mode and not arena_mode)
+                widget.setVisible(simulation_mode)
         arena_debug_toggle = getattr(self, 'arena_debug_tools_toggle', None)
         if arena_debug_toggle is not None:
             arena_debug_toggle.setVisible(False)
@@ -1579,7 +1582,6 @@ class SimulationMixin:
             if self._arena_restart_pending:
                 self.arena_control_panel.scene_combo.setEnabled(False)
                 self.arena_control_panel.task_combo.setEnabled(False)
-                self.arena_control_panel.camera_stream_check.setEnabled(False)
             self.arena_control_panel.set_classic_import_availability(
                 simulation_active
                 and not task_busy
@@ -2053,8 +2055,9 @@ class SimulationMixin:
             self.btn_data_collection_start.setEnabled(False)
             return False
         self.data_config_card.setEnabled(False)
+        # NOTE(refactor 2026-10): 旧 VR 输入下拉已并入统一遥操作选择器。
         source_label = (
-            '模拟 VR 输入' if self.simulation_vr_input_source_combo.currentData() == 'simulated'
+            '模拟 VR 输入' if self._arena_synthetic_input()
             else 'Pico VR 位姿/动作流'
         )
         self.data_collection_status.setText(
@@ -2094,9 +2097,7 @@ class SimulationMixin:
         self._set_data_condition_state(
             'tactile', passed if tactile_selected else None
         )
-        simulated_input = (
-            self.simulation_vr_input_source_combo.currentData() == 'simulated'
-        )
+        simulated_input = self._arena_synthetic_input()
         if passed and simulated_input:
             status = '仿真采集检查通过。模拟 VR 已就绪；开始后会通过 Isaac 遥操作链路持续生成动作，无需连接头显。'
         elif passed:

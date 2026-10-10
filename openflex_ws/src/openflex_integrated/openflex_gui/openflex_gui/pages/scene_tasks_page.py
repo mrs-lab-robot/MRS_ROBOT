@@ -4,6 +4,7 @@ from __future__ import annotations
 from ..main_window import (
     QCheckBox,
     QComboBox,
+    QDoubleSpinBox,
     QGridLayout,
     QHBoxLayout,
     QLabel,
@@ -37,11 +38,16 @@ def build(self) -> QWidget:
     selection_card, selection_layout = card('sceneTaskSelectionCard')
     selection_layout.addWidget(card_title('场景与任务'))
 
-    # Arena 目录统计（动态从 catalog 获取）
-    self.arena_catalog_stats_label = QLabel()
-    self.arena_catalog_stats_label.setObjectName('arenaCatalogStats')
-    self.arena_catalog_stats_label.setWordWrap(False)
-    selection_layout.addWidget(self.arena_catalog_stats_label)
+    # 本体行（新增）
+    embodiment_row = QHBoxLayout()
+    embodiment_row.setSpacing(12)
+    embodiment_row.addWidget(QLabel('本体'))
+    self.embodiment_combo_page2 = QComboBox()
+    self.embodiment_combo_page2.setObjectName('sceneTaskPageEmbodimentCombo')
+    self.embodiment_combo_page2.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+    self.embodiment_combo_page2.setMinimumContentsLength(12)
+    embodiment_row.addWidget(self.embodiment_combo_page2, 1)
+    selection_layout.addLayout(embodiment_row)
 
     # 场景行：标签 + 下拉 + 刷新按钮
     scene_row = QHBoxLayout()
@@ -54,7 +60,6 @@ def build(self) -> QWidget:
     scene_row.addWidget(self.scene_combo_page2, 1)
     self.btn_scene_refresh = self._button('刷新', 'secondary')
     self.btn_scene_refresh.setObjectName('sceneTaskPageRefreshButton')
-    scene_row.addWidget(self.btn_scene_refresh)
     selection_layout.addLayout(scene_row)
 
     # 任务行
@@ -72,7 +77,12 @@ def build(self) -> QWidget:
     self.scene_task_summary_label = QLabel()
     self.scene_task_summary_label.setObjectName('sceneTaskSummary')
     self.scene_task_summary_label.setWordWrap(True)
-    selection_layout.addWidget(self.scene_task_summary_label)
+    summary_row = QHBoxLayout()
+    summary_row.setContentsMargins(0, 0, 0, 0)
+    summary_row.setSpacing(8)
+    summary_row.addWidget(self.scene_task_summary_label, 1)
+    summary_row.addWidget(self.btn_scene_refresh)
+    selection_layout.addLayout(summary_row)
 
     # 详情折叠按钮 + 详情区域
     self.btn_scene_task_details = self._button('显示详情', 'text')
@@ -150,19 +160,90 @@ def build(self) -> QWidget:
 
 def _init_scene_task_page_sync(self):
     """Initialize scene/task page synchronization with arena_control_panel."""
-    # 同步下拉框
+    # 收集所有本体
+    def _populate_embodiments():
+        self.embodiment_combo_page2.blockSignals(True)
+        self.embodiment_combo_page2.clear()
+
+        catalog = self.arena_control_panel._arena_catalog
+        if not catalog:
+            self.embodiment_combo_page2.blockSignals(False)
+            return
+
+        # 收集所有独特的 source_embodiment（来自场景和任务）
+        embodiments_set = set()
+        for scene in catalog.scenes.values():
+            if scene.source_embodiment:
+                embodiments_set.add(scene.source_embodiment)
+        for task in catalog.tasks.values():
+            if task.source_embodiment:
+                embodiments_set.add(task.source_embodiment)
+
+        # 添加可用本体（按优先级排序）
+        embodiments_order = []
+        if "openflex" in embodiments_set:
+            embodiments_order.append("openflex")
+        if "droid_abs_joint_pos" in embodiments_set:
+            embodiments_order.append("droid_abs_joint_pos")
+
+        # 添加到下拉框
+        for emb in embodiments_order:
+            if emb == "openflex":
+                self.embodiment_combo_page2.addItem("OpenFlex", "openflex")
+            elif emb == "droid_abs_joint_pos":
+                self.embodiment_combo_page2.addItem("Droid · 兼容替换为 OpenFlex", "droid_abs_joint_pos")
+
+        # 添加未来支持的本体（置灰）
+        future_embodiments = [
+            ("Franka Panda", "franka"),
+            ("Unitree G1", "g1"),
+            ("GR1T2", "gr1t2"),
+        ]
+        for name, data in future_embodiments:
+            idx = self.embodiment_combo_page2.count()
+            self.embodiment_combo_page2.addItem(name, data)
+            # 获取model以设置禁用状态
+            model = self.embodiment_combo_page2.model()
+            item = model.item(idx)
+            if item:
+                item.setEnabled(False)
+
+        # 默认选 OpenFlex
+        idx = self.embodiment_combo_page2.findData("openflex")
+        if idx >= 0:
+            self.embodiment_combo_page2.setCurrentIndex(idx)
+
+        self.embodiment_combo_page2.blockSignals(False)
+
+    # 同步场景下拉框（按选中本体过滤）
     def sync_scene_combo():
         self.scene_combo_page2.blockSignals(True)
         self.scene_combo_page2.clear()
-        for i in range(self.arena_control_panel.scene_combo.count()):
-            text = self.arena_control_panel.scene_combo.itemText(i)
-            data = self.arena_control_panel.scene_combo.itemData(i)
-            self.scene_combo_page2.addItem(text, data)
+
+        catalog = self.arena_control_panel._arena_catalog
+        current_embodiment = self.embodiment_combo_page2.currentData()
+
+        if catalog:
+            for i in range(self.arena_control_panel.scene_combo.count()):
+                text = self.arena_control_panel.scene_combo.itemText(i)
+                data = self.arena_control_panel.scene_combo.itemData(i)
+                # 过滤：仅显示匹配本体或兼容的场景
+                scene = catalog.scenes.get(data) if data else None
+                if scene and current_embodiment:
+                    # openflex 可以使用 openflex 或 droid_abs_joint_pos（兼容）
+                    if current_embodiment == "openflex":
+                        if scene.source_embodiment not in ("openflex", "droid_abs_joint_pos"):
+                            continue
+                    elif current_embodiment == "droid_abs_joint_pos":
+                        if scene.source_embodiment != "droid_abs_joint_pos":
+                            continue
+                self.scene_combo_page2.addItem(text, data)
+
         current_idx = self.arena_control_panel.scene_combo.currentIndex()
-        self.scene_combo_page2.setCurrentIndex(current_idx)
+        if current_idx >= 0:
+            self.scene_combo_page2.setCurrentIndex(current_idx)
+
         self.scene_combo_page2.blockSignals(False)
-        # 更新统计
-        self._update_arena_catalog_stats()
 
     def sync_task_combo():
         self.task_combo_page2.blockSignals(True)
@@ -175,7 +256,13 @@ def _init_scene_task_page_sync(self):
         self.task_combo_page2.setCurrentIndex(current_idx)
         self.task_combo_page2.blockSignals(False)
 
+    # 本体变更时更新场景下拉
+    def on_embodiment_changed(idx):
+        sync_scene_combo()
+        update_scene_task_ui()
+
     # 双向绑定
+    self.embodiment_combo_page2.currentIndexChanged.connect(on_embodiment_changed)
     self.arena_control_panel.scene_combo.currentIndexChanged.connect(sync_scene_combo)
     self.arena_control_panel.task_combo.currentIndexChanged.connect(sync_task_combo)
     self.scene_combo_page2.currentIndexChanged.connect(
@@ -231,6 +318,7 @@ def _init_scene_task_page_sync(self):
     self.arena_control_panel.catalog_refresh_button.clicked.connect(update_scene_task_ui)
 
     # 初始同步
+    _populate_embodiments()
     sync_scene_combo()
     sync_task_combo()
     sync_seed_mode()
@@ -238,25 +326,7 @@ def _init_scene_task_page_sync(self):
     update_scene_task_ui()
 
     # 隐藏不属于此页的控件
-    self.arena_control_panel.camera_stream_check.setVisible(False)
-    self.arena_control_panel.camera_stream_hz_spin.setVisible(False)
     self.arena_control_panel.episode_count_spin.setVisible(False)
-
-
-def _update_arena_catalog_stats(self):
-    """更新 Arena 目录统计信息。"""
-    catalog = self.arena_control_panel._arena_catalog
-    if catalog is None:
-        self.arena_catalog_stats_label.setText('未加载目录')
-        return
-
-    total_scenes = len(catalog.scenes)
-    total_tasks = len(catalog.tasks)
-    compatible_scenes = sum(1 for s in catalog.scenes.values() if s.openflex_compatible)
-    compatible_tasks = sum(1 for t in catalog.tasks.values() if t.openflex_compatible)
-
-    stats_text = f'{total_scenes} 场景 / {total_tasks} 任务 · OpenFlex {compatible_scenes} / {compatible_tasks}'
-    self.arena_catalog_stats_label.setText(stats_text)
 
 
 def _update_scene_task_summary(self):
@@ -287,7 +357,7 @@ def _update_scene_task_summary(self):
         task_state = "可运行" if task.openflex_compatible else "暂不可运行"
         summary = f'{scene.name} · {task.name} · {task_desc} · {task_state}'
 
-    self.scene_task_summary_label.setText(f'当前：{summary}')
+    self.scene_task_summary_label.setText(f'目标：{summary}')
 
     # 详情
     details = []
@@ -344,9 +414,11 @@ def _update_randomization_options_page2(self):
             widget.setParent(None)  # 立即断开父子关系
             widget.deleteLater()
 
-    # 清空checkbox引用
+    # 清空checkbox引用和强度控制
     if hasattr(self, '_randomization_checkboxes_page2'):
         self._randomization_checkboxes_page2.clear()
+    if hasattr(self, '_randomization_intensity_spins_page2'):
+        self._randomization_intensity_spins_page2.clear()
 
     catalog = self.arena_control_panel._arena_catalog
     if not catalog:
@@ -383,16 +455,20 @@ def _update_randomization_options_page2(self):
     object_layout.addWidget(QLabel('<b>物体</b>'))
     object_has_content = False
 
-    # 光照栏
-    light_card, light_layout = card('randomizationLightColumn')
-    light_layout.addWidget(QLabel('<b>光照</b>'))
-    light_has_content = False
+    # 环境栏（原光照栏）
+    environment_card, environment_layout = card('randomizationEnvironmentColumn')
+    environment_layout.addWidget(QLabel('<b>环境</b>'))
+    environment_has_content = False
 
-    # 机器人栏
-    robot_card, robot_layout = card('randomizationRobotColumn')
-    robot_layout.addWidget(QLabel('<b>机器人</b>'))
+    # 本体栏（原机器人栏）
+    embodiment_card, embodiment_layout = card('randomizationEmbodimentColumn')
+    embodiment_layout.addWidget(QLabel('<b>本体</b>'))
 
-    # 处理物体和光照组
+    # 初始化强度控制字典
+    if not hasattr(self, '_randomization_intensity_spins_page2'):
+        self._randomization_intensity_spins_page2 = {}
+
+    # 处理物体和环境组
     for group in groups:
         # 判断整组是否可用
         group_enabled = has_task
@@ -407,8 +483,8 @@ def _update_randomization_options_page2(self):
             target_layout = object_layout
             object_has_content = True
         elif group.category == "light":
-            target_layout = light_layout
-            light_has_content = True
+            target_layout = environment_layout
+            environment_has_content = True
 
         if target_layout:
             # 对物体栏按物体分小组
@@ -436,6 +512,11 @@ def _update_randomization_options_page2(self):
                         if option_enabled and obj_id not in target_objects:
                             option_enabled = False
 
+                        # 创建checkbox + 强度spin的行
+                        option_row = QHBoxLayout()
+                        option_row.setContentsMargins(0, 0, 0, 0)
+                        option_row.setSpacing(4)
+
                         short_label = self._shorten_randomization_label(option.label, option.range_text)
                         checkbox = QCheckBox(short_label)
                         checkbox.setObjectName(f'randomizationOption_{option.key}')
@@ -446,10 +527,40 @@ def _update_randomization_options_page2(self):
                         if not hasattr(self, '_randomization_checkboxes_page2'):
                             self._randomization_checkboxes_page2 = {}
                         self._randomization_checkboxes_page2[option.key] = checkbox
-                        target_layout.addWidget(checkbox)
+
+                        # 创建强度 spin（0.0-1.0，步进0.1，默认1.0）
+                        intensity_spin = QDoubleSpinBox()
+                        intensity_spin.setObjectName(f'randomizationIntensity_{option.key}')
+                        intensity_spin.setRange(0.0, 1.0)
+                        intensity_spin.setSingleStep(0.1)
+                        intensity_spin.setValue(1.0)
+                        intensity_spin.setDecimals(1)
+                        intensity_spin.setMaximumWidth(60)
+                        intensity_spin.setEnabled(checkbox.isChecked() and option_enabled)
+                        self._randomization_intensity_spins_page2[option.key] = intensity_spin
+
+                        # 连接checkbox和spin的启用状态
+                        def make_intensity_toggle(cb, spin):
+                            def toggle_intensity(checked):
+                                spin.setEnabled(checked and cb.isEnabled())
+                            return toggle_intensity
+
+                        checkbox.stateChanged.connect(make_intensity_toggle(checkbox, intensity_spin))
+
+                        option_row.addWidget(checkbox, 1)
+                        option_row.addWidget(intensity_spin)
+
+                        widget = QWidget()
+                        widget.setLayout(option_row)
+                        target_layout.addWidget(widget)
             else:
                 # 光照组：直接列出选项
                 for option in group.options:
+                    # 创建checkbox + 强度spin的行
+                    option_row = QHBoxLayout()
+                    option_row.setContentsMargins(0, 0, 0, 0)
+                    option_row.setSpacing(4)
+
                     short_label = self._shorten_randomization_label(option.label, option.range_text)
                     checkbox = QCheckBox(short_label)
                     checkbox.setObjectName(f'randomizationOption_{option.key}')
@@ -460,34 +571,64 @@ def _update_randomization_options_page2(self):
                     if not hasattr(self, '_randomization_checkboxes_page2'):
                         self._randomization_checkboxes_page2 = {}
                     self._randomization_checkboxes_page2[option.key] = checkbox
-                    target_layout.addWidget(checkbox)
 
-    # 机器人栏：添加完整子分组（全部置灰）
+                    # 创建强度 spin（0.0-1.0，步进0.1，默认1.0）
+                    intensity_spin = QDoubleSpinBox()
+                    intensity_spin.setObjectName(f'randomizationIntensity_{option.key}')
+                    intensity_spin.setRange(0.0, 1.0)
+                    intensity_spin.setSingleStep(0.1)
+                    intensity_spin.setValue(1.0)
+                    intensity_spin.setDecimals(1)
+                    intensity_spin.setMaximumWidth(60)
+                    intensity_spin.setEnabled(checkbox.isChecked() and group_enabled)
+                    self._randomization_intensity_spins_page2[option.key] = intensity_spin
+
+                    # 连接checkbox和spin的启用状态
+                    def make_intensity_toggle(cb, spin):
+                        def toggle_intensity(checked):
+                            spin.setEnabled(checked and cb.isEnabled())
+                        return toggle_intensity
+
+                    checkbox.stateChanged.connect(make_intensity_toggle(checkbox, intensity_spin))
+
+                    option_row.addWidget(checkbox, 1)
+                    option_row.addWidget(intensity_spin)
+
+                    widget = QWidget()
+                    widget.setLayout(option_row)
+                    target_layout.addWidget(widget)
+
+    # 环境栏：添加置灰占位项（灯光颜色、背景台面）
+    environment_layout.addWidget(QLabel('<small>（未来功能）</small>'))
+    self._add_environment_checkbox(environment_layout, 'env_random_light_color', '灯光颜色', enabled=False)
+    self._add_environment_checkbox(environment_layout, 'env_random_background', '背景台面/材质', enabled=False)
+
+    # 本体栏：添加完整子分组（全部置灰）
     # 底盘位姿
-    robot_layout.addWidget(QLabel('<small>底盘位姿</small>'))
-    self._add_robot_checkbox(robot_layout, 'robot_random_base_xy', 'base XY ±0.05m', enabled=False)
-    self._add_robot_checkbox(robot_layout, 'robot_random_base_yaw', 'base 偏航 [-10°,+10°]', enabled=False)
+    embodiment_layout.addWidget(QLabel('<small>底盘位姿</small>'))
+    self._add_embodiment_checkbox(embodiment_layout, 'robot_random_base_xy', 'base XY ±0.05m', enabled=False)
+    self._add_embodiment_checkbox(embodiment_layout, 'robot_random_base_yaw', 'base 偏航 [-10°,+10°]', enabled=False)
 
     # 关节参数
-    robot_layout.addWidget(QLabel('<small>关节参数</small>'))
-    self._add_robot_checkbox(robot_layout, 'robot_random_joint_init', '初始关节角', enabled=False)
-    self._add_robot_checkbox(robot_layout, 'robot_random_joint_damping', '关节阻尼', enabled=False)
-    self._add_robot_checkbox(robot_layout, 'robot_random_control_gain', '控制增益', enabled=False)
+    embodiment_layout.addWidget(QLabel('<small>关节参数</small>'))
+    self._add_embodiment_checkbox(embodiment_layout, 'robot_random_joint_init', '初始关节角', enabled=False)
+    self._add_embodiment_checkbox(embodiment_layout, 'robot_random_joint_damping', '关节阻尼', enabled=False)
+    self._add_embodiment_checkbox(embodiment_layout, 'robot_random_control_gain', '控制增益', enabled=False)
 
     # 传感器安装
-    robot_layout.addWidget(QLabel('<small>传感器安装</small>'))
-    self._add_robot_checkbox(robot_layout, 'robot_random_head_cam_pose', '头部相机位姿', enabled=False)
-    self._add_robot_checkbox(robot_layout, 'robot_random_wrist_cam_pose', '腕部相机位姿', enabled=False)
+    embodiment_layout.addWidget(QLabel('<small>传感器安装</small>'))
+    self._add_embodiment_checkbox(embodiment_layout, 'robot_random_head_cam_pose', '头部相机位姿', enabled=False)
+    self._add_embodiment_checkbox(embodiment_layout, 'robot_random_wrist_cam_pose', '腕部相机位姿', enabled=False)
 
     # 添加弹性间距
     object_layout.addStretch(1)
-    light_layout.addStretch(1)
-    robot_layout.addStretch(1)
+    environment_layout.addStretch(1)
+    embodiment_layout.addStretch(1)
 
     # 添加三栏到行
     columns_row.addWidget(object_card, 1)
-    columns_row.addWidget(light_card, 1)
-    columns_row.addWidget(robot_card, 1)
+    columns_row.addWidget(environment_card, 1)
+    columns_row.addWidget(embodiment_card, 1)
 
     self.randomization_groups_layout.addWidget(columns_container)
 
@@ -527,14 +668,60 @@ def _get_target_objects_for_task(self, task: 'ArenaTaskProfile') -> set[str]:
     return target_objects
 
 
-def _add_robot_checkbox(self, layout, object_name: str, label: str, enabled: bool = False):
-    """添加机器人随机checkbox（占位用）。"""
+def _add_environment_checkbox(self, layout, object_name: str, label: str, enabled: bool = False):
+    """添加环境随机 checkbox + 强度 spin（占位用，当前整体置灰）。"""
+    row = QHBoxLayout()
+    row.setContentsMargins(0, 0, 0, 0)
+    row.setSpacing(4)
+
     checkbox = QCheckBox(label)
     checkbox.setObjectName(object_name)
     checkbox.setChecked(False)
     checkbox.setEnabled(enabled)
     # 不加入 _randomization_checkboxes_page2，因为这些是占位项，不参与数据收集
-    layout.addWidget(checkbox)
+
+    intensity_spin = QDoubleSpinBox()
+    intensity_spin.setObjectName(object_name + '_intensity')
+    intensity_spin.setRange(0.0, 1.0)
+    intensity_spin.setSingleStep(0.1)
+    intensity_spin.setValue(1.0)
+    intensity_spin.setDecimals(1)
+    intensity_spin.setMaximumWidth(60)
+    intensity_spin.setEnabled(False)
+
+    row.addWidget(checkbox, 1)
+    row.addWidget(intensity_spin)
+    widget = QWidget()
+    widget.setLayout(row)
+    layout.addWidget(widget)
+
+
+def _add_embodiment_checkbox(self, layout, object_name: str, label: str, enabled: bool = False):
+    """添加本体随机 checkbox + 强度 spin（占位用，当前整体置灰）。"""
+    row = QHBoxLayout()
+    row.setContentsMargins(0, 0, 0, 0)
+    row.setSpacing(4)
+
+    checkbox = QCheckBox(label)
+    checkbox.setObjectName(object_name)
+    checkbox.setChecked(False)
+    checkbox.setEnabled(enabled)
+    # 不加入 _randomization_checkboxes_page2，因为这些是占位项，不参与数据收集
+
+    intensity_spin = QDoubleSpinBox()
+    intensity_spin.setObjectName(object_name + '_intensity')
+    intensity_spin.setRange(0.0, 1.0)
+    intensity_spin.setSingleStep(0.1)
+    intensity_spin.setValue(1.0)
+    intensity_spin.setDecimals(1)
+    intensity_spin.setMaximumWidth(60)
+    intensity_spin.setEnabled(False)
+
+    row.addWidget(checkbox, 1)
+    row.addWidget(intensity_spin)
+    widget = QWidget()
+    widget.setLayout(row)
+    layout.addWidget(widget)
 
 
 def _shorten_randomization_label(self, label: str, range_text: str) -> str:
@@ -578,3 +765,96 @@ def _shorten_randomization_label(self, label: str, range_text: str) -> str:
     range_text = range_text.replace(" m", "m").replace("°", "°")
 
     return f"{label} {range_text}"
+
+
+def _get_applied_randomization_config(self) -> dict:
+    """读取当前UI中的随机化配置，应用强度映射到绝对范围。"""
+    config = {}
+
+    if not hasattr(self, '_randomization_checkboxes_page2'):
+        return config
+
+    catalog = self.arena_control_panel._arena_catalog
+    if not catalog:
+        return config
+
+    scene_id = self.scene_combo_page2.currentData()
+    task_id = self.task_combo_page2.currentData()
+
+    # 获取声明的范围
+    declared = self.arena_control_panel._randomization_catalog.for_selection(
+        scene_id=scene_id, task_id=task_id
+    )
+
+    # 物体随机
+    config['objects'] = {}
+    for key, checkbox in self._randomization_checkboxes_page2.items():
+        if not checkbox.isChecked():
+            continue
+
+        # 获取强度
+        intensity = 1.0
+        if hasattr(self, '_randomization_intensity_spins_page2'):
+            spin = self._randomization_intensity_spins_page2.get(key)
+            if spin:
+                intensity = spin.value()
+
+        # 解析 key：object:cube:xy, object:cube:yaw, light:intensity, etc.
+        parts = key.split(':')
+
+        if parts[0] == 'object' and len(parts) >= 3:
+            obj_id = parts[1]
+            param_type = parts[2]  # xy, yaw, z
+
+            if obj_id not in config['objects']:
+                config['objects'][obj_id] = {}
+
+            # 获取声明范围
+            obj_declared = declared.get('objects', {}).get(obj_id, {})
+            range_data = checkbox.property('randomization_data') or {}
+
+            if param_type == 'xy':
+                xy_range = obj_declared.get('position_xy_m') or range_data.get('position_xy_m', [-0.03, 0.03])
+                low, high = xy_range
+                # 按强度缩放
+                scaled_low = low * intensity
+                scaled_high = high * intensity
+                config['objects'][obj_id]['position_xy_m'] = [scaled_low, scaled_high]
+
+            elif param_type == 'yaw':
+                yaw_range = obj_declared.get('yaw_deg') or range_data.get('yaw_deg', [-15, 15])
+                low, high = yaw_range
+                # 按强度缩放
+                scaled_low = low * intensity
+                scaled_high = high * intensity
+                config['objects'][obj_id]['yaw_deg'] = [scaled_low, scaled_high]
+
+            elif param_type == 'z':
+                z_range = obj_declared.get('position_z_m') or range_data.get('position_z_m', [0, 0.1])
+                low, high = z_range
+                # 按强度缩放
+                scaled_low = low * intensity
+                scaled_high = high * intensity
+                config['objects'][obj_id]['position_z_m'] = [scaled_low, scaled_high]
+
+        elif parts[0] == 'light' and parts[1] == 'intensity':
+            if 'light' not in config:
+                config['light'] = {}
+
+            # 获取声明范围
+            light_declared = declared.get('light', {})
+            range_data = checkbox.property('randomization_data') or {}
+
+            intensity_range = light_declared.get('intensity') or range_data.get('intensity', [1000, 2200])
+            low, high = intensity_range
+
+            # 灯光强度按强度（0-1）插值，而不是线性缩放
+            # 0.0 = 下限，1.0 = 上限
+            mapped_intensity = low + (high - low) * intensity
+            config['light']['intensity'] = [mapped_intensity, mapped_intensity]
+            config['light']['prim_path'] = range_data.get('prim_path', light_declared.get('prim_path', ''))
+
+    if not config['objects']:
+        del config['objects']
+
+    return config

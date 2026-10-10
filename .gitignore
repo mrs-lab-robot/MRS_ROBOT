@@ -44,3 +44,6 @@ __pycache__/
 /openflex_ws/test_*.py
 /openflex_ws/untitled.txt
 **/.codex
+
+# Hermes agent 工作目录（plans/tasks/logs 均不入仓）
+/.hermes/

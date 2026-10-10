@@ -673,18 +673,6 @@ class MainWindow(SceneArenaMixin, SensorMixin, MotorMixin, DataCollectionMixin, 
         self._apply_runtime_mode_state()
         self._apply_simulation_backend_state()
 
-        # 修复arena_sensor_panel的parent：确保它属于simulation_sensor_page而不是独立窗口
-        if hasattr(self, 'arena_control_panel') and hasattr(self, 'simulation_sensor_page'):
-            arena_sensor_panel = self.arena_control_panel.sensor_panel
-            if arena_sensor_panel.parentWidget() != self.simulation_sensor_page:
-                old_parent = arena_sensor_panel.parentWidget()
-                if old_parent is not None and old_parent.layout() is not None:
-                    old_parent.layout().removeWidget(arena_sensor_panel)
-                arena_sensor_panel.setParent(self.simulation_sensor_page)
-                sim_page_layout = self.simulation_sensor_page.layout()
-                if sim_page_layout is not None:
-                    sim_page_layout.insertWidget(0, arena_sensor_panel)
-
         if self.runtime_mode == 'real':
             self._refresh_can_ui_state()
 
@@ -770,6 +758,8 @@ class MainWindow(SceneArenaMixin, SensorMixin, MotorMixin, DataCollectionMixin, 
             if index in {PAGE_SENSORS, PAGE_INFERENCE}:
                 self._simulation_sensor_refresh_timer.start()
                 self._refresh_simulation_sensor_status()
+                if index == PAGE_SENSORS and hasattr(self, 'sim_sensor_core_status'):
+                    self.sim_sensor_core_status.setVisible(False)
                 if index == PAGE_INFERENCE:
                     self._refresh_inference_sensor_readiness()
             else:
@@ -782,7 +772,7 @@ class MainWindow(SceneArenaMixin, SensorMixin, MotorMixin, DataCollectionMixin, 
                 and not self._simulation_record_preflight_passed
                 and not self.simulation_record_preflight_runner.is_running
                 and (
-                    self.simulation_vr_input_source_combo.currentData() != 'simulated'
+                    not self._arena_synthetic_input()
                     or self._simulation_vr_input_ready
                 )
             ):
@@ -795,6 +785,8 @@ class MainWindow(SceneArenaMixin, SensorMixin, MotorMixin, DataCollectionMixin, 
         if index == PAGE_SENSORS:
             self._sensor_status_timer.start()
             self._refresh_sensor_runtime_statuses(write_log=False)
+            if hasattr(self, 'sim_sensor_core_status'):
+                self.sim_sensor_core_status.setVisible(False)
         else:
             self._sensor_status_timer.stop()
         if index in {PAGE_SENSORS, PAGE_DATA_COLLECTION, PAGE_INFERENCE}:
@@ -899,11 +891,11 @@ class MainWindow(SceneArenaMixin, SensorMixin, MotorMixin, DataCollectionMixin, 
             self._apply_sensor_runtime_mode(is_simulation, not is_simulated)
             if is_simulation:
                 self.simulation_sensors_subtitle.setText(
-                    '配置仿真相机、雷达、定位和柔电触觉；启动统一由数据采集页面完成。'
+                    '配置相机、雷达、定位、触觉 · 等待 Isaac Sim 与控制核心'
                 )
             else:
                 self.sensors_subtitle.setText(
-                    '启动真机相机、雷达、触觉，并查看实时状态。'
+                    '配置相机、雷达、定位、触觉 · 等待 Isaac Sim 与控制核心'
                 )
         for page_index in HARDWARE_BOUND_PAGES:
             page = self.page_stack.widget(page_index)
@@ -1721,11 +1713,13 @@ class MainWindow(SceneArenaMixin, SensorMixin, MotorMixin, DataCollectionMixin, 
             command = SimulationTaskCommandBuilder.build_simulated_vr(config)
             self._simulation_vr_input_mode = 'simulated'
             self._simulation_vr_input_ready = False
-            self.simulation_vr_input_source_combo.blockSignals(True)
-            self.simulation_vr_input_source_combo.setCurrentIndex(
-                self.simulation_vr_input_source_combo.findData('simulated')
-            )
-            self.simulation_vr_input_source_combo.blockSignals(False)
+            # NOTE(refactor 2026-10): 旧 VR 输入下拉已并入统一遥操作选择器。
+            if hasattr(self, 'single_entry_teleop_combo'):
+                blocker = QSignalBlocker(self.single_entry_teleop_combo)
+                index = self.single_entry_teleop_combo.findData('simulated_vr')
+                if index >= 0:
+                    self.single_entry_teleop_combo.setCurrentIndex(index)
+                del blocker
             self._simulation_vr_output_buffer = ''
             self._simulation_vr_lan_addresses = []
             self.simulation_vr_runner.start(config, command)

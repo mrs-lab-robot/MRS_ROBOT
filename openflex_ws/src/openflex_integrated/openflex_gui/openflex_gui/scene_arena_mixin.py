@@ -25,7 +25,7 @@ from PySide6.QtGui import QPixmap, QImage
 
 from .constants import (
     WORKSPACE_DIR, ARENA_CAPTURE_API_HOST, ARENA_CAPTURE_API_PORT,
-    SIMULATION_BACKENDS, ARENA_BACKEND,
+    SIMULATION_BACKENDS, ARENA_BACKEND, SENSOR_CAMERA_PROFILES,
 )
 from .runtime_modes import SIM_MODE
 from .arena_teleop import ArenaTeleopCommandBuilder
@@ -151,8 +151,29 @@ class SceneArenaMixin:
         return None
 
 
+    # The VR input selector was renamed from arena_capture_vr_input_combo
+    # (values: simulated/external) to the collection page's
+    # single_entry_teleop_combo (values: simulated_vr/keyboard/vr). Normalize
+    # both layouts; 'vr' (formerly 'external') is a real external Pico device.
+    _EXTERNAL_INPUT_VALUES = ('vr', 'external')
+    _SIMULATED_INPUT_VALUES = ('simulated_vr', 'simulated')
+
+    def _arena_input_mode(self) -> str:
+        if hasattr(self, 'single_entry_teleop_combo'):
+            return str(self.single_entry_teleop_combo.currentData() or '')
+        if hasattr(self, 'arena_capture_vr_input_combo'):
+            return str(self.arena_capture_vr_input_combo.currentData() or '')
+        return ''
+
+    def _arena_external_input(self) -> bool:
+        return self._arena_input_mode() in self._EXTERNAL_INPUT_VALUES
+
+    def _arena_synthetic_input(self) -> bool:
+        return self._arena_input_mode() in self._SIMULATED_INPUT_VALUES
+
+
     def _on_arena_start_all(self):
-        external_input = self.arena_capture_vr_input_combo.currentData() == 'external'
+        external_input = self._arena_external_input()
         if external_input:
             blocker = QSignalBlocker(self.arena_control_panel.arena_vr_udp_optional_check)
             self.arena_control_panel.arena_vr_udp_optional_check.setChecked(True)
@@ -171,16 +192,28 @@ class SceneArenaMixin:
 
     def _arena_capture_current_selection(self) -> dict:
         panel = self.arena_control_panel
+        # 从仿真传感页每路相机控件聚合：任一路启用即 True
+        cameras_enabled = (
+            any(self.sim_camera_controls[key]['enabled'].isChecked()
+                for key in self.sim_camera_controls)
+            if hasattr(self, 'sim_camera_controls') else True
+        )
+        # 频率取统一相机 profile（currentData 是 profile key，不是数字）
+        camera_key = (
+            self.sim_camera_profile.currentData()
+            if hasattr(self, 'sim_camera_profile') else ''
+        )
+        camera_hz = float(SENSOR_CAMERA_PROFILES.get(camera_key, {}).get('fps', 15.0))
         return {
             'scene': panel.scene_combo.currentData(),
             'task': panel.task_combo.currentData(),
-            'cameras': panel.camera_stream_check.isChecked(),
-            'camera_hz': panel.camera_stream_hz,
-            'randomization': panel.reset_randomization,
+            'cameras': cameras_enabled,
+            'camera_hz': camera_hz,
+            'randomization': self._get_applied_randomization_config(),
             'seed_mode': panel.seed_mode_combo.currentData(),
             'seed': panel.random_seed,
             'episodes': panel.episode_count_spin.value(),
-            'input': self.arena_capture_vr_input_combo.currentData(),
+            'input': self._arena_input_mode(),
             'vr_udp': panel.arena_vr_udp_optional_check.isChecked(),
         }
 
@@ -200,14 +233,7 @@ class SceneArenaMixin:
             blocker = QSignalBlocker(panel.task_combo)
             panel.task_combo.setCurrentIndex(task_index)
             del blocker
-        blocker = QSignalBlocker(panel.camera_stream_check)
-        panel.camera_stream_check.setChecked(bool(selection.get('cameras')))
-        del blocker
-        blocker = QSignalBlocker(panel.camera_stream_hz_spin)
-        panel.camera_stream_hz_spin.setValue(
-            self._bounded_int(selection.get('camera_hz', 15), 15, 1, 60)
-        )
-        del blocker
+        # 已删控件字段留空恢复即可
         panel.set_reset_randomization(selection.get('randomization', {}))
         seed_mode = panel.seed_mode_combo.findData(selection.get('seed_mode', 'fixed'))
         if seed_mode >= 0:
@@ -222,11 +248,12 @@ class SceneArenaMixin:
             blocker = QSignalBlocker(panel.episode_count_spin)
             panel.episode_count_spin.setValue(self._bounded_int(selection.get('episodes'), 10, 1, 10000))
             del blocker
-        blocker = QSignalBlocker(self.arena_capture_vr_input_combo)
-        source_index = self.arena_capture_vr_input_combo.findData(selection.get('input'))
-        if source_index >= 0:
-            self.arena_capture_vr_input_combo.setCurrentIndex(source_index)
-        del blocker
+        if hasattr(self, 'single_entry_teleop_combo'):
+            blocker = QSignalBlocker(self.single_entry_teleop_combo)
+            source_index = self.single_entry_teleop_combo.findData(selection.get('input'))
+            if source_index >= 0:
+                self.single_entry_teleop_combo.setCurrentIndex(source_index)
+            del blocker
         blocker = QSignalBlocker(panel.arena_vr_udp_optional_check)
         panel.arena_vr_udp_optional_check.setChecked(bool(selection.get('vr_udp')))
         del blocker
@@ -306,7 +333,7 @@ class SceneArenaMixin:
     def _on_arena_vr_input_source_changed(self, _index: int):
         if not hasattr(self, 'arena_control_panel'):
             return
-        external = self.arena_capture_vr_input_combo.currentData() == 'external'
+        external = self._arena_external_input()
         bridge_check = self.arena_control_panel.arena_vr_udp_optional_check
         blocker = QSignalBlocker(bridge_check)
         bridge_check.setChecked(external)
@@ -321,18 +348,32 @@ class SceneArenaMixin:
 
 
     def _refresh_arena_capture_status(self) -> None:
-        if not hasattr(self, 'arena_capture_status'):
+        # 守卫：旧控件和新标签都不存在才 return
+        has_old_status = hasattr(self, 'arena_capture_status')
+        has_new_status = hasattr(self, 'collection_status_label')
+        if not has_old_status and not has_new_status:
             return
+
+        # 异常情况：运行时不符合条件
         if (
             self.runtime_mode != SIM_MODE
             or self.simulation_backend != ARENA_BACKEND
             or not self.arena_kit_runner.is_running
         ):
-            self.arena_capture_status.setText('等待 Arena Kit 启动并连接本机控制接口。')
-            self.arena_capture_start_button.setEnabled(False)
-            self.arena_capture_save_button.setEnabled(False)
-            self.arena_capture_discard_button.setEnabled(False)
+            if has_old_status:
+                self.arena_capture_status.setText('等待 Arena Kit 启动并连接本机控制接口。')
+                getattr(self, 'arena_capture_start_button', None) and self.arena_capture_start_button.setEnabled(False)
+                getattr(self, 'arena_capture_save_button', None) and self.arena_capture_save_button.setEnabled(False)
+                getattr(self, 'arena_capture_discard_button', None) and self.arena_capture_discard_button.setEnabled(False)
+            if has_new_status:
+                self.collection_status_label.setText('等待 Arena Kit 启动并连接本机控制接口。')
+                if hasattr(self, 'btn_collection_start'):
+                    self.btn_collection_start.setEnabled(False)
+                if hasattr(self, 'btn_collection_stop'):
+                    self.btn_collection_stop.setEnabled(False)
             return
+
+        # 调用 API 获取采集状态
         request = urllib.request.Request(
             f'http://{ARENA_CAPTURE_API_HOST}:{ARENA_CAPTURE_API_PORT}/api/v1/status',
             headers={'Accept': 'application/json'},
@@ -343,33 +384,67 @@ class SceneArenaMixin:
             if not isinstance(payload, dict) or payload.get('api_version') != 1:
                 raise ValueError('采集控制 API 返回了不支持的版本。')
         except (OSError, urllib.error.URLError, TimeoutError, ValueError, json.JSONDecodeError) as exc:
-            self.arena_capture_status.setText(
-                f'Arena Kit 正在启动，等待本机采集接口：{exc}'
-            )
-            self.arena_capture_start_button.setEnabled(False)
-            self.arena_capture_save_button.setEnabled(False)
-            self.arena_capture_discard_button.setEnabled(False)
+            if has_old_status:
+                self.arena_capture_status.setText(
+                    f'Arena Kit 正在启动，等待本机采集接口：{exc}'
+                )
+                getattr(self, 'arena_capture_start_button', None) and self.arena_capture_start_button.setEnabled(False)
+                getattr(self, 'arena_capture_save_button', None) and self.arena_capture_save_button.setEnabled(False)
+                getattr(self, 'arena_capture_discard_button', None) and self.arena_capture_discard_button.setEnabled(False)
+            if has_new_status:
+                self.collection_status_label.setText(
+                    f'Arena Kit 正在启动，等待本机采集接口：{exc}'
+                )
+                if hasattr(self, 'btn_collection_start'):
+                    self.btn_collection_start.setEnabled(False)
+                if hasattr(self, 'btn_collection_stop'):
+                    self.btn_collection_stop.setEnabled(False)
             return
 
+        # 更新状态
         self._arena_capture_status = payload
         ready = bool(payload.get('ready'))
         recording = bool(payload.get('recording'))
         steps = int(payload.get('steps', 0) or 0)
         message = str(payload.get('message', '')).strip() or 'Arena 已就绪。'
-        self.arena_capture_status.setText(
-            f'{"就绪" if ready else "初始化中"} · {message}'
-            + (f' · 已采集 {steps} 步' if recording else '')
-        )
-        self.arena_capture_start_button.setEnabled(ready and not recording)
-        self.arena_capture_save_button.setEnabled(ready and recording and steps > 0)
-        self.arena_capture_discard_button.setEnabled(ready and recording)
-        saved_path = str(payload.get('last_saved_path', '')).strip()
-        if saved_path:
-            self.arena_last_episode_path.setText(saved_path)
-            self.arena_export_button.setEnabled(
-                self._arena_hdf5_path_is_valid(saved_path)
-                and not self.arena_export_runner.is_running
+
+        # 更新旧控件（保持兼容性）
+        if has_old_status:
+            self.arena_capture_status.setText(
+                f'{"就绪" if ready else "初始化中"} · {message}'
+                + (f' · 已采集 {steps} 步' if recording else '')
             )
+            if hasattr(self, 'arena_capture_start_button'):
+                self.arena_capture_start_button.setEnabled(ready and not recording)
+            if hasattr(self, 'arena_capture_save_button'):
+                self.arena_capture_save_button.setEnabled(ready and recording and steps > 0)
+            if hasattr(self, 'arena_capture_discard_button'):
+                self.arena_capture_discard_button.setEnabled(ready and recording)
+            saved_path = str(payload.get('last_saved_path', '')).strip()
+            if saved_path and hasattr(self, 'arena_last_episode_path'):
+                self.arena_last_episode_path.setText(saved_path)
+            if saved_path and hasattr(self, 'arena_export_button'):
+                self.arena_export_button.setEnabled(
+                    self._arena_hdf5_path_is_valid(saved_path)
+                    and not self.arena_export_runner.is_running
+                )
+
+        # 更新新控件（数据采集页）
+        if has_new_status:
+            status_text = (
+                f'{"就绪" if ready else "初始化中"} · {message}'
+                + (f' · 已采集 {steps} 步' if recording else '')
+            )
+            self.collection_status_label.setText(status_text)
+            if hasattr(self, 'btn_collection_start'):
+                self.btn_collection_start.setEnabled(ready and not recording)
+            if hasattr(self, 'btn_collection_stop'):
+                self.btn_collection_stop.setEnabled(ready and recording and steps > 0)
+
+            # 更新进度显示标签
+            saved_path = str(payload.get('last_saved_path', '')).strip()
+            if saved_path and hasattr(self, 'collection_progress_label'):
+                self.collection_progress_label.setText(f'最近保存：{os.path.basename(saved_path)}')
 
 
     def _send_arena_capture_command(self, action: str) -> None:
@@ -387,7 +462,11 @@ class SceneArenaMixin:
             if response.status != 202 or not payload.get('accepted'):
                 raise RuntimeError(f'Arena 未接受采集命令：{payload}')
         except (OSError, urllib.error.URLError, TimeoutError, ValueError, RuntimeError) as exc:
-            self.arena_capture_status.setText(f'采集命令失败：{exc}')
+            # The capture card was removed from the current layout; keep this
+            # helper callable for backend/tests by guarding the status label.
+            status_label = getattr(self, 'arena_capture_status', None)
+            if status_label is not None:
+                status_label.setText(f'采集命令失败：{exc}')
 
 
     def _on_arena_capture_start(self):
@@ -607,7 +686,7 @@ class SceneArenaMixin:
         if reason:
             self._append_simulation_log(f'[Arena] {reason}')
             return
-        external_input = self.arena_capture_vr_input_combo.currentData() == 'external'
+        external_input = self._arena_external_input()
         if external_input:
             blocker = QSignalBlocker(self.arena_control_panel.arena_vr_udp_optional_check)
             self.arena_control_panel.arena_vr_udp_optional_check.setChecked(True)
@@ -699,7 +778,7 @@ class SceneArenaMixin:
         self.arena_runtime_controller.start_all(
             self._arena_start_block_reason(),
             enable_vr_udp=self._arena_restart_enable_vr_udp,
-            synthetic_vr=(self.arena_capture_vr_input_combo.currentData() == 'simulated'),
+            synthetic_vr=self._arena_synthetic_input(),
         )
         if self.arena_kit_runner.is_running:
             self._arena_running_selection = self._arena_capture_current_selection()
@@ -710,69 +789,6 @@ class SceneArenaMixin:
         from .pages.scene_tasks_page import build
         return build(self)
 
-
-    def _on_apply_scene_task(self):
-        if hasattr(self, 'session_catalog'):
-            message = '场景与任务不再热叠加到已有 Stage；正式采集启动时由 Isaac Lab Worker 完整创建。'
-            self.scene_task_runtime_status.setText(message)
-            self.scene_task_log.append(message)
-            return
-        if self.runtime_mode != SIM_MODE or not self._isaacsim_launch_is_active():
-            message = '请先在仿真控制页启动经典 Isaac Sim，再加载环境与任务。'
-            self.scene_task_runtime_status.setText(message)
-            self.scene_task_log.append(message)
-            return
-        if self.scene_task_runner.is_running:
-            self.scene_task_log.append('场景加载操作仍在运行，请等待完成。')
-            return
-
-        scene_id = self.scene_environment_combo.currentData()
-        task_id = self.scene_task_combo.currentData()
-        scene = deepcopy(self.scene_task_store.scenes.get(scene_id))
-        task = deepcopy(self.scene_task_store.tasks.get(task_id))
-        if not scene or not task:
-            self.scene_task_runtime_status.setText('请选择有效的环境和任务配置。')
-            return
-
-        try:
-            target_name = task['target_component']
-            target = next(
-                asset for asset in scene['assets']
-                if asset['prim_name'] == target_name
-            )
-            randomize = self.scene_randomize_per_reset.isChecked()
-            randomization = target.setdefault('randomization', {})
-            randomization['enabled'] = randomize
-            for key, controls in self.scene_randomization_controls.items():
-                minimum, maximum = controls[0].value(), controls[1].value()
-                if minimum > maximum:
-                    raise ValueError(f'{key} 随机范围的最小值不能大于最大值')
-                randomization[key] = [minimum, maximum]
-
-            simulation = self._simulation_config()
-            initial_assets = sample_scene_assets(scene, randomize=randomize)
-            reset_assets = scene_reset_assets(
-                scene, simulation.repo_root, randomize=randomize
-            )
-            command = SceneTaskCommandBuilder.build_import(simulation, initial_assets)
-            self._pending_scene_task = {
-                'scene': scene,
-                'task': task,
-                'environment_reset_assets': reset_assets,
-            }
-            self.scene_task_apply_button.setEnabled(False)
-            self.scene_task_reload_button.setEnabled(False)
-            self.scene_task_runtime_status.setText('正在把 USD 环境组件加载到当前 Isaac Sim…')
-            self.scene_task_log.append(
-                f"[加载] 环境：{scene['name']}；任务：{task['name']}；"
-                f"回合级随机化：{'开启' if randomize else '关闭'}。"
-            )
-            self.scene_task_runner.start(self._simulation_task_config(), command)
-        except (KeyError, StopIteration, TypeError, ValueError, RuntimeError, OSError) as exc:
-            self._pending_scene_task = None
-            self.scene_task_runtime_status.setText(f'环境加载未启动：{exc}')
-            self.scene_task_log.append(f'[配置/启动错误] {exc}')
-            self._refresh_simulation_task_buttons()
 
 
     def _on_scene_task_output(self, text: str):
@@ -913,12 +929,17 @@ class SceneArenaMixin:
         from .pages import scene_tasks_page
         return scene_tasks_page._shorten_randomization_label(self, label, range_text)
 
-    def _add_robot_checkbox(self, layout, object_name: str, label: str, enabled: bool = False):
-        """Add robot randomization checkbox - imported from pages/scene_tasks_page.py."""
+    def _add_environment_checkbox(self, layout, object_name: str, label: str, enabled: bool = False):
+        """Add environment randomization checkbox - imported from pages/scene_tasks_page.py."""
         from .pages import scene_tasks_page
-        scene_tasks_page._add_robot_checkbox(self, layout, object_name, label, enabled)
+        scene_tasks_page._add_environment_checkbox(self, layout, object_name, label, enabled)
 
-    def _update_arena_catalog_stats(self):
-        """Update Arena catalog statistics - imported from pages/scene_tasks_page.py."""
+    def _add_embodiment_checkbox(self, layout, object_name: str, label: str, enabled: bool = False):
+        """Add embodiment randomization checkbox - imported from pages/scene_tasks_page.py."""
         from .pages import scene_tasks_page
-        scene_tasks_page._update_arena_catalog_stats(self)
+        scene_tasks_page._add_embodiment_checkbox(self, layout, object_name, label, enabled)
+
+    def _get_applied_randomization_config(self) -> dict:
+        """Get applied randomization config with intensity mapping - imported from pages/scene_tasks_page.py."""
+        from .pages import scene_tasks_page
+        return scene_tasks_page._get_applied_randomization_config(self)

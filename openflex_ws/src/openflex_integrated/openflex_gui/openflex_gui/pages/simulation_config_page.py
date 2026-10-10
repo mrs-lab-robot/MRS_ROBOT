@@ -191,15 +191,21 @@ def build(self) -> QWidget:
     param_form = QGridLayout()
     param_form.setHorizontalSpacing(12)
     param_form.setVerticalSpacing(10)
+    display_row = QHBoxLayout()
+    display_row.setContentsMargins(0, 0, 0, 0)
+    display_row.addWidget(self.sim_headless_check)
+    display_row.addWidget(self.sim_webrtc_check)
+    display_row.addStretch()
     for row, (label_text, field) in enumerate((
         ('GPU', self.sim_gpu_combo),
         ('物理频率（Hz）', self.sim_physics_spin),
         ('控制频率（Hz）', self.sim_control_spin),
         ('渲染频率（Hz）', self.sim_render_spin),
-        ('无界面运行', self.sim_headless_check),
     )):
         param_form.addWidget(QLabel(label_text), row, 0)
         param_form.addWidget(field, row, 1)
+    param_form.addWidget(QLabel('显示模式'), 4, 0)
+    param_form.addLayout(display_row, 4, 1)
     param_form.setColumnStretch(1, 1)
     param_layout.addLayout(param_form)
     root.addWidget(param_card)

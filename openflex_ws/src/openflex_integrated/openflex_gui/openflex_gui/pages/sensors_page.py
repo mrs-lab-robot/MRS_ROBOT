@@ -30,7 +30,7 @@ def build(self) -> QWidget:
     title = QLabel('传感启动')
     title.setObjectName('pageTitle')
     title.setFont(QFont('Sans', 22, QFont.Bold))
-    subtitle = QLabel('启动相机、雷达、触觉，并查看实时状态。')
+    subtitle = QLabel('配置相机、雷达、定位、触觉 · 等待 Isaac Sim 与控制核心')
     subtitle.setObjectName('pageSubtitle')
     subtitle.setWordWrap(True)
     self.sensors_page_title = title
@@ -47,24 +47,8 @@ def build(self) -> QWidget:
     root.addLayout(heading)
     root.addWidget(subtitle)
 
-    arena_sensor_panel = self.arena_control_panel.sensor_panel
-    arena_parent = arena_sensor_panel.parentWidget()
-    if arena_parent is not None and arena_parent.layout() is not None:
-        arena_parent.layout().removeWidget(arena_sensor_panel)
-    arena_sensor_panel.setParent(page)
-    self.arena_sensor_panel = arena_sensor_panel
-    # Arena sensor controls are diagnostic-only. Isaac Lab owns the sensor
-    # managers for the formal capture session on this page.
-    arena_sensor_panel.setVisible(False)
-    root.addWidget(arena_sensor_panel)
-    self.arena_control_panel.camera_stream_check.toggled.connect(
-        lambda _checked: self._on_arena_sensor_configuration_changed()
-    )
-    self.arena_control_panel.camera_stream_hz_spin.valueChanged.connect(
-        lambda _value: self._on_arena_sensor_configuration_changed()
-    )
-
-    self.sim_sensor_core_status = QLabel('等待 Isaac Sim 与机器人控制核心启动。')
+    # 这个状态标签只在仿真模式显示，真机模式隐藏
+    self.sim_sensor_core_status = QLabel()
     self.sim_sensor_core_status.setObjectName('simulationSensorCoreStatus')
     self.sim_sensor_core_status.setWordWrap(True)
     self.sim_sensor_core_status.setStyleSheet('color: #708096;')

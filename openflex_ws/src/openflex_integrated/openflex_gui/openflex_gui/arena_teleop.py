@@ -80,6 +80,7 @@ class ArenaTeleopCommandBuilder:
         control_port: int = 24105,
         record_image_hz: float = 15.0,
         headless: bool = False,
+        enable_webrtc: bool = False,
         render_hz: int = 30,
         physics_hz: int = 120,
         record_dir: str | None = None,
@@ -110,6 +111,8 @@ class ArenaTeleopCommandBuilder:
             raise ValueError("Arena 物理频率必须在 1 到 500 Hz 之间")
         if render_hz > physics_hz:
             raise ValueError("Arena 渲染频率不能高于物理频率")
+        if enable_webrtc and not headless:
+            raise ValueError("WebRTC 串流只能在 Headless 模式下启动")
         destination = (record_dir or "outputs/datasets").strip()
         if not destination:
             raise ValueError("Arena HDF5 保存目录不能为空")
@@ -156,9 +159,15 @@ class ArenaTeleopCommandBuilder:
         ]
         if python_path:
             lines.append(f"export MRS_ARENA_PYTHON={shlex.quote(python_path.strip())}")
+        if enable_webrtc:
+            display_mode_args = "--livestream 1 "
+        elif headless:
+            display_mode_args = "--headless "
+        else:
+            display_mode_args = "--viz kit "
         lines.append(
             "exec bash scripts/run_native_isaac.sh scripts/teleop_vr_openflex.py "
-            + ("--headless " if headless else "--viz kit ")
+            + display_mode_args
             + f"--device {device} --record-dir {shlex.quote(destination)}"
             + f" --render-hz {render_hz} --physics-hz {physics_hz}"
             + (

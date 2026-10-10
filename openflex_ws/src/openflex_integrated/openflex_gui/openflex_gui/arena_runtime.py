@@ -36,6 +36,7 @@ class ArenaRuntimeController:
         local_repo_path_getter=None,
         yaml_catalog_root_getter=None,
         headless_getter=None,
+        webrtc_getter=None,
         render_hz_getter=None,
         physics_hz_getter=None,
         record_dir_getter=None,
@@ -67,6 +68,7 @@ class ArenaRuntimeController:
         self._local_repo_path_getter = local_repo_path_getter
         self._yaml_catalog_root_getter = yaml_catalog_root_getter
         self._headless_getter = headless_getter
+        self._webrtc_getter = webrtc_getter
         self._render_hz_getter = render_hz_getter
         self._physics_hz_getter = physics_hz_getter
         self._record_dir_getter = record_dir_getter
@@ -214,6 +216,10 @@ class ArenaRuntimeController:
                 headless=(
                     bool(self._headless_getter())
                     if self._headless_getter is not None else False
+                ),
+                enable_webrtc=(
+                    bool(self._webrtc_getter())
+                    if self._webrtc_getter is not None else False
                 ),
                 render_hz=(
                     int(self._render_hz_getter())

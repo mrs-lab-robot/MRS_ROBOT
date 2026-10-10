@@ -79,13 +79,6 @@ class ArenaControlPanel(QGroupBox):
         self.task_compatibility = QLabel()
         self.task_compatibility.setObjectName("arenaTaskCompatibility")
         self.task_compatibility.setWordWrap(True)
-        self.camera_stream_check = QCheckBox("启用相机采集")
-        self.camera_stream_check.setObjectName("arenaCameraStreamEnabled")
-        self.camera_stream_check.setChecked(True)
-        self.camera_stream_hz_spin = QSpinBox()
-        self.camera_stream_hz_spin.setObjectName("arenaCameraStreamHz")
-        self.camera_stream_hz_spin.setRange(1, 60)
-        self.camera_stream_hz_spin.setValue(15)
         self.seed_mode_combo = QComboBox()
         self.seed_mode_combo.setObjectName("arenaSeedMode")
         self.seed_mode_combo.addItem("固定种子", "fixed")
@@ -125,22 +118,6 @@ class ArenaControlPanel(QGroupBox):
         self.reset_randomization_status.setWordWrap(True)
         selection_layout.addWidget(self.reset_randomization_panel)
         runtime_layout.addWidget(self.selection_panel)
-
-        self.sensor_panel = QGroupBox("Arena 传感器")
-        self.sensor_panel.setObjectName("arenaSensorsPanel")
-        sensor_layout = QVBoxLayout(self.sensor_panel)
-        sensor_note = QLabel(
-            "相机由 Arena 场景/任务 YAML 创建。启用后，图像会随状态与动作一起保存在 HDF5 Episode 中。"
-        )
-        sensor_note.setWordWrap(True)
-        sensor_layout.addWidget(self.camera_stream_check)
-        camera_rate_row = QHBoxLayout()
-        camera_rate_row.addWidget(QLabel("相机采集频率（Hz）"))
-        camera_rate_row.addWidget(self.camera_stream_hz_spin)
-        camera_rate_row.addStretch(1)
-        sensor_layout.addLayout(camera_rate_row)
-        sensor_layout.addWidget(sensor_note)
-        layout.addWidget(self.sensor_panel)
 
         self.launch_panel = QGroupBox("Arena 启动")
         self.launch_panel.setObjectName("arenaLaunchPanel")
@@ -237,14 +214,6 @@ class ArenaControlPanel(QGroupBox):
     @property
     def python_path(self) -> str:
         return self.python_path_edit.text().strip()
-
-    @property
-    def camera_stream_enabled(self) -> bool:
-        return self.camera_stream_check.isChecked()
-
-    @property
-    def camera_stream_hz(self) -> int:
-        return self.camera_stream_hz_spin.value()
 
     @property
     def reset_randomization(self) -> dict:
@@ -559,7 +528,6 @@ class ArenaControlPanel(QGroupBox):
         self.scene_combo.setEnabled(self._arena_catalog is not None)
         self.task_combo.setEnabled(self._arena_catalog is not None)
         self.catalog_refresh_button.setEnabled(not running)
-        self.camera_stream_check.setEnabled(True)
         self._update_seed_state()
         self.arena_vr_udp_optional_check.setEnabled(not running)
         self.set_classic_import_availability(self._classic_import_can)

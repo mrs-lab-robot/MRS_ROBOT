@@ -8,6 +8,7 @@ from pathlib import PurePosixPath
 import re
 import signal
 import shlex
+import time
 
 from PySide6.QtCore import QObject, QProcess, QProcessEnvironment, QTimer, Signal
 
@@ -20,6 +21,10 @@ from .isaacsim_workflow import (
 
 
 _REPO_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*$")
+
+# Minimum seconds between a local Kit exit and the next local Kit launch; the
+# GPU releases the old Vulkan device asynchronously after the process exits.
+GPU_RELAUNCH_COOLDOWN_S = 12.0
 _CAMERA_TOPICS = tuple(
     f"/cam_{name}/color/image" for name in ("base", "head", "left", "right")
 )
@@ -765,7 +770,20 @@ class SimulationTaskRunner(QObject):
         self._process_factory = process_factory or (lambda: QProcess(self))
         self._process = None
         self._remote = False
+        self._launch_pending = False
+        # Monotonic timestamp of the most recent local process exit. A new Kit
+        # must not be relaunched until the GPU has released the previous Vulkan
+        # device, or it aborts during device creation.
+        self._last_finished_monotonic = 0.0
+        # When set, stop() first asks the app to shut itself down cleanly over
+        # this loopback HTTP endpoint instead of relying on OS signal handlers
+        # (Kit is launched with installSignalHandlers=0, so SIGINT/SIGTERM are
+        # not handled until the next SIGKILL, which corrupts GPU/lock state).
+        self._app_stop_url = ""
         self.report_starting = False
+
+    def set_app_stop_url(self, url: str) -> None:
+        self._app_stop_url = str(url or "").strip()
 
     @property
     def process(self):
@@ -773,6 +791,8 @@ class SimulationTaskRunner(QObject):
 
     @property
     def is_running(self) -> bool:
+        if self._launch_pending:
+            return True
         return self._process is not None and self._process.state() != QProcess.NotRunning
 
     def start(self, config: SimulationTaskConfig, command: IsaacSimCommand) -> None:
@@ -800,6 +820,24 @@ class SimulationTaskRunner(QObject):
         self._start(command, None, remote=True)
 
     def _start(self, command: IsaacSimCommand, working_directory: str | None, *, remote: bool) -> None:
+        # Wait for the previous Vulkan device to be released before relaunching
+        # a local Kit, or Kit aborts during GPU device creation. Defer the real
+        # start instead of blocking the GUI thread.
+        if not remote and self._last_finished_monotonic:
+            elapsed = time.monotonic() - self._last_finished_monotonic
+            remaining = GPU_RELAUNCH_COOLDOWN_S - elapsed
+            if remaining > 0:
+                self._launch_pending = True
+                self.state_changed.emit("starting")
+                QTimer.singleShot(
+                    int(remaining * 1000) + 50,
+                    lambda: self._do_start(command, working_directory, remote),
+                )
+                return
+        self._do_start(command, working_directory, remote)
+
+    def _do_start(self, command: IsaacSimCommand, working_directory: str | None, remote: bool) -> None:
+        self._launch_pending = False
         process = self._process_factory()
         self._process = process
         self._remote = remote
@@ -827,6 +865,10 @@ class SimulationTaskRunner(QObject):
         if process is None or process.state() == QProcess.NotRunning:
             return
         self.state_changed.emit("stopping")
+        # Preferred path: application-level graceful shutdown over loopback.
+        if self._app_stop_url and self._request_app_stop():
+            QTimer.singleShot(FORCE_STOP_TIMEOUT_MS, self.force_stop)
+            return
         if self._remote:
             process.write(b"\x03")
         else:
@@ -843,6 +885,53 @@ class SimulationTaskRunner(QObject):
             else:
                 process.terminate()
         QTimer.singleShot(FORCE_STOP_TIMEOUT_MS, self.force_stop)
+
+    def _request_app_stop(self) -> bool:
+        """POST the app's loopback stop endpoint; return True if accepted."""
+        import urllib.request
+        url = self._app_stop_url
+        if not url.startswith("http://"):
+            return False
+        request = urllib.request.Request(
+            url, data=b"{}", method="POST",
+            headers={"Content-Type": "application/json"},
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=5) as response:
+                return 200 <= response.status < 300
+        except (OSError, ValueError):
+            return False
+
+    def _signal_local_group(self, qpid: int, sig) -> bool:
+        """Signal the session group started via setsid; return success.
+
+        Handles both setsid layouts: no fork (direct child is leader) and fork
+        (a child leader plus the waiting setsid parent).
+        """
+        try:
+            if os.getpgid(qpid) == qpid:
+                os.killpg(qpid, sig)
+                return True
+            leader = self._session_leader_pid(qpid)
+            if leader:
+                os.killpg(os.getpgid(leader), sig)
+                if sig == signal.SIGKILL:
+                    os.kill(qpid, signal.SIGKILL)
+                return True
+            os.kill(qpid, sig)
+            return True
+        except (ProcessLookupError, PermissionError, OSError):
+            return False
+
+    @staticmethod
+    def _session_leader_pid(setsid_pid: int) -> int:
+        """PID of the session leader forked by setsid (procfs children list)."""
+        try:
+            with open(f"/proc/{setsid_pid}/task/{setsid_pid}/children") as children:
+                parts = children.read().split()
+            return int(parts[0]) if parts else 0
+        except (OSError, ValueError):
+            return 0
 
     def pause(self) -> None:
         """Suspend a local task process; SSH tasks cannot be paused safely."""
@@ -878,12 +967,9 @@ class SimulationTaskRunner(QObject):
             return
         pid = int(process.processId())
         if pid:
-            try:
-                os.killpg(os.getpgid(pid), signal.SIGKILL)
-                return
-            except (ProcessLookupError, PermissionError, OSError):
-                pass
-        process.kill()
+            if not self._signal_local_group(pid, signal.SIGKILL):
+                process.kill()
+            return
 
     def _read_output(self) -> None:
         if self._process is None:
@@ -897,6 +983,7 @@ class SimulationTaskRunner(QObject):
         self._read_output()
         self._process = None
         self._remote = False
+        self._last_finished_monotonic = time.monotonic()
         self.state_changed.emit("idle" if code == 0 else "error")
         self.finished.emit(code)
 

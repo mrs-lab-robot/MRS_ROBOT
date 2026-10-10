@@ -104,36 +104,11 @@ def build(self) -> QWidget:
     if simulation_maps is None:
         raise RuntimeError('仿真传感配置页控件映射为空')
 
-    # 修复arena_sensor_panel的parent：snapshot恢复后parent可能为None，导致成为独立窗口
+    # Arena sensor panel is not shown on the sim configuration page; keep it
+    # parented to the page (avoids an independent window) but invisible.
     page = simulation_page
-    arena_sensor_panel = self.arena_control_panel.sensor_panel
-    if arena_sensor_panel.parentWidget() != page:
-        old_parent = arena_sensor_panel.parentWidget()
-        if old_parent is not None and old_parent.layout() is not None:
-            old_parent.layout().removeWidget(arena_sensor_panel)
-        arena_sensor_panel.setParent(page)
-        page_layout = page.layout()
-        if page_layout is not None:
-            # 插入到页面布局开头
-            page_layout.insertWidget(0, arena_sensor_panel)
-        arena_sensor_panel.setVisible(True)  # 仿真页面需要显示arena_sensor_panel
 
     real_page = real_snapshot['real_sensor_page'] if 'real_sensor_page' in real_snapshot else None
-    real_arena_sensor_panel = real_snapshot.get('arena_sensor_panel')
-    simulation_arena_sensor_panel = simulation_snapshot.get('arena_sensor_panel')
-
-    # arena_sensor_panel 在 sensors_page.build 中被移动到仿真页面并设置为不可见
-    # 仿真模式需要显示它，所以设置为可见，并确保它有正确的parent
-    if simulation_arena_sensor_panel is not None:
-        # 确保它属于仿真页面而不是独立窗口
-        if simulation_arena_sensor_panel.parentWidget() is None:
-            simulation_arena_sensor_panel.setParent(simulation_page)
-            page_layout = simulation_page.layout()
-            if page_layout is not None:
-                # 添加到页面布局的开头
-                page_layout.insertWidget(0, simulation_arena_sensor_panel)
-        simulation_arena_sensor_panel.setVisible(True)
-    page = simulation_page
     page.setObjectName('simulationSensorConfigurationPage')
 
     # Page heading/status strip: same layout and widgets as the real page,
@@ -142,11 +117,16 @@ def build(self) -> QWidget:
     subtitle = simulation_snapshot['sensors_subtitle']
     title.setText('传感配置')
     subtitle.setText(
-        '配置仿真相机、雷达、定位和柔电触觉；启动统一由数据采集页面完成。'
+        '配置相机、雷达、定位、触觉 · 等待 Isaac Sim 与控制核心'
     )
     self.simulation_sensors_page_title = title
     self.simulation_sensors_subtitle = subtitle
     self.simulation_sensor_page = page
+
+    # sim_sensor_core_status 已在 sensors_page.build 中创建，从 snapshot 获取
+    self.sim_sensor_core_status = simulation_snapshot['sim_sensor_core_status']
+    self.sim_sensor_core_status.setText('等待 Isaac Sim 与机器人控制核心启动。')
+    self.sim_sensor_core_status.setVisible(False)  # 与副标题合并为一行，实时状态见运行状态卡/日志
 
     content = simulation_snapshot['sensor_content_container']
     content.setObjectName('simulationSensorContent')
@@ -435,9 +415,16 @@ def build(self) -> QWidget:
     self.simulation_sensor_camera_profile = self.sim_camera_profile
     self.simulation_sensor_tactile_profile = self.sim_tactile_profile
 
-    # arena_sensor_panel 已经由上面的 line 108-118 处理过了，
-    # 无需再次移动。simulation_snapshot 中的 arena_sensor_panel
-    # 就是仿真页面应该使用的实例。
-    self.arena_sensor_panel = simulation_snapshot.get('arena_sensor_panel')
+    # Hide small explanatory copy under each card title (user removed it).
+    for name in (
+        'simulation_sensor_camera_copy',
+        'simulation_sensor_radar_copy',
+        'simulation_sensor_lidar_copy',
+        'simulation_sensor_localization_copy',
+        'simulation_sensor_tactile_copy',
+    ):
+        widget = getattr(self, name, None)
+        if widget is not None:
+            widget.setVisible(False)
 
     return page

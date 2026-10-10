@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from ..constants import SENSOR_CAMERA_PROFILES, ARENA_CAPTURE_API_PORT
 from ..main_window import (
     ArenaControlPanel,
     ArenaRuntimeController,
@@ -74,6 +75,11 @@ def build(self) -> QWidget:
         ),
         parent=self,
     )
+    # Graceful shutdown endpoint; for remote targets the SSH -L tunnel makes the
+    # remote loopback port reachable at this same local address.
+    self.arena_kit_runner.set_app_stop_url(
+        f"http://127.0.0.1:{ARENA_CAPTURE_API_PORT}/api/v1/session/stop"
+    )
     self.arena_runtime_controller = ArenaRuntimeController(
         repo_path_getter=lambda: self.arena_control_panel.repo_root,
         python_path_getter=lambda: self.arena_control_panel.python_path,
@@ -96,18 +102,26 @@ def build(self) -> QWidget:
                 self.simulation_target_combo.currentData(), {}
             ).get('arena_hdf5_root', '') or 'outputs/datasets') / 'session.json')
         ),
-        enable_cameras_getter=lambda: self.arena_control_panel.camera_stream_enabled,
-        record_image_hz_getter=lambda: self.arena_control_panel.camera_stream_hz,
-        synthetic_vr_getter=lambda: (
-            self.arena_capture_vr_input_combo.currentData() == 'simulated'
-            if hasattr(self, 'arena_capture_vr_input_combo') else True
+        enable_cameras_getter=lambda: (
+            any(self.sim_camera_controls[key]['enabled'].isChecked()
+                for key in self.sim_camera_controls)
+            if hasattr(self, 'sim_camera_controls') else True
         ),
+        record_image_hz_getter=lambda: (
+            float(SENSOR_CAMERA_PROFILES.get(
+                self.sim_camera_profile.currentData(), {}
+            ).get('fps', 15.0))
+            if hasattr(self, 'sim_camera_profile') and self.sim_camera_profile.currentData()
+            else 15.0
+        ),
+        synthetic_vr_getter=lambda: self._arena_synthetic_input(),
         machine_profile_getter=lambda: self.simulation_targets.get(
             self.simulation_target_combo.currentData(), {}
         ),
         local_repo_path_getter=lambda: self.arena_control_panel.repo_root,
         yaml_catalog_root_getter=lambda: self.arena_control_panel.catalog_environments_root,
         headless_getter=lambda: self.sim_headless_check.isChecked(),
+        webrtc_getter=lambda: self.sim_webrtc_check.isChecked(),
         render_hz_getter=lambda: self.sim_render_spin.value(),
         physics_hz_getter=lambda: self.sim_physics_spin.value(),
         record_dir_getter=lambda: self.simulation_targets.get(
@@ -152,9 +166,9 @@ def build(self) -> QWidget:
     # ArenaControlPanel 的子面板已经分散到各个页面：
     # - configuration_panel: 在仿真配置页面（或机器配置对话框，待确认）
     # - selection_panel: 在任务配置页面
-    # - sensor_panel: 在传感配置页面
     # - launch_panel: 未使用，其功能已被数据采集页面的自定义启动控件替代
     # - episode_count_spin: 从selection_panel移到数据采集页面
+    # sensor_panel 已彻底删除，相机状态改走每路相机控件聚合
     # 所以不需要在整机控制页面显示整个 arena_control_panel
     # 但保留对象引用，因为其他地方需要访问其属性和控件
     #
