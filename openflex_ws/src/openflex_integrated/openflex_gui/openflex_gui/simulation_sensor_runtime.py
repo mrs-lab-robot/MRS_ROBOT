@@ -19,6 +19,9 @@ ARENA_CAMERA_PORT = 24104
 _CAMERA_HEADER = struct.Struct("!4sBIQHHI")
 _CAMERA_KEYS = {1: "camera_base", 2: "camera_head", 3: "camera_left", 4: "camera_right"}
 _MAX_CAMERA_FRAME_BYTES = 8 * 1024 * 1024
+_CAMERA_REGISTER_PACKET = b"MRSR1"
+_CAMERA_REGISTER_BURST_INTERVAL_MS = 200
+_CAMERA_REGISTER_HEARTBEAT_INTERVAL_MS = 1000
 
 
 class ArenaRuntimeProbe:
@@ -118,6 +121,7 @@ class ArenaCameraStreamReceiver(QObject):
         *,
         host: str = ARENA_CAMERA_HOST,
         port: int = ARENA_CAMERA_PORT,
+        register_target: tuple[str, int] | None = None,
         parent: QObject | None = None,
     ):
         super().__init__(parent)
@@ -125,11 +129,16 @@ class ArenaCameraStreamReceiver(QObject):
         self._on_error = on_error
         self.host = host
         self.port = port
+        self.register_target = register_target
         self._socket: socket.socket | None = None
         self._assembler = CameraFrameAssembler()
         self.timer = QTimer(self)
         self.timer.setInterval(5)
         self.timer.timeout.connect(self._poll)
+        self._register_burst_remaining = 0
+        self._register_timer = QTimer(self)
+        self._register_timer.setSingleShot(True)
+        self._register_timer.timeout.connect(self._send_registration)
 
     @property
     def is_running(self) -> bool:
@@ -153,14 +162,37 @@ class ArenaCameraStreamReceiver(QObject):
         self._socket = stream
         self._assembler = CameraFrameAssembler()
         self.timer.start()
+        if self.register_target is not None:
+            self._register_burst_remaining = 3
+            self._send_registration()
         return True
 
     def stop(self) -> None:
         self.timer.stop()
+        self._register_timer.stop()
+        self._register_burst_remaining = 0
         stream, self._socket = self._socket, None
         if stream is not None:
             stream.close()
         self._assembler = CameraFrameAssembler()
+
+    def _send_registration(self) -> None:
+        stream = self._socket
+        target = self.register_target
+        if stream is None or target is None:
+            self._register_burst_remaining = 0
+            return
+        try:
+            stream.sendto(_CAMERA_REGISTER_PACKET, target)
+        except OSError as exc:
+            self._on_error(f"Arena 相机流注册发送失败：{exc}")
+        if self._register_burst_remaining > 0:
+            self._register_burst_remaining -= 1
+        self._register_timer.start(
+            _CAMERA_REGISTER_BURST_INTERVAL_MS
+            if self._register_burst_remaining > 0
+            else _CAMERA_REGISTER_HEARTBEAT_INTERVAL_MS
+        )
 
     def process_datagram(self, packet: bytes) -> bool:
         assembled = self._assembler.feed(packet)
