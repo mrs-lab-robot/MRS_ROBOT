@@ -9,6 +9,7 @@ This mixin contains all training/inference workflow logic.
 import json
 import os
 import re
+import signal
 import sys
 import subprocess
 import time

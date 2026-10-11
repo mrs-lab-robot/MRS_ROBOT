@@ -148,7 +148,7 @@ class SimulationMachineConfigDialog(QDialog):
         self.arena_python_edit.setObjectName('arenaPythonPath')
         self.arena_client_address_edit = QLineEdit()
         self.arena_client_address_edit.setObjectName('arenaClientAddress')
-        self.arena_client_address_edit.setPlaceholderText('本机可被仿真机访问的私网地址，例如 100.100.2.81')
+        self.arena_client_address_edit.setPlaceholderText('本机可被仿真机访问的私网地址，例如 192.0.2.10')
         self.arena_hdf5_root_edit = QLineEdit()
         self.arena_hdf5_root_edit.setObjectName('arenaHdf5Root')
         self.arena_hdf5_root_edit.setPlaceholderText('仿真机上的 HDF5 保存目录，例如 /data/arena/hdf5')

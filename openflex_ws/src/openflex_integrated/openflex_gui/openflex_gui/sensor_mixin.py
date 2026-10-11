@@ -18,7 +18,7 @@ from pathlib import Path
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QGroupBox, QLabel,
     QCheckBox, QComboBox, QPushButton, QFrame, QScrollArea, QStackedWidget,
-    QMessageBox
+    QMessageBox, QFileDialog,
 )
 from PySide6.QtCore import QProcess, QTimer, Signal, Qt, QSignalBlocker
 from PySide6.QtGui import QPixmap, QImage, QFont, QTextCursor
@@ -40,6 +40,8 @@ _TACTILE_CONFIG = TACTILE_CONFIG
 _TACTILE_DRIVER_CONFIG = TACTILE_DRIVER_CONFIG
 _WORKSPACE_DIR = WORKSPACE_DIR
 _SRC_DIR = SRC_DIR
+_REALSENSE_VIEWER = '/usr/bin/realsense-viewer'
+FORCE_STOP_TIMEOUT_MS = 8000
 
 
 class SensorMixin:
@@ -1306,36 +1308,44 @@ class SensorMixin:
         if self.runtime_mode == SIM_MODE:
             self._on_simulation_radar_batch('destroy')
             return
-        if self._proc_lidar is None or self._proc_lidar.state() == QProcess.NotRunning:
+        proc = self._proc_lidar
+        if proc is None or proc.state() == QProcess.NotRunning:
             self._log('Livox 雷达驱动未在运行')
             return
 
         self._log('正在停止 Livox 雷达驱动...')
         # 向整个进程组发 SIGINT（让 ros2 launch 优雅退出）
-        pid = self._proc_lidar.processId()
+        pid = proc.processId()
         if pid:
             try:
                 os.killpg(os.getpgid(pid), signal.SIGINT)
             except (ProcessLookupError, PermissionError):
-                self._proc_lidar.terminate()
+                proc.terminate()
         else:
-            self._proc_lidar.terminate()
+            proc.terminate()
 
         # 如果 8 秒内没退出就强制结束整个进程组
-        QTimer.singleShot(FORCE_STOP_TIMEOUT_MS, lambda: self._force_kill_lidar())
+        QTimer.singleShot(
+            FORCE_STOP_TIMEOUT_MS,
+            lambda proc=proc: self._force_kill_lidar(proc),
+        )
 
 
-    def _force_kill_lidar(self):
-        if self._proc_lidar and self._proc_lidar.state() != QProcess.NotRunning:
+    def _force_kill_lidar(self, proc=None):
+        if proc is None:
+            proc = self._proc_lidar
+        if proc is not self._proc_lidar:
+            return
+        if proc and proc.state() != QProcess.NotRunning:
             self._log('Livox 雷达驱动未响应 SIGINT，强制终止')
-            pid = self._proc_lidar.processId()
+            pid = proc.processId()
             if pid:
                 try:
                     os.killpg(os.getpgid(pid), signal.SIGKILL)
                     return
                 except (ProcessLookupError, PermissionError, OSError):
                     pass
-            self._proc_lidar.kill()
+            proc.kill()
 
 
     def _on_lidar_finished(self, code, status):

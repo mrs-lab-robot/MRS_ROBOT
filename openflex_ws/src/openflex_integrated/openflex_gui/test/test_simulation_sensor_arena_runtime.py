@@ -133,7 +133,22 @@ class SimulationSensorArenaRuntimeTest(unittest.TestCase):
         )
         self.profile_dir = Path(self.settings_dir.name) / "simulation_machines"
         profile_store = main_window_module.SimulationMachineProfileStore(self.profile_dir)
-        for profile in main_window_module.SIMULATION_TARGETS.values():
+        for profile in (
+            {
+                "id": "local",
+                "name": "Local test machine",
+                "local": True,
+                "arena_client_address": "127.0.0.1",
+            },
+            {
+                "id": "workstation-6000ada",
+                "name": "Remote test workstation",
+                "local": False,
+                "host": "192.0.2.30",
+                "user": "testuser",
+                "arena_client_address": "192.0.2.81",
+            },
+        ):
             profile_store.save(profile)
 
         self.motor_adapter = None

@@ -57,7 +57,7 @@ class Signal:
 
 class ArenaRuntimeControllerTest(unittest.TestCase):
     def test_remote_paths_are_validated_as_target_paths_without_local_tilde_expansion(self):
-        profile = {"local": False, "host": "100.100.2.20", "user": "robot", "port": 22}
+        profile = {"local": False, "host": "192.0.2.20", "user": "robot", "port": 22}
         controller = ArenaRuntimeController(
             repo_path_getter=lambda: profile["repo"],
             python_path_getter=lambda: profile["python"],
@@ -91,12 +91,12 @@ class ArenaRuntimeControllerTest(unittest.TestCase):
             task_yaml.write_text("task: {}\n", encoding="utf-8")
             kit_runner = Runner()
             profile = {
-                "id": "arena-remote", "local": False, "host": "100.100.2.20",
+                "id": "arena-remote", "local": False, "host": "192.0.2.20",
                 "user": "robot", "port": 22, "key_path": "",
                 "arena_repo_root": "/home/robot/MRS_ROBOT_sim/arena_benchmark",
                 "arena_python_path": "/home/robot/.venv/arena/bin/python",
                 "arena_hdf5_root": "/data/arena/hdf5",
-                "arena_client_address": "100.100.2.81",
+                "arena_client_address": "198.51.100.81",
             }
             controller = ArenaRuntimeController(
                 repo_path_getter=lambda: profile["arena_repo_root"],

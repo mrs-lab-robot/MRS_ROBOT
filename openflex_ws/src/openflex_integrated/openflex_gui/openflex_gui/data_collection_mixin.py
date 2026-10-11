@@ -9,6 +9,7 @@ This mixin contains all data collection workflow logic.
 import json
 import os
 import re
+import signal
 import shlex
 import shutil
 from pathlib import Path
@@ -606,40 +607,46 @@ class DataCollectionMixin:
             self.btn_data_collection_stop.setEnabled(False)
             self.simulation_record_runner.stop()
             return
-        if not self._process_running(self._proc_data_collection):
+        proc = self._proc_data_collection
+        if not self._process_running(proc):
             self.data_collection_status.setText('数据采集未在运行。')
             self.btn_data_collection_stop.setEnabled(False)
             return
         self.data_collection_status.setText('正在停止数据采集...')
         self.btn_data_collection_stop.setEnabled(False)
-        pid = self._proc_data_collection.processId()
+        pid = proc.processId()
         if pid:
             try:
                 os.killpg(os.getpgid(pid), signal.SIGINT)
             except (ProcessLookupError, PermissionError, OSError):
-                self._proc_data_collection.terminate()
+                proc.terminate()
         else:
-            self._proc_data_collection.terminate()
-        QTimer.singleShot(FORCE_STOP_TIMEOUT_MS, self._force_kill_data_collection)
+            proc.terminate()
+        QTimer.singleShot(
+            FORCE_STOP_TIMEOUT_MS,
+            lambda proc=proc: self._force_kill_data_collection(proc),
+        )
 
 
-
-# Method: _force_kill_data_collection (lines 3415-3430)
-    def _force_kill_data_collection(self):
-        if self.runtime_mode == 'sim' and self.simulation_record_runner.is_running:
-            self._append_data_collection_log('仿真采集进程未响应中断，正在请求强制停止。')
-            self.simulation_record_runner.force_stop()
+    def _force_kill_data_collection(self, proc=None):
+        if proc is None:
+            if self.runtime_mode == 'sim' and self.simulation_record_runner.is_running:
+                self._append_data_collection_log('仿真采集进程未响应中断，正在请求强制停止。')
+                self.simulation_record_runner.force_stop()
+                return
+            proc = self._proc_data_collection
+        if proc is not self._proc_data_collection:
             return
-        if self._process_running(self._proc_data_collection):
+        if self._process_running(proc):
             self._append_data_collection_log('采集进程未响应 SIGINT，正在强制终止。')
-            pid = self._proc_data_collection.processId()
+            pid = proc.processId()
             if pid:
                 try:
                     os.killpg(os.getpgid(pid), signal.SIGKILL)
                     return
                 except (ProcessLookupError, PermissionError, OSError):
                     pass
-            self._proc_data_collection.kill()
+            proc.kill()
 
 
 

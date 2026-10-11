@@ -203,6 +203,27 @@ class FakeTrainingProcess:
         return True
 
 
+class FakeStopProcess:
+    def __init__(self, pid):
+        self.pid = pid
+        self.process_state = QProcess.Running
+        self.terminate_calls = 0
+        self.kill_calls = 0
+
+    def state(self):
+        return self.process_state
+
+    def processId(self):
+        return self.pid
+
+    def terminate(self):
+        self.terminate_calls += 1
+
+    def kill(self):
+        self.kill_calls += 1
+        self.process_state = QProcess.NotRunning
+
+
 class FakeIsaacSimRunner:
     def __init__(self):
         self.output = FakeSignal()
@@ -306,13 +327,83 @@ class MainWindowUiTest(unittest.TestCase):
 
     def setUp(self):
         self.settings_dir = tempfile.TemporaryDirectory()
+        self.settings_path = Path(self.settings_dir.name)
         self.settings = QSettings(
             os.path.join(self.settings_dir.name, "openflex-test.ini"),
             QSettings.Format.IniFormat,
         )
         self.profile_dir = Path(self.settings_dir.name) / "simulation_machines"
         profile_store = main_window_module.SimulationMachineProfileStore(self.profile_dir)
-        for profile in main_window_module.SIMULATION_TARGETS.values():
+        self.test_ros_bin = self.settings_path / "bin"
+        self.test_ros_bin.mkdir()
+        fake_ros2 = self.test_ros_bin / "ros2"
+        fake_ros2.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        fake_ros2.chmod(0o755)
+        self.test_ros_setup = self.settings_path / "ros-setup.bash"
+        self.test_ros_setup.write_text(
+            f'export PATH="{self.test_ros_bin}:$PATH"\n', encoding="utf-8"
+        )
+        self.test_underlay_setup = Path(self.settings_dir.name) / "underlay-setup.bash"
+        self.test_underlay_setup.write_text("# GUI test underlay setup\n", encoding="utf-8")
+        self.test_isaac_runtime = Path(self.settings_dir.name) / "isaacsim" / "runtime"
+        self.test_isaac_runtime.mkdir(parents=True)
+        (self.test_isaac_runtime / "python.sh").write_text(
+            "#!/bin/sh\nexit 0\n", encoding="utf-8"
+        )
+        self.test_arena_repo_root = (
+            Path(__file__).resolve().parents[5]
+            / "MRS_ROBOT_sim"
+            / "arena_benchmark"
+        )
+        self.test_arena_python_path = (
+            self.test_arena_repo_root / ".venv" / "bin" / "python"
+        )
+        test_profiles = (
+            {
+                "id": "local",
+                "name": "Local test machine",
+                "local": True,
+                "ros_setup": str(self.test_ros_setup),
+                "underlay_setup": str(self.test_underlay_setup),
+                "repo_root": "/workspace/test/isaacsim_robot",
+                "isaac_path": str(self.test_isaac_runtime),
+                "vla_workspace": "/workspace/test",
+                "lerobot_python": "/usr/bin/python3",
+                "lerobot_pythonpath": "/workspace/test/site-packages",
+                "dataset_root": "/data/local-test/datasets/lerobot",
+                "isaac_lab_python": "/usr/bin/python3",
+                "episode_root": "/data/local-test/arena/hdf5",
+                "sim_client_address": "192.0.2.81",
+                "arena_repo_root": str(self.test_arena_repo_root),
+                "arena_python_path": str(self.test_arena_python_path),
+                "arena_client_address": "192.0.2.81",
+                "arena_hdf5_root": "/data/local-test/arena/hdf5",
+            },
+            {
+                "id": "workstation-6000ada",
+                "name": "Remote test workstation",
+                "local": False,
+                "host": "192.0.2.30",
+                "user": "testuser",
+                "port": 22,
+                "ros_setup": "/opt/ros/test/setup.bash",
+                "underlay_setup": "/workspace/test/openflex_ws/install/setup.bash",
+                "repo_root": "/workspace/test/isaacsim_robot",
+                "isaac_path": "/workspace/test/isaacsim",
+                "vla_workspace": "/workspace/test",
+                "lerobot_python": "/usr/bin/python3",
+                "lerobot_pythonpath": "/workspace/test/site-packages",
+                "dataset_root": "/data/remote-test/datasets/lerobot",
+                "isaac_lab_python": "/workspace/test/isaacsim/python.sh",
+                "episode_root": "/data/remote-test/arena/hdf5",
+                "sim_client_address": "192.0.2.81",
+                "arena_repo_root": "/workspace/test/MRS_ROBOT_sim/arena_benchmark",
+                "arena_python_path": "/workspace/test/MRS_ROBOT_sim/arena_benchmark/.venv/bin/python",
+                "arena_client_address": "192.0.2.81",
+                "arena_hdf5_root": "/data/remote-test/arena/hdf5",
+            },
+        )
+        for profile in test_profiles:
             profile_store.save(profile)
         self.motor_adapter = None
         self.motor_adapters = []
@@ -776,7 +867,7 @@ class MainWindowUiTest(unittest.TestCase):
         self.window.simulation_target_combo.setCurrentIndex(remote_index)
 
         field = self.window.collection_storage_path_edit
-        new_path = '/home/1024201092WYH/Robot/MRS_ROBOT_sim/arena_benchmark/outputs/collect-test'
+        new_path = '/data/test-workstation/arena/outputs/collect-test'
         field.setText(new_path)
         self.window._on_collection_storage_path_edited()
 
@@ -797,7 +888,7 @@ class MainWindowUiTest(unittest.TestCase):
         from unittest.mock import patch as _patch
         from openflex_gui import remote_dir_browse
 
-        target = {'host': 'example', 'user': 'robot', 'port': 22, 'local': False}
+        target = {'host': 'example', 'user': 'testuser', 'port': 22, 'local': False}
         fake = type(
             'FakeResult', (),
             {'returncode': 0, 'stdout': '/data\nsubA/\nsubB/\nfile.txt\n', 'stderr': ''},
@@ -810,7 +901,7 @@ class MainWindowUiTest(unittest.TestCase):
         self.assertEqual(directories, ['subA', 'subB'])
         argv = run_mock.call_args.args[0]
         self.assertEqual(argv[0], 'ssh')
-        self.assertIn('robot@example', argv)
+        self.assertIn('testuser@example', argv)
 
     def test_arena_backend_keeps_shared_machine_and_runtime_options_visible(self):
         self.window.btn_runtime_mode_sim.click()
@@ -893,10 +984,10 @@ class MainWindowUiTest(unittest.TestCase):
         self.assertFalse(dialog.arena_environment_group.isHidden())
         self.assertIsNotNone(dialog.findChild(QLineEdit, "arenaClientAddress"))
         self.assertIsNotNone(dialog.findChild(QLineEdit, "arenaHdf5Root"))
-        dialog.arena_client_address_edit.setText("100.100.2.81")
+        dialog.arena_client_address_edit.setText("192.0.2.81")
         dialog.arena_hdf5_root_edit.setText("/data/arena/hdf5")
         updated = dialog.profile(self.window.simulation_targets["workstation-6000ada"])
-        self.assertEqual(updated["arena_client_address"], "100.100.2.81")
+        self.assertEqual(updated["arena_client_address"], "192.0.2.81")
         self.assertEqual(updated["arena_hdf5_root"], "/data/arena/hdf5")
 
     def test_simulation_sidebar_routes_the_eight_four_character_workflow_pages(self):
@@ -1809,6 +1900,7 @@ class MainWindowUiTest(unittest.TestCase):
         self.assertFalse(self.window.inference_start_button.isEnabled())
 
     def test_simulation_recording_dataset_can_be_selected_for_training_on_same_host(self):
+        self.window.edit_data_repo.setText("testuser/pick_test01")
         target_index = self.window.simulation_target_combo.findData("workstation-6000ada")
         self.window.simulation_target_combo.setCurrentIndex(target_index)
         self.window.btn_runtime_mode_simulation.click()
@@ -1816,20 +1908,21 @@ class MainWindowUiTest(unittest.TestCase):
         self.window._use_simulation_dataset_for_training()
 
         selected_server = self.window._selected_training_server()
-        self.assertEqual(selected_server["host"], "100.100.2.30")
+        self.assertEqual(selected_server["host"], "192.0.2.30")
         self.assertTrue(self.window.training_dataset_remote_check.isChecked())
         self.assertEqual(
             self.window.training_dataset_edit.text(),
-            "/home/1024201092WYH/openflex_all/datasets/lerobot/pick_TEST01",
+            "/data/remote-test/datasets/lerobot/pick_test01",
         )
-        self.assertEqual(self.window.training_repo_id_edit.text(), "1024201092WYH/pick_TEST01")
+        self.assertEqual(self.window.training_repo_id_edit.text(), "testuser/pick_test01")
         self.assertFalse(self.window.btn_training_upload.isEnabled())
 
     def test_simulation_dataset_can_be_streamed_to_selected_remote_training_server(self):
+        self.window.edit_data_repo.setText("testuser/pick_test01")
         self.window._training_servers = [{
-            "name": "A100", "host": "172.28.62.17", "user": "trainer", "port": 22,
-            "remote_root": "/nvme3/data_wyh/datasets/lerobot",
-            "python": "/home/trainer/.conda/envs/lerobot/bin/python",
+            "name": "Remote training test server", "host": "198.51.100.17", "user": "testuser", "port": 22,
+            "remote_root": "/data/training/datasets/lerobot",
+            "python": "/workspace/test/venv/bin/python",
         }]
         self.window.simulation_target_combo.setCurrentIndex(
             self.window.simulation_target_combo.findData("workstation-6000ada")
@@ -1837,7 +1930,7 @@ class MainWindowUiTest(unittest.TestCase):
         self.window.btn_runtime_mode_simulation.click()
         self.window._refresh_training_server_combo()
         self.window.training_server_combo.setCurrentIndex(
-            self.window.training_server_combo.findText("A100")
+            self.window.training_server_combo.findText("Remote training test server")
         )
         self.window._training_connected = True
         self.window._set_training_controls_enabled(True)
@@ -1852,17 +1945,17 @@ class MainWindowUiTest(unittest.TestCase):
         self.assertTrue(self.training_processes, self.window.training_log.toPlainText())
         transfer = self.training_processes[-1]
         self.assertEqual(transfer.arguments[0], "/bin/bash")
-        self.assertIn("100.100.2.30", transfer.arguments[-1])
-        self.assertIn("172.28.62.17", transfer.arguments[-1])
+        self.assertIn("192.0.2.30", transfer.arguments[-1])
+        self.assertIn("198.51.100.17", transfer.arguments[-1])
         self.assertIn("set -o pipefail", transfer.arguments[-1])
         transfer.finished.emit(0, QProcess.NormalExit)
 
         self.assertTrue(self.window.training_dataset_remote_check.isChecked())
         self.assertEqual(
             self.window.training_dataset_edit.text(),
-            "/nvme3/data_wyh/datasets/lerobot/1024201092WYH/pick_TEST01",
+            "/data/training/datasets/lerobot/testuser/pick_test01",
         )
-        self.assertEqual(self.window.training_repo_id_edit.text(), "1024201092WYH/pick_TEST01")
+        self.assertEqual(self.window.training_repo_id_edit.text(), "testuser/pick_test01")
 
     def test_simulation_collection_preflight_starts_remote_recording_and_stops_safely(self):
         # NOTE(refactor 2026-10): Simplified test - verifies Arena-only backend mode
@@ -1985,19 +2078,12 @@ class MainWindowUiTest(unittest.TestCase):
         self.assertEqual(len(self.arena_task_runners), 2)
         # NOTE(refactor 2026-10): Arena Capture 卡已移除；LeRobot 导出按钮仅作为隐藏兼容载体保留。
 
-    def test_arena_panel_defaults_to_integrated_sim_repository_directory(self):
+    def test_arena_panel_uses_the_local_test_profile_paths(self):
         arena_root = Path(self.window.arena_repo_edit.text())
-        self.assertEqual(arena_root.parts[-2:], ("MRS_ROBOT_sim", "arena_benchmark"))
-        canonical_python = arena_root / ".venv" / "bin" / "python"
-        legacy_python = arena_root.parents[1] / "MRS_ROBOT_arena" / ".venv" / "bin" / "python"
-        expected_python = (
-            canonical_python if canonical_python.exists()
-            else legacy_python if legacy_python.exists()
-            else canonical_python
-        )
+        self.assertEqual(arena_root, self.test_arena_repo_root)
         self.assertEqual(
             Path(self.window.arena_python_edit.text()),
-            expected_python,
+            self.test_arena_python_path,
         )
 
     def test_arena_collection_panel_selects_upstream_and_first_party_scene_tasks(self):
@@ -2222,8 +2308,8 @@ class MainWindowUiTest(unittest.TestCase):
         profile = self.window.simulation_targets["workstation-6000ada"]
         profile.update({
             "arena_hdf5_root": "/data/arena/hdf5",
-            "arena_repo_root": "/home/robot/MRS_ROBOT_sim/arena_benchmark",
-            "arena_python_path": "/home/robot/.venv/arena/bin/python",
+            "arena_repo_root": "/workspace/test/MRS_ROBOT_sim/arena_benchmark",
+            "arena_python_path": "/workspace/test/venv/arena/bin/python",
         })
         self.window.arena_kit_runner.is_running = True
         payload = {
@@ -2376,11 +2462,11 @@ class MainWindowUiTest(unittest.TestCase):
         remote_profile = self.window.simulation_targets[target_id]
         remote_profile.update({
             "local": False,
-            "host": "robot.example",
-            "user": "robot",
-            "arena_repo_root": "/home/robot/MRS_ROBOT_sim/arena_benchmark",
-            "arena_python_path": "/home/robot/MRS_ROBOT_sim/arena_benchmark/.venv/bin/python",
-            "arena_client_address": "192.168.10.20",
+            "host": "test-workstation.example",
+            "user": "testuser",
+            "arena_repo_root": "/workspace/test/MRS_ROBOT_sim/arena_benchmark",
+            "arena_python_path": "/workspace/test/MRS_ROBOT_sim/arena_benchmark/.venv/bin/python",
+            "arena_client_address": "192.0.2.20",
             "arena_hdf5_root": "/data/arena/hdf5",
         })
         self.window.arena_repo_edit.setText(remote_profile["arena_repo_root"])
@@ -2412,11 +2498,11 @@ class MainWindowUiTest(unittest.TestCase):
         remote_profile = self.window.simulation_targets[target_id]
         remote_profile.update({
             "local": False,
-            "host": "robot.example",
-            "user": "robot",
-            "arena_repo_root": "/home/robot/MRS_ROBOT_sim/arena_benchmark",
-            "arena_python_path": "/home/robot/MRS_ROBOT_sim/arena_benchmark/.venv/bin/python",
-            "arena_client_address": "192.168.10.20",
+            "host": "test-workstation.example",
+            "user": "testuser",
+            "arena_repo_root": "/workspace/test/MRS_ROBOT_sim/arena_benchmark",
+            "arena_python_path": "/workspace/test/MRS_ROBOT_sim/arena_benchmark/.venv/bin/python",
+            "arena_client_address": "192.0.2.20",
             "arena_hdf5_root": "/data/arena/hdf5",
         })
         self.window.arena_repo_edit.setText(remote_profile["arena_repo_root"])
@@ -2447,20 +2533,20 @@ class MainWindowUiTest(unittest.TestCase):
         warning.assert_called_once()
 
     def test_vr_log_surfaces_private_lan_ip_and_filters_tailscale_and_container_ips(self):
-        self.window._on_simulation_control_output("  192.168.3.")
+        self.window._on_simulation_control_output("  192.168.56.")
         self.window._on_simulation_control_output("102/24 dev eno1" + chr(10))
-        self.window._on_simulation_control_output("  100.100.2.30/32 dev tailscale0" + chr(10))
-        self.window._on_simulation_control_output("  172.17.0.1/16 dev docker0" + chr(10))
+        self.window._on_simulation_control_output("  10.23.45.6/32 dev tailscale0" + chr(10))
+        self.window._on_simulation_control_output("  172.20.0.1/16 dev docker0" + chr(10))
 
         self.assertEqual(
             self.window.simulation_vr_setup_hint.text(),
-            "VR 地址：192.168.3.102 · UDP 5100",
+            "VR 地址：192.168.56.102 · UDP 5100",
         )
         self.assertNotIn(
-            "100.100.2.30", self.window.simulation_vr_setup_hint.text()
+            "10.23.45.6", self.window.simulation_vr_setup_hint.text()
         )
         self.assertNotIn(
-            "172.17.0.1", self.window.simulation_vr_setup_hint.text()
+            "172.20.0.1", self.window.simulation_vr_setup_hint.text()
         )
 
     def test_legacy_simulation_preflight_and_launch_buttons_are_disabled(self):
@@ -2520,14 +2606,14 @@ class MainWindowUiTest(unittest.TestCase):
         dialog.set_profile(profile)
 
         def accept_with_changed_path():
-            dialog.arena_repo_edit.setText("/home/robot/MRS_ROBOT_sim/arena_benchmark")
+            dialog.arena_repo_edit.setText("/workspace/test/MRS_ROBOT_sim/arena_benchmark")
             dialog.arena_python_edit.setText(
-                "/home/robot/MRS_ROBOT_sim/arena_benchmark/.venv/bin/python"
+                "/workspace/test/MRS_ROBOT_sim/arena_benchmark/.venv/bin/python"
             )
-            dialog.arena_client_address_edit.setText("192.168.10.20")
-            dialog.arena_hdf5_root_edit.setText("/data/mrs-episodes")
+            dialog.arena_client_address_edit.setText("192.0.2.20")
+            dialog.arena_hdf5_root_edit.setText("/data/test/arena/hdf5")
             dialog.lerobot_pythonpath_edit.setText(
-                "/home/test/openflex_ws/.cache/lerobot_runtime_py310/site-packages"
+                "/workspace/test/openflex_ws/site-packages"
             )
             return QDialog.Accepted
 
@@ -2538,17 +2624,17 @@ class MainWindowUiTest(unittest.TestCase):
         saved_profile = yaml.safe_load(profile_path.read_text(encoding="utf-8"))
         self.assertEqual(
             saved_profile["arena_repo_root"],
-            "/home/robot/MRS_ROBOT_sim/arena_benchmark",
+            "/workspace/test/MRS_ROBOT_sim/arena_benchmark",
         )
         self.assertEqual(
             saved_profile["arena_python_path"],
-            "/home/robot/MRS_ROBOT_sim/arena_benchmark/.venv/bin/python",
+            "/workspace/test/MRS_ROBOT_sim/arena_benchmark/.venv/bin/python",
         )
-        self.assertEqual(saved_profile["arena_hdf5_root"], "/data/mrs-episodes")
-        self.assertEqual(saved_profile["arena_client_address"], "192.168.10.20")
+        self.assertEqual(saved_profile["arena_hdf5_root"], "/data/test/arena/hdf5")
+        self.assertEqual(saved_profile["arena_client_address"], "192.0.2.20")
         self.assertEqual(
             saved_profile["lerobot_pythonpath"],
-            "/home/test/openflex_ws/.cache/lerobot_runtime_py310/site-packages",
+            "/workspace/test/openflex_ws/site-packages",
         )
         self.assertFalse(self.window.btn_simulation_start.isEnabled())
         self.assertFalse(self.window.btn_simulation_rviz_start.isEnabled())
@@ -2564,10 +2650,10 @@ class MainWindowUiTest(unittest.TestCase):
         command = self.arena_task_runners[0].starts[0][1]
         script = command.arguments[-1]
         self.assertIn(
-            "MRS_ARENA_PYTHON=/home/robot/MRS_ROBOT_sim/arena_benchmark/.venv/bin/python",
+            "MRS_ARENA_PYTHON=/workspace/test/MRS_ROBOT_sim/arena_benchmark/.venv/bin/python",
             script,
         )
-        self.assertIn("--record-dir /data/mrs-episodes", script)
+        self.assertIn("--record-dir /data/test/arena/hdf5", script)
         # NOTE(refactor 2026-10): START 不再生成 Worker --config-json；机器 YAML 驱动 Arena SSH 命令。
 
     def test_canceled_machine_configuration_does_not_change_runtime_environment(self):
@@ -2587,17 +2673,17 @@ class MainWindowUiTest(unittest.TestCase):
         )
         self.assertEqual(saved_profile["isaac_path"], original_path)
 
-    def test_6000_profile_uses_the_split_ros_workspace_and_asset_repository_defaults(self):
+    def test_remote_profile_selection_loads_test_fixture_paths(self):
         index = self.window.simulation_target_combo.findData("workstation-6000ada")
         self.window.simulation_target_combo.setCurrentIndex(index)
 
         self.assertEqual(
             self.window.sim_underlay_edit.text(),
-            "/home/1024201092WYH/Robot/openflex_ws/install/setup.bash",
+            "/workspace/test/openflex_ws/install/setup.bash",
         )
         self.assertEqual(
             self.window.sim_repo_edit.text(),
-            "/home/1024201092WYH/Robot/isaacsim_robot",
+            "/workspace/test/isaacsim_robot",
         )
 
     def test_machine_yaml_is_the_authority_for_local_paths(self):
@@ -2645,9 +2731,10 @@ class MainWindowUiTest(unittest.TestCase):
             main_window_module.SIMULATION_PROFILE_MIGRATION_KEY, type=bool
         ))
 
-    def test_local_isaacsim_default_uses_installed_6_runtime_not_legacy_shim(self):
+    def test_local_isaacsim_profile_uses_the_test_runtime_path(self):
         runtime = Path(self.window.simulation_targets['local']['isaac_path'])
 
+        self.assertEqual(runtime, self.test_isaac_runtime)
         self.assertTrue((runtime / 'python.sh').is_file())
         self.assertEqual(runtime.name, 'runtime')
 
@@ -2957,8 +3044,8 @@ class MainWindowUiTest(unittest.TestCase):
         self.window.training_dataset_edit.setText(str(dataset))
         self.window.training_repo_id_edit.setText("openflex/pick_cube")
         self.window._training_servers = [{
-            "name": "gpu", "host": "10.0.0.8", "user": "trainer", "port": 2222,
-            "remote_root": "/srv/lerobot", "environment": "lerobot-act",
+            "name": "gpu", "host": "192.0.2.8", "user": "testuser", "port": 2222,
+            "remote_root": "/data/training/lerobot", "environment": "lerobot-act",
         }]
         self.window._refresh_training_server_combo()
         self.window.training_server_combo.setCurrentIndex(1)
@@ -2973,7 +3060,7 @@ class MainWindowUiTest(unittest.TestCase):
         upload = self.training_processes[-1]
         self.assertEqual(upload.arguments[0], "rsync")
         self.assertIn(
-            "trainer@10.0.0.8:/srv/lerobot/openflex/pick_cube/", upload.arguments
+            "testuser@192.0.2.8:/data/training/lerobot/openflex/pick_cube/", upload.arguments
         )
         upload.finished.emit(0, QProcess.NormalExit)
 
@@ -2981,10 +3068,10 @@ class MainWindowUiTest(unittest.TestCase):
         training = self.training_processes[-1]
         # NOTE(refactor 2026-10): 数据传输使用 rsync，实际训练由 SSH 启动并复用自动生成的输出目录。
         self.assertEqual(training.arguments[0], "ssh")
-        self.assertIn("/srv/lerobot/openflex/pick_cube/meta/info.json", training.arguments[-1])
+        self.assertIn("/data/training/lerobot/openflex/pick_cube/meta/info.json", training.arguments[-1])
         self.assertIn("--policy.type=act", training.arguments[-1])
         output_dir = self.window.training_output_edit.text()
-        self.assertRegex(output_dir, r"^/srv/lerobot/outputs/pick_cube__act__\d{8}_\d{6}_\d{6}$")
+        self.assertRegex(output_dir, r"^/data/training/lerobot/outputs/pick_cube__act__\d{8}_\d{6}_\d{6}$")
         self.assertIn(output_dir, training.arguments[-1])
         self.assertTrue(self.window.btn_training_stop.isEnabled())
         self.window.btn_training_stop.click()
@@ -3000,7 +3087,7 @@ class MainWindowUiTest(unittest.TestCase):
         download = self.training_processes[-1]
         self.assertEqual(download.arguments[0], "rsync")
         self.assertIn(
-            f"trainer@10.0.0.8:{output_dir}/",
+            f"testuser@192.0.2.8:{output_dir}/",
             download.arguments,
         )
         download.finished.emit(0, QProcess.NormalExit)
@@ -3008,7 +3095,7 @@ class MainWindowUiTest(unittest.TestCase):
 
     def test_stale_server_check_cannot_connect_new_selection(self):
         self.window._training_servers = [{
-            "name": "gpu", "host": "10.0.0.8", "user": "trainer", "port": 22,
+            "name": "gpu", "host": "192.0.2.8", "user": "testuser", "port": 22,
             "remote_root": "/data/lerobot", "environment": "lerobot-act",
         }]
         self.window._refresh_training_server_combo()
@@ -3047,7 +3134,7 @@ class MainWindowUiTest(unittest.TestCase):
 
     def test_training_server_dialog_constrains_ssh_port(self):
         dialog = TrainingServerDialog({
-            "name": "gpu", "host": "10.0.0.8", "user": "trainer", "port": 70000,
+            "name": "gpu", "host": "192.0.2.8", "user": "testuser", "port": 70000,
         })
 
         self.assertEqual(dialog.port_edit.minimum(), 1)
@@ -3082,7 +3169,7 @@ class MainWindowUiTest(unittest.TestCase):
     def test_existing_dataset_target_requires_confirmation_and_is_deleted_when_confirmed(self):
         with tempfile.TemporaryDirectory() as parent:
             self.window.edit_data_output_dir.setText(parent)
-            self.window.edit_data_repo.setText("1024201092WYH/repeated_pick")
+            self.window.edit_data_repo.setText("testuser/repeated_pick")
             target = Path(parent) / "repeated_pick"
             target.mkdir()
             marker = target / "old.parquet"
@@ -3095,6 +3182,184 @@ class MainWindowUiTest(unittest.TestCase):
             with patch("openflex_gui.main_window.QMessageBox.question", return_value=QMessageBox.Yes):
                 self.assertTrue(self.window._confirm_and_prepare_data_collection_target())
             self.assertFalse(target.exists())
+
+    def test_shutdown_all_calls_real_collection_stop_slot(self):
+        self.window.runtime_mode = "real"
+        collection = FakeStopProcess(4101)
+        self.window._proc_data_collection = collection
+
+        try:
+            with patch("os.getpgid", return_value=4101), \
+                    patch("os.killpg") as killpg, \
+                    patch("openflex_gui.data_collection_mixin.QTimer.singleShot") as timer:
+                self.window._on_shutdown_all()
+
+            killpg.assert_called_once_with(4101, signal.SIGINT)
+            timer.assert_called_once()
+            self.assertTrue(self.window._shutdown_all_pending)
+        finally:
+            collection.process_state = QProcess.NotRunning
+            self.window._proc_data_collection = None
+            self.window._shutdown_all_pending = False
+
+    def test_collection_force_stop_timeout_cannot_kill_restarted_process(self):
+        self.window.runtime_mode = "real"
+        stopped = FakeStopProcess(4201)
+        restarted = FakeStopProcess(4202)
+        self.window._proc_data_collection = stopped
+
+        try:
+            with patch("os.getpgid", return_value=4201), \
+                    patch("os.killpg") as killpg, \
+                    patch("openflex_gui.data_collection_mixin.QTimer.singleShot") as timer:
+                self.window._on_stop_data_collection()
+                callback = timer.call_args.args[1]
+                callback()
+                stopped.process_state = QProcess.NotRunning
+                self.window._proc_data_collection = restarted
+                callback()
+
+            self.assertEqual(
+                [call.args for call in killpg.call_args_list],
+                [(4201, signal.SIGINT), (4201, signal.SIGKILL)],
+            )
+            self.assertEqual(stopped.kill_calls, 0)
+            self.assertEqual(restarted.kill_calls, 0)
+            self.assertEqual(restarted.state(), QProcess.Running)
+        finally:
+            stopped.process_state = QProcess.NotRunning
+            restarted.process_state = QProcess.NotRunning
+            self.window._proc_data_collection = None
+
+    def test_old_real_collection_timeout_does_not_stop_new_simulation_recording(self):
+        self.window.runtime_mode = "real"
+        stopped = FakeStopProcess(4251)
+        runner = self.window.simulation_record_runner
+        was_running = runner.is_running
+        self.window._proc_data_collection = stopped
+
+        try:
+            with patch("os.getpgid", return_value=4251), \
+                    patch("os.killpg"), \
+                    patch("openflex_gui.data_collection_mixin.QTimer.singleShot") as timer:
+                self.window._on_stop_data_collection()
+                callback = timer.call_args.args[1]
+
+            stopped.process_state = QProcess.NotRunning
+            self.window._proc_data_collection = None
+            self.window.runtime_mode = "sim"
+            runner.is_running = True
+            with patch.object(runner, "force_stop") as force_stop:
+                callback()
+                force_stop.assert_not_called()
+                self.window._force_kill_data_collection()
+                force_stop.assert_called_once_with()
+        finally:
+            runner.is_running = was_running
+            stopped.process_state = QProcess.NotRunning
+            self.window._proc_data_collection = None
+
+    def test_lidar_force_stop_timeout_cannot_kill_restarted_process(self):
+        self.window.runtime_mode = "real"
+        stopped = FakeStopProcess(4301)
+        restarted = FakeStopProcess(4302)
+        self.window._proc_lidar = stopped
+
+        try:
+            with patch("os.getpgid", return_value=4301), \
+                    patch("os.killpg") as killpg, \
+                    patch("openflex_gui.sensor_mixin.QTimer.singleShot") as timer:
+                self.window._on_stop_lidar_viewer()
+                callback = timer.call_args.args[1]
+                callback()
+                stopped.process_state = QProcess.NotRunning
+                self.window._proc_lidar = restarted
+                callback()
+
+            self.assertEqual(
+                [call.args for call in killpg.call_args_list],
+                [(4301, signal.SIGINT), (4301, signal.SIGKILL)],
+            )
+            self.assertEqual(stopped.kill_calls, 0)
+            self.assertEqual(restarted.kill_calls, 0)
+            self.assertEqual(restarted.state(), QProcess.Running)
+        finally:
+            stopped.process_state = QProcess.NotRunning
+            restarted.process_state = QProcess.NotRunning
+            self.window._proc_lidar = None
+
+    def test_camera_stop_schedules_force_stop_timeout(self):
+        self.window.runtime_mode = "real"
+        camera = FakeStopProcess(4401)
+        self.window._proc_camera_ros = camera
+
+        try:
+            with patch.object(self.window._camera_preview_bridge, "stop"), \
+                    patch.object(self.window, "_terminate_camera_process") as terminate, \
+                    patch.object(self.window, "_force_stop_camera_process") as force_stop, \
+                    patch("openflex_gui.sensor_mixin.QTimer.singleShot") as timer:
+                self.window._on_stop_camera_viewer()
+                terminate.assert_called_once_with(camera, True)
+                stop_timeouts = [call for call in timer.call_args_list if call.args[0] == 8000]
+                self.assertEqual(len(stop_timeouts), 1)
+                stop_timeouts[0].args[1]()
+                force_stop.assert_called_once_with(camera, True)
+        finally:
+            camera.process_state = QProcess.NotRunning
+            self.window._proc_camera_ros = None
+
+    def test_sensor_camera_config_picker_calls_file_dialog(self):
+        with patch(
+            "PySide6.QtWidgets.QFileDialog.getOpenFileName",
+            return_value=("", ""),
+        ) as choose_file:
+            self.window._on_choose_data_camera()
+
+        choose_file.assert_called_once()
+
+    def test_camera_viewer_slot_checks_viewer_path_without_starting_process(self):
+        self.window.runtime_mode = "real"
+        try:
+            with patch.object(self.window, "_deployment_blocks_action", return_value=False), \
+                    patch("openflex_gui.sensor_mixin.os.path.isfile", return_value=False) as isfile, \
+                    patch.object(self.window, "_log_err") as log_err:
+                self.window._on_start_camera_viewer()
+
+            isfile.assert_called_once_with("/usr/bin/realsense-viewer")
+            log_err.assert_called_once_with("RealSense Viewer 不存在: /usr/bin/realsense-viewer")
+        finally:
+            self.window._proc_camera = None
+            self.window._proc_camera_ros = None
+
+    def test_local_training_termination_paths_send_expected_signals(self):
+        connection = FakeStopProcess(4501)
+        training = FakeStopProcess(4502)
+        self.window._training_connection_process = connection
+        self.window._training_process = training
+        self.window._training_active_action = "训练"
+        self.window._training_process_server = {"local": True}
+
+        try:
+            with patch("os.killpg") as killpg:
+                self.window._on_training_server_changed(0)
+                self.assertEqual(killpg.call_args.args, (4501, signal.SIGTERM))
+
+                self.window._training_process = training
+                self.window._training_active_action = "训练"
+                self.window._training_process_server = {"local": True}
+                self.window._stop_training()
+                self.assertEqual(killpg.call_args.args, (4502, signal.SIGINT))
+
+                self.window._force_stop_training()
+                self.assertEqual(killpg.call_args.args, (4502, signal.SIGKILL))
+        finally:
+            self.window._training_stop_timer.stop()
+            connection.process_state = QProcess.NotRunning
+            training.process_state = QProcess.NotRunning
+            self.window._training_connection_process = None
+            self.window._training_process = None
+            self.window._training_active_action = None
+            self.window._training_process_server = None
 
     def test_data_collection_advanced_toggle_and_action_label_are_hidden_by_default(self):
         self.assertTrue(self.window.findChild(QToolButton, "dataAdvancedToggle").isHidden())
@@ -3404,7 +3669,7 @@ class MainWindowUiTest(unittest.TestCase):
     def test_data_collection_command_maps_gui_values_to_recorder_arguments(self):
         self.window.edit_data_schema.setText("/tmp/schema.yaml")
         self.window.edit_data_camera.setText("/tmp/cameras.yaml")
-        self.window.edit_data_repo.setText("1024201092WYH/demo_pick")
+        self.window.edit_data_repo.setText("testuser/demo_pick")
         self.window.edit_data_task.setText("pick the blue block")
         self.window.edit_data_output_dir.setText("/tmp/lerobot-data")
         self.window.spin_data_episodes.setValue(3)
@@ -3420,7 +3685,7 @@ class MainWindowUiTest(unittest.TestCase):
         self.assertNotIn("--robot.schema_config=/tmp/schema.yaml", command)
         self.assertNotIn("--teleop.schema_config=/tmp/schema.yaml", command)
         self.assertNotIn("--robot.camera_config=/tmp/cameras.yaml", command)
-        self.assertIn("--dataset.repo_id=1024201092WYH/demo_pick", command)
+        self.assertIn("--dataset.repo_id=testuser/demo_pick", command)
         self.assertIn("--dataset.root=/tmp/lerobot-data/demo_pick", command)
         self.assertIn("--dataset.fps=15", command)
         self.assertIn("--robot.skip_send_action=true", command)
@@ -3430,6 +3695,9 @@ class MainWindowUiTest(unittest.TestCase):
         command = self.window._data_collection_command()
         self.assertIn("--robot.tactile_config=", command)
         self.assertIn("tactile_4pad.yaml", command)
+
+    def test_collection_dataset_identifier_starts_empty(self):
+        self.assertEqual(self.window.edit_data_repo.text(), "")
 
     def test_data_collection_runtime_configs_follow_selected_sources(self):
         controls = self.window.data_source_controls
@@ -3461,7 +3729,7 @@ class MainWindowUiTest(unittest.TestCase):
 
     def test_data_collection_uses_dataset_name_as_final_directory(self):
         self.window.edit_data_output_dir.setText("/tmp/lerobot-data")
-        self.window.edit_data_repo.setText("1024201092WYH/demo_pick")
+        self.window.edit_data_repo.setText("testuser/demo_pick")
 
         self.assertEqual(
             self.window._data_collection_dataset_root(),
@@ -3485,6 +3753,7 @@ class MainWindowUiTest(unittest.TestCase):
         self.assertIn("已保存", progress)
 
     def test_data_collection_check_unlocks_start_only_when_dependencies_are_live(self):
+        self.window.edit_data_repo.setText("testuser/collection_test")
         topics = {
             "/cam_head/color/image",
             "/joint_states",
@@ -5181,6 +5450,7 @@ class MainWindowUiTest(unittest.TestCase):
         self.assertIn("/cam_head/color/image", self.window._topic_snapshot)
 
     def test_data_collection_source_can_wait_for_rate_monitor_warmup(self):
+        self.window.edit_data_repo.setText("testuser/collection_test")
         topics = {"/cam_head/color/image", "/joint_states"}
         self.window._data_rate_monitor_started_at = time.monotonic()
         self.window._data_source_rates = {"camera_head": 0.0, "robot_state": 0.0}
@@ -5191,7 +5461,7 @@ class MainWindowUiTest(unittest.TestCase):
     def test_existing_dataset_target_requires_confirmation_and_is_deleted_when_confirmed(self):
         with tempfile.TemporaryDirectory() as parent:
             self.window.edit_data_output_dir.setText(parent)
-            self.window.edit_data_repo.setText("1024201092WYH/repeated_pick")
+            self.window.edit_data_repo.setText("testuser/repeated_pick")
             target = Path(parent) / "repeated_pick"
             target.mkdir()
             marker = target / "old.parquet"

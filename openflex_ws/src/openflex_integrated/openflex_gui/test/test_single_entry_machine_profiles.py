@@ -28,7 +28,7 @@ name: Local
 local: true
 repo_root: /workspace/sim
 arena_python_path: /workspace/sim/.venv/bin/python
-arena_client_address: 100.100.2.81
+arena_client_address: 198.51.100.81
 arena_hdf5_root: /data/episodes
 dataset_root: /data/lerobot
 """,
@@ -37,7 +37,7 @@ dataset_root: /data/lerobot
             profile = load_simulation_profiles(directory)["local"]
 
             self.assertEqual(profile["isaac_lab_python"], "/workspace/sim/.venv/bin/python")
-            self.assertEqual(profile["sim_client_address"], "100.100.2.81")
+            self.assertEqual(profile["sim_client_address"], "198.51.100.81")
             self.assertEqual(profile["episode_root"], "/data/episodes")
 
     def test_saved_profile_persists_single_entry_paths(self):

@@ -25,23 +25,23 @@ class SimulationTaskCommandBuilderTest(unittest.TestCase):
     def setUp(self):
         self.simulation = IsaacSimConfig(
             target_id="workstation-6000ada",
-            host="100.100.2.30",
-            user="1024201092WYH",
+            host="192.0.2.30",
+            user="robot",
             port=22,
             key_path="",
             ros_setup="/opt/ros/humble/setup.bash",
-            underlay_setup="/home/1024201092WYH/Robot/openflex_ws/install/setup.bash",
-            repo_root="/home/1024201092WYH/Robot/MRS_ROBOT_sim",
-            isaac_path="/home/1024201092WYH/isaacsim-6.0",
+            underlay_setup="/home/robot/Robot/openflex_ws/install/setup.bash",
+            repo_root="/home/robot/Robot/MRS_ROBOT_sim",
+            isaac_path="/home/robot/isaacsim-6.0",
             ros_domain_id=49,
             sensor_profile="none",
             headless=True,
         )
         self.config = SimulationTaskConfig(
             simulation=self.simulation,
-            vla_workspace="/home/1024201092WYH/openflex_all/openflex_ws",
-            lerobot_python="/home/1024201092WYH/.conda/envs/lerobot/bin/python",
-            dataset_root="/home/1024201092WYH/openflex_all/datasets/lerobot",
+            vla_workspace="/home/robot/openflex_all/openflex_ws",
+            lerobot_python="/home/robot/.conda/envs/lerobot/bin/python",
+            dataset_root="/home/robot/openflex_all/datasets/lerobot",
         )
 
     def test_runtime_check_sources_sim_and_vla_overlays_before_checking_lerobot(self):
@@ -51,11 +51,11 @@ class SimulationTaskCommandBuilderTest(unittest.TestCase):
         self.assertEqual(command.program, "ssh")
         self.assertIn("-T", command.arguments)
         self.assertLess(script.index("source /opt/ros/humble/setup.bash"),
-                        script.index("source /home/1024201092WYH/Robot/openflex_ws/install/setup.bash"))
-        self.assertLess(script.index("source /home/1024201092WYH/Robot/openflex_ws/install/setup.bash"),
-                        script.index("source /home/1024201092WYH/openflex_all/openflex_ws/install/setup.bash"))
+                        script.index("source /home/robot/Robot/openflex_ws/install/setup.bash"))
+        self.assertLess(script.index("source /home/robot/Robot/openflex_ws/install/setup.bash"),
+                        script.index("source /home/robot/openflex_all/openflex_ws/install/setup.bash"))
         self.assertIn("import torch, lerobot", script)
-        self.assertIn("/home/1024201092WYH/.conda/envs/lerobot/bin/python", script)
+        self.assertIn("/home/robot/.conda/envs/lerobot/bin/python", script)
 
     def test_runtime_check_prepends_optional_le_robot_pythonpath_after_ros_overlays(self):
         pythonpath = "/home/robot/openflex_ws/.cache/lerobot_runtime_py310/site-packages"
@@ -67,7 +67,7 @@ class SimulationTaskCommandBuilderTest(unittest.TestCase):
 
         self.assertIn(export, script)
         self.assertLess(
-            script.index("source /home/1024201092WYH/openflex_all/openflex_ws/install/setup.bash"),
+            script.index("source /home/robot/openflex_all/openflex_ws/install/setup.bash"),
             script.index(export),
         )
         self.assertLess(script.index(export), script.index("import torch, lerobot"))
@@ -108,12 +108,12 @@ class SimulationTaskCommandBuilderTest(unittest.TestCase):
             headless=True,
             render_hz=45,
             physics_hz=90,
-            arena_client_address="100.100.2.81",
+            arena_client_address="198.51.100.81",
             remote_profile={
-                "host": "100.100.2.20",
+                "host": "192.0.2.20",
                 "user": "robot",
                 "port": 2202,
-                "key_path": "/home/y/.ssh/arena",
+                "key_path": "/home/robot/.ssh/arena",
             },
         )
 
@@ -122,16 +122,16 @@ class SimulationTaskCommandBuilderTest(unittest.TestCase):
         self.assertIn("-L", command.arguments)
         self.assertIn("127.0.0.1:24105:127.0.0.1:24105", command.arguments)
         self.assertIn("-i", command.arguments)
-        self.assertIn("/home/y/.ssh/arena", command.arguments)
-        self.assertIn("robot@100.100.2.20", command.arguments)
+        self.assertIn("/home/robot/.ssh/arena", command.arguments)
+        self.assertIn("robot@192.0.2.20", command.arguments)
         remote_script = shlex.split(command.arguments[-1])[2]
         self.assertIn("--headless", remote_script)
         self.assertIn("--render-hz 45", remote_script)
         self.assertIn("--physics-hz 90", remote_script)
         self.assertIn("--record-dir '/data/arena episodes'", remote_script)
         self.assertIn("--command-host 0.0.0.0", remote_script)
-        self.assertIn("--state-host 100.100.2.81", remote_script)
-        self.assertIn("--camera-stream-host 100.100.2.81", remote_script)
+        self.assertIn("--state-host 198.51.100.81", remote_script)
+        self.assertIn("--camera-stream-host 198.51.100.81", remote_script)
 
     def test_arena_capture_passes_only_selected_reset_randomization_as_json(self):
         randomization = {
@@ -168,7 +168,7 @@ class SimulationTaskCommandBuilderTest(unittest.TestCase):
         command = ArenaTeleopCommandBuilder.build_preflight(
             arena_root="/home/robot/MRS_ROBOT_sim/arena_benchmark",
             python_path="/home/robot/.venv/arena/bin/python",
-            remote_profile={"host": "100.100.2.20", "user": "robot", "port": 22},
+            remote_profile={"host": "192.0.2.20", "user": "robot", "port": 22},
         )
 
         self.assertEqual(command.program, "ssh")
@@ -266,7 +266,7 @@ class SimulationTaskCommandBuilderTest(unittest.TestCase):
         self.assertIn("视频接收端", script)
         self.assertIn("hostname -I", script)
         self.assertIn("awk '{print \"  \" $4 \" dev \" $2}'", script)
-        self.assertIn("source /home/1024201092WYH/Robot/openflex_ws/install/setup.bash", script)
+        self.assertIn("source /home/robot/Robot/openflex_ws/install/setup.bash", script)
         self.assertNotIn("openflex_all/openflex_ws/install/setup.bash", script)
         self.assertIn("http://127.0.0.1:8086/v1/sensors", script)
         self.assertIn("ros2 topic echo --once", script)
@@ -402,8 +402,8 @@ class SimulationTaskCommandBuilderTest(unittest.TestCase):
     def test_record_preflight_checks_sensor_and_teleop_topics_on_the_target(self):
         command = SimulationTaskCommandBuilder.build_record_preflight(
             self.config,
-            schema_path="/home/1024201092WYH/openflex_all/openflex_ws/src/openflex_vla/config/schemas/chassis_lio_act_vel_base.yaml",
-            camera_path="/home/1024201092WYH/openflex_all/openflex_ws/src/openflex_vla/config/cameras/cameras_config_30fps.yaml",
+            schema_path="/home/robot/openflex_all/openflex_ws/src/openflex_vla/config/schemas/chassis_lio_act_vel_base.yaml",
+            camera_path="/home/robot/openflex_all/openflex_ws/src/openflex_vla/config/cameras/cameras_config_30fps.yaml",
         )
         script = shlex.split(command.arguments[-1])[-1]
 
@@ -651,12 +651,12 @@ class SimulationTaskCommandBuilderTest(unittest.TestCase):
         self.assertIn("camera_head", failure.stdout)
 
     def test_record_command_uses_remote_workspace_and_never_deletes_existing_dataset(self):
-        dataset_path = "/home/1024201092WYH/openflex_all/datasets/lerobot/pick cube"
+        dataset_path = "/home/robot/openflex_all/datasets/lerobot/pick cube"
         command = SimulationTaskCommandBuilder.build_record(
             self.config,
-            schema_path="/home/1024201092WYH/openflex_all/openflex_ws/src/openflex_vla/config/schemas/chassis_lio_act_vel_base.yaml",
-            camera_path="/home/1024201092WYH/openflex_all/openflex_ws/src/openflex_vla/config/cameras/cameras_config_30fps.yaml",
-            dataset_repo_id="1024201092WYH/pick_cube",
+            schema_path="/home/robot/openflex_all/openflex_ws/src/openflex_vla/config/schemas/chassis_lio_act_vel_base.yaml",
+            camera_path="/home/robot/openflex_all/openflex_ws/src/openflex_vla/config/cameras/cameras_config_30fps.yaml",
+            dataset_repo_id="robot/pick_cube",
             dataset_path=dataset_path,
             task="Pick up the cube",
             episodes=12,
@@ -726,8 +726,8 @@ class SimulationTaskCommandBuilderTest(unittest.TestCase):
         command = SimulationTaskCommandBuilder.build_inference(
             self.config,
             model_path="/mnt/models/checkpoint 060000/pretrained_model",
-            schema_path="/home/1024201092WYH/openflex_all/openflex_ws/src/openflex_vla/config/schemas/chassis_lio_act_vel_base.yaml",
-            camera_path="/home/1024201092WYH/openflex_all/openflex_ws/src/openflex_vla/config/cameras/cameras_config_30fps.yaml",
+            schema_path="/home/robot/openflex_all/openflex_ws/src/openflex_vla/config/schemas/chassis_lio_act_vel_base.yaml",
+            camera_path="/home/robot/openflex_all/openflex_ws/src/openflex_vla/config/cameras/cameras_config_30fps.yaml",
             dataset_repo_id="local/eval_openflex_policy",
             task="Move the block",
             fps=15,
@@ -742,7 +742,7 @@ class SimulationTaskCommandBuilderTest(unittest.TestCase):
         self.assertIn("--model_path=/mnt/models/checkpoint 060000/pretrained_model", script)
         self.assertIn("--num_episodes=2", script)
         self.assertIn("--policy.device=cuda", script)
-        self.assertIn("HF_LEROBOT_HOME=/home/1024201092WYH/openflex_all/datasets/lerobot", script)
+        self.assertIn("HF_LEROBOT_HOME=/home/robot/openflex_all/datasets/lerobot", script)
 
     def test_real_inference_does_not_require_isaac_sim_underlay(self):
         real_simulation = IsaacSimConfig(
@@ -761,9 +761,9 @@ class SimulationTaskCommandBuilderTest(unittest.TestCase):
         )
         config = SimulationTaskConfig(
             simulation=real_simulation,
-            vla_workspace="/home/1024201092WYH/openflex_all/openflex_ws",
-            lerobot_python="/home/1024201092WYH/.conda/envs/lerobot/bin/python",
-            dataset_root="/home/1024201092WYH/openflex_all/datasets/inference",
+            vla_workspace="/home/robot/openflex_all/openflex_ws",
+            lerobot_python="/home/robot/.conda/envs/lerobot/bin/python",
+            dataset_root="/home/robot/openflex_all/datasets/inference",
         )
         command = SimulationTaskCommandBuilder.build_real_inference(
             config,
@@ -857,7 +857,7 @@ class SimulationTaskCommandBuilderTest(unittest.TestCase):
 
         self.assertEqual(
             mapped,
-            "/home/1024201092WYH/openflex_all/openflex_ws/src/openflex_vla/config/schemas/demo.yaml",
+            "/home/robot/openflex_all/openflex_ws/src/openflex_vla/config/schemas/demo.yaml",
         )
 
 
@@ -936,8 +936,8 @@ class SimulationTaskRunnerTest(unittest.TestCase):
         self.config = SimulationTaskConfig(
             simulation=IsaacSimConfig(
                 target_id="workstation-6000ada",
-                host="100.100.2.30",
-                user="1024201092WYH",
+                host="192.0.2.30",
+                user="robot",
                 port=22,
                 key_path="",
                 ros_setup="/opt/ros/humble/setup.bash",
@@ -989,8 +989,8 @@ class SimulationTaskRunnerTest(unittest.TestCase):
         command = ArenaTeleopCommandBuilder.build_arena_capture(
             "/home/robot/arena",
             record_dir="/data/arena/hdf5",
-            remote_profile={"host": "100.100.2.20", "user": "robot", "port": 22},
-            arena_client_address="100.100.2.81",
+            remote_profile={"host": "192.0.2.20", "user": "robot", "port": 22},
+            arena_client_address="198.51.100.81",
         )
 
         self.runner.start_remote(command)

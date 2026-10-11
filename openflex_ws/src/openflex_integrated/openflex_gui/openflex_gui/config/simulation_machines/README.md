@@ -2,6 +2,8 @@
 
 仿真运行环境统一从本目录的 YAML 文件读取。每个文件对应一台可选机器，文件名必须与 `id` 相同，例如 `workstation-lab.yaml`：
 
+全新克隆可以没有任何机器 YAML：GUI 会在内存中提供一个空白的“本机（未配置）”条目，不会替用户猜测主机、用户名或安装路径。首次使用时，在 GUI 的仿真控制/机器配置对话框填写本机环境并保存；运行 ROS 命令所需的 `ros_setup` 和 `underlay_setup` 未配置时，相应启动命令会明确报错，不会自动启动。机器 YAML 被 `.gitignore` 排除，请勿提交个人配置。
+
 ```yaml
 id: workstation-lab
 name: 实验室工作站

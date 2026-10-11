@@ -6,94 +6,153 @@ from unittest.mock import patch
 import yaml
 
 from openflex_gui.simulation_machine_profiles import (
+    PROFILE_DIRECTORY_ENV,
     SimulationMachineProfileStore,
-    load_simulation_profiles,
     _workspace_root,
     default_simulation_profile_directory,
+    load_simulation_profiles,
+    ros_environment_source_command,
 )
 
 
 class SimulationMachineProfileStoreTest(unittest.TestCase):
     @staticmethod
-    def _write_local_profile(directory: Path) -> None:
-        SimulationMachineProfileStore(directory).save(load_simulation_profiles()["local"])
-
-    def test_shipped_profiles_are_discovered_from_the_configuration_directory(self):
-        profiles = load_simulation_profiles()
-
-        self.assertEqual(
-            set(profiles),
-            {"local", "workstation-4090", "workstation-6000ada"},
+    def _write_profile(directory: Path, profile: dict) -> Path:
+        directory.mkdir(parents=True, exist_ok=True)
+        path = directory / f"{profile['id']}.yaml"
+        path.write_text(
+            yaml.safe_dump(profile, allow_unicode=True, sort_keys=False),
+            encoding="utf-8",
         )
-        for profile in profiles.values():
-            with self.subTest(profile=profile["id"]):
-                self.assertTrue(profile["ros_setup"])
-                self.assertIn("underlay_setup", profile)
-                self.assertIn("isaac_ros2_utils_setup", profile)
-                self.assertIn("repo_root", profile)
-                self.assertIn("isaac_path", profile)
-                self.assertIn("vla_workspace", profile)
-                self.assertIn("lerobot_python", profile)
+        return path
 
-    def test_new_machine_yaml_is_discovered_without_a_python_profile_entry(self):
+    def test_empty_directory_returns_unconfigured_local_profile_without_machine_data(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            directory = root / "machine-profiles"
+            directory.mkdir()
+            private_values = {
+                "HOME": str(root / "private-home"),
+                "USER": "test-user-only",
+                "OPENFLEX_WS": str(root / "private-workspace"),
+                "MRS_ROBOT_SIM_ROOT": str(root / "private-sim-repo"),
+            }
+            with patch.dict("os.environ", private_values, clear=True):
+                profiles = load_simulation_profiles(directory)
+            self.assertEqual(list(directory.iterdir()), [])
+
+        self.assertEqual(set(profiles), {"local"})
+        local = profiles["local"]
+        self.assertEqual(local["id"], "local")
+        self.assertEqual(local["name"], "本机（未配置）")
+        self.assertIs(local["local"], True)
+        for field in (
+            "host",
+            "user",
+            "key_path",
+            "ros_setup",
+            "underlay_setup",
+            "repo_root",
+            "isaac_path",
+            "vla_workspace",
+            "lerobot_python",
+            "dataset_root",
+            "isaac_lab_python",
+            "episode_root",
+            "sim_client_address",
+            "arena_repo_root",
+            "arena_python_path",
+            "arena_client_address",
+            "arena_hdf5_root",
+        ):
+            self.assertEqual(local[field], "", field)
+
+        serialized_values = " ".join(str(value) for value in local.values())
+        for value in private_values.values():
+            self.assertNotIn(value, serialized_values)
+        startup_command = ros_environment_source_command(local)
+        self.assertIn("ROS 2 setup.bash", startup_command)
+        self.assertIn("exit 2", startup_command)
+        configured_ros = {**local, "ros_setup": "/opt/ros/humble/setup.bash"}
+        self.assertIn(
+            "OpenFleX underlay setup.bash",
+            ros_environment_source_command(configured_ros),
+        )
+
+    def test_empty_environment_override_loads_without_reading_repository_yaml(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            with patch.dict("os.environ", {PROFILE_DIRECTORY_ENV: temp_dir}, clear=True):
+                self.assertEqual(default_simulation_profile_directory(), Path(temp_dir))
+                profiles = load_simulation_profiles()
+
+        self.assertEqual(set(profiles), {"local"})
+        self.assertEqual(profiles["local"]["ros_setup"], "")
+
+    def test_remote_machine_profile_loads_alongside_generated_local_defaults(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             directory = Path(temp_dir)
-            self._write_local_profile(directory)
-            profile_path = directory / "lab-node.yaml"
-            profile_path.write_text(
-                yaml.safe_dump(
-                    {
-                        "id": "lab-node",
-                        "name": "实验室新节点",
-                        "local": False,
-                        "host": "192.168.10.27",
-                        "user": "robot",
-                        "ros_setup": "/opt/ros/humble/setup.bash",
-                        "underlay_setup": "/home/robot/openflex_ws/install/setup.bash",
-                        "repo_root": "/home/robot/MRS_ROBOT_sim",
-                        "isaac_path": "/home/robot/isaacsim-6.0",
-                        "vla_workspace": "/home/robot/openflex_ws",
-                        "lerobot_python": "/home/robot/.venv/bin/python",
-                        "dataset_root": "/data/lerobot",
-                        "arena_repo_root": "/home/robot/MRS_ROBOT_sim/arena_benchmark",
-                        "arena_python_path": "/home/robot/.venv/bin/arena-python",
-                        "arena_client_address": "100.100.2.81",
-                        "arena_hdf5_root": "/data/arena/hdf5",
-                    },
-                    sort_keys=False,
-                ),
-                encoding="utf-8",
+            self._write_profile(
+                directory,
+                {
+                    "id": "lab-node",
+                    "name": "Lab node",
+                    "local": False,
+                    "host": "sim.example.invalid",
+                    "user": "robot",
+                    "ros_setup": "/opt/ros/humble/setup.bash",
+                    "underlay_setup": "/opt/openflex_ws/install/setup.bash",
+                },
             )
 
             profiles = load_simulation_profiles(directory)
 
         self.assertEqual(set(profiles), {"local", "lab-node"})
-        self.assertEqual(profiles["lab-node"]["host"], "192.168.10.27")
-        self.assertEqual(profiles["lab-node"]["isaac_path"], "/home/robot/isaacsim-6.0")
-        self.assertEqual(profiles["lab-node"]["arena_repo_root"], "/home/robot/MRS_ROBOT_sim/arena_benchmark")
-        self.assertEqual(profiles["lab-node"]["arena_client_address"], "100.100.2.81")
-        self.assertEqual(profiles["lab-node"]["arena_hdf5_root"], "/data/arena/hdf5")
+        self.assertEqual(profiles["lab-node"]["host"], "sim.example.invalid")
+        self.assertEqual(profiles["lab-node"]["user"], "robot")
+        self.assertEqual(profiles["local"]["underlay_setup"], "")
 
     def test_local_templates_follow_the_active_workspace_not_a_stale_shell_variable(self):
-        with patch.dict(
-            "os.environ",
-            {
-                "OPENFLEX_WS": "/stale/OpenFlex_ws",
-                "MRS_ROBOT_SIM_ROOT": "/stale/MRS_ROBOT_sim",
-            },
-        ):
-            local = load_simulation_profiles()["local"]
+        with tempfile.TemporaryDirectory() as temp_dir:
+            directory = Path(temp_dir)
+            self._write_profile(
+                directory,
+                {
+                    "id": "local",
+                    "name": "Local",
+                    "local": True,
+                    "underlay_setup": "${OPENFLEX_WS}/install/setup.bash",
+                    "repo_root": "${MRS_ROBOT_SIM_ROOT}",
+                },
+            )
+            with patch(
+                "openflex_gui.simulation_machine_profiles._workspace_root",
+                return_value=None,
+            ), patch.dict(
+                "os.environ",
+                {
+                    "OPENFLEX_WS": "/example/workspaces/openflex_ws",
+                    "MRS_ROBOT_SIM_ROOT": "/stale/sim-repository",
+                },
+            ):
+                local = load_simulation_profiles(directory)["local"]
 
-        workspace = _workspace_root(default_simulation_profile_directory())
-        self.assertEqual(local["underlay_setup"], str(workspace / "install/setup.bash"))
-        self.assertEqual(local["repo_root"], str(workspace.parent / "MRS_ROBOT_sim"))
+        self.assertEqual(
+            local["underlay_setup"],
+            "/example/workspaces/openflex_ws/install/setup.bash",
+        )
+        self.assertEqual(local["repo_root"], "/example/workspaces/MRS_ROBOT_sim")
 
     def test_source_checkout_is_a_workspace_even_before_colcon_install_exists(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             workspace = Path(temp_dir) / "openflex_ws"
             profile_directory = (
-                workspace / "src" / "openflex_integrated" / "openflex_gui"
-                / "openflex_gui" / "config" / "simulation_machines"
+                workspace
+                / "src"
+                / "openflex_integrated"
+                / "openflex_gui"
+                / "openflex_gui"
+                / "config"
+                / "simulation_machines"
             )
             profile_directory.mkdir(parents=True)
 
@@ -101,70 +160,62 @@ class SimulationMachineProfileStoreTest(unittest.TestCase):
 
         self.assertEqual(discovered, workspace)
 
-    def test_local_machine_profile_does_not_depend_on_the_legacy_ros_utils_workspace(self):
-        local = load_simulation_profiles()["local"]
-
-        self.assertEqual(local["isaac_ros2_utils_setup"], "")
-
-    def test_local_profile_uses_ros_compatible_le_robot_python_and_overlay(self):
-        local = load_simulation_profiles()["local"]
-        overlay = Path(local["vla_workspace"]) / ".cache/lerobot_runtime_py310/site-packages"
-
-        self.assertEqual(
-            local["lerobot_python"],
-            "/home/y/miniconda3/envs/unitree_lerobot/bin/python",
-        )
-        self.assertEqual(local["lerobot_pythonpath"], str(overlay))
-
-    def test_profile_store_saves_yaml_that_can_be_loaded_again(self):
+    def test_legacy_arena_fields_are_migrated_in_memory(self):
         with tempfile.TemporaryDirectory() as temp_dir:
-            store = SimulationMachineProfileStore(temp_dir)
-            store.save(load_simulation_profiles()["local"])
+            directory = Path(temp_dir)
+            self._write_profile(
+                directory,
+                {
+                    "id": "local",
+                    "name": "Local",
+                    "local": True,
+                    "arena_python_path": "/example/arena/bin/python",
+                    "arena_hdf5_root": "/example/episodes",
+                    "arena_client_address": "192.0.2.9",
+                },
+            )
+
+            local = load_simulation_profiles(directory)["local"]
+
+        self.assertEqual(local["isaac_lab_python"], "/example/arena/bin/python")
+        self.assertEqual(local["episode_root"], "/example/episodes")
+        self.assertEqual(local["sim_client_address"], "192.0.2.9")
+
+    def test_profile_store_saves_and_loads_machine_yaml_in_its_own_directory(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            directory = Path(temp_dir) / "profiles"
+            store = SimulationMachineProfileStore(directory)
             profile = {
                 "id": "lab-node",
-                "name": "实验室节点",
+                "name": "Lab node",
                 "local": False,
-                "host": "192.168.10.27",
+                "host": "sim.example.invalid",
                 "user": "robot",
                 "port": 22,
-                "key_path": "",
                 "ros_setup": "/opt/ros/humble/setup.bash",
-                "isaac_ros2_utils_setup": "/home/robot/isaac_ros2_utils/install/setup.bash",
-                "underlay_setup": "/home/robot/openflex_ws/install/setup.bash",
-                "repo_root": "/home/robot/MRS_ROBOT_sim",
-                "isaac_path": "/home/robot/isaacsim-6.0",
-                "vla_workspace": "/home/robot/openflex_ws",
-                "lerobot_python": "/home/robot/.venv/bin/python",
-                "dataset_root": "/data/lerobot",
-                "display": ":0",
-                "headless": True,
-                "arena_repo_root": "",
-                "arena_python_path": "",
-                "arena_client_address": "100.100.2.81",
-                "arena_hdf5_root": "/data/arena/hdf5",
+                "underlay_setup": "/opt/openflex_ws/install/setup.bash",
+                "repo_root": "/opt/MRS_ROBOT_sim",
+                "arena_client_address": "192.0.2.9",
             }
 
             saved_path = store.save(profile)
             loaded = store.load()
 
-            self.assertEqual(saved_path.name, "lab-node.yaml")
-        self.assertEqual(loaded["lab-node"]["name"], "实验室节点")
-        self.assertEqual(loaded["lab-node"]["repo_root"], profile["repo_root"])
-        self.assertEqual(
-            loaded["lab-node"]["isaac_ros2_utils_setup"],
-            profile["isaac_ros2_utils_setup"],
-        )
-        self.assertEqual(loaded["lab-node"]["arena_client_address"], "100.100.2.81")
-        self.assertEqual(loaded["lab-node"]["arena_hdf5_root"], "/data/arena/hdf5")
+        self.assertEqual(saved_path.name, "lab-node.yaml")
+        self.assertEqual(loaded["lab-node"]["name"], "Lab node")
+        self.assertEqual(loaded["lab-node"]["repo_root"], "/opt/MRS_ROBOT_sim")
+        self.assertEqual(loaded["lab-node"]["arena_client_address"], "192.0.2.9")
+        self.assertIn("local", loaded)
 
     def test_invalid_profile_reports_which_machine_file_needs_correction(self):
         with tempfile.TemporaryDirectory() as temp_dir:
-            self._write_local_profile(Path(temp_dir))
-            profile_path = Path(temp_dir) / "broken.yaml"
-            profile_path.write_text("name: 缺少 ID 和连接类型\n", encoding="utf-8")
+            directory = Path(temp_dir)
+            (directory / "broken.yaml").write_text(
+                "name: missing id and connection type\n", encoding="utf-8"
+            )
 
             with self.assertRaisesRegex(ValueError, "broken.yaml"):
-                load_simulation_profiles(temp_dir)
+                load_simulation_profiles(directory)
 
 
 if __name__ == "__main__":

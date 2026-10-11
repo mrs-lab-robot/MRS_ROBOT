@@ -93,7 +93,7 @@ class RemoteDirectoryChooserDialog(QDialog):
         row = QHBoxLayout()
         row.addWidget(QLabel('路径'))
         self.path_edit = QLineEdit(initial_path)
-        self.path_edit.setPlaceholderText('例如 /nvme3/projects/MRS_ROBOT_sim/.../datasets')
+        self.path_edit.setPlaceholderText('例如 /data/projects/.../datasets')
         row.addWidget(self.path_edit, 1)
         self.goto_button = QPushButton('进入')
         row.addWidget(self.goto_button)
