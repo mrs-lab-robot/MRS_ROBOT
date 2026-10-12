@@ -863,7 +863,7 @@ class MainWindow(SceneArenaMixin, SensorMixin, MotorMixin, DataCollectionMixin, 
         if hasattr(self, 'sensors_page_title'):
             self.sensors_page_title.setText('传感启动')
         if hasattr(self, 'simulation_sensors_page_title'):
-            self.simulation_sensors_page_title.setText('传感配置')
+            self.simulation_sensors_page_title.setText('传感启动')
         if hasattr(self, 'inference_page_title'):
             self.inference_page_title.setText(
                 '模型评测' if is_simulation else '模型推理'
@@ -2844,7 +2844,7 @@ class MainWindow(SceneArenaMixin, SensorMixin, MotorMixin, DataCollectionMixin, 
         ]
         if missing:
             simulation = self.runtime_mode == SIM_MODE
-            page_name = '传感配置' if simulation else '传感启动'
+            page_name = '传感启动'
             action = '启用' if simulation else '启动'
             message = (
                 f'图传启动已取消：请先在“{page_name}”{action}相机，缺少 '

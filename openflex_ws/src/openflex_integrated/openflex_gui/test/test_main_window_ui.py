@@ -27,6 +27,7 @@ from PySide6.QtWidgets import (
     QGridLayout,
     QLabel,
     QLineEdit,
+    QPlainTextEdit,
     QTextEdit,
     QPushButton,
     QSpinBox,
@@ -742,7 +743,7 @@ class MainWindowUiTest(unittest.TestCase):
         ]
         self.assertEqual(
             visible_labels[:4],
-            ["仿真配置", "任务配置", "传感配置", "数据采集"],
+            ["仿真配置", "任务配置", "传感启动", "数据采集"],
         )
         self.assertNotIn("资产管理", visible_labels)
         self.assertEqual(self.window.page_stack.count(), 11)
@@ -761,12 +762,16 @@ class MainWindowUiTest(unittest.TestCase):
     def test_arena_episode_capture_controls_are_part_of_the_formal_workflow(self):
         self.window.btn_runtime_mode_sim.click()
         # NOTE(refactor 2026-10): Arena is now the only backend; no button selection needed
-        self.window._set_page(PAGE_DATA_COLLECTION)
+        self.window._set_page(PAGE_SENSORS)
 
-        # Collection page now has singleEntrySessionCard
+        # Sensor page owns the shared readiness and environment launch cards.
         session_card = self.window.findChild(QFrame, "singleEntrySessionCard")
         self.assertIsNotNone(session_card)
         self.assertFalse(session_card.isHidden())
+        sensor_page = self.window.page_stack.widget(PAGE_SENSORS)
+        collection_page = self.window.page_stack.widget(PAGE_DATA_COLLECTION)
+        self.assertTrue(sensor_page.isAncestorOf(session_card))
+        self.assertFalse(collection_page.isAncestorOf(session_card))
 
     def test_arena_backend_setting_exposes_one_capture_flow(self):
         self.window.btn_runtime_mode_sim.click()
@@ -783,7 +788,10 @@ class MainWindowUiTest(unittest.TestCase):
         self.assertIsNone(self.window.findChild(QGroupBox, "arenaCaptureCard"))
         self.assertFalse(self.window.single_entry_session_card.isHidden())
         self.assertFalse(self.window.single_entry_session_controls.isHidden())
-        self.assertTrue(self.window.page_stack.widget(PAGE_DATA_COLLECTION).isAncestorOf(
+        self.assertTrue(self.window.page_stack.widget(PAGE_SENSORS).isAncestorOf(
+            self.window.btn_single_entry_session_start
+        ))
+        self.assertFalse(self.window.page_stack.widget(PAGE_DATA_COLLECTION).isAncestorOf(
             self.window.btn_single_entry_session_start
         ))
         self.assertIsNone(
@@ -795,7 +803,7 @@ class MainWindowUiTest(unittest.TestCase):
         self.assertEqual(
             [button.text() for button in self.window.simulation_nav_buttons if not button.isHidden()],
             [
-                "仿真配置", "任务配置", "传感配置", "数据采集",
+                "仿真配置", "任务配置", "传感启动", "数据采集",
                 "数据管理", "模型训练", "模型评测", "任务中心",
             ],
         )
@@ -818,7 +826,10 @@ class MainWindowUiTest(unittest.TestCase):
         self.assertIsNotNone(collection_button)
         self.assertTrue(launch_card.isHidden())
         self.assertTrue(rviz_card.isHidden())
-        self.assertTrue(self.window.page_stack.widget(PAGE_DATA_COLLECTION).isAncestorOf(
+        self.assertTrue(self.window.page_stack.widget(PAGE_SENSORS).isAncestorOf(
+            collection_button
+        ))
+        self.assertFalse(self.window.page_stack.widget(PAGE_DATA_COLLECTION).isAncestorOf(
             collection_button
         ))
         self.assertFalse(collection_button.isHidden())
@@ -1088,8 +1099,10 @@ class MainWindowUiTest(unittest.TestCase):
         ):
             self.assertTrue(configuration_page.isAncestorOf(widget), widget.objectName())
         collection_page = self.window.page_stack.widget(PAGE_DATA_COLLECTION)
-        self.assertTrue(collection_page.isAncestorOf(self.window.single_entry_teleop_combo))
-        self.assertTrue(collection_page.isAncestorOf(self.window.btn_single_entry_session_start))
+        sensor_page = self.window.page_stack.widget(PAGE_SENSORS)
+        self.assertTrue(sensor_page.isAncestorOf(self.window.single_entry_teleop_combo))
+        self.assertTrue(sensor_page.isAncestorOf(self.window.btn_single_entry_session_start))
+        self.assertFalse(collection_page.isAncestorOf(self.window.single_entry_session_card))
         # NOTE(refactor 2026-10): 共享机器/参数卡已替代旧后端控制面板中的配置入口。
 
     def test_arena_backend_status_reports_starting_running_stopping_and_failure(self):
@@ -1160,7 +1173,7 @@ class MainWindowUiTest(unittest.TestCase):
     def test_simulation_sidebar_routes_the_eight_four_character_workflow_pages(self):
         self.window.btn_runtime_mode_sim.click()
         expected = [
-            "仿真配置", "任务配置", "传感配置", "数据采集",
+            "仿真配置", "任务配置", "传感启动", "数据采集",
             "数据管理", "模型训练", "模型评测", "任务中心",
         ]
         buttons = [
@@ -1177,7 +1190,7 @@ class MainWindowUiTest(unittest.TestCase):
                     QLabel, "pageTitle"
                 )
                 self.assertIsNotNone(page_title)
-                if button.text() == "传感配置":
+                if button.text() == "传感启动":
                     self.assertEqual(self.window.simulation_sensors_page_title.text(), label)
                 elif button.text() == "数据采集":
                     self.assertEqual(page_title.text(), "数据采集")
@@ -1214,9 +1227,11 @@ class MainWindowUiTest(unittest.TestCase):
         self.assertIsNotNone(machine_dialog.findChild(QLineEdit, "arenaRepoRoot"))
         self.assertIsNotNone(machine_dialog.findChild(QLineEdit, "arenaPythonPath"))
         self.assertFalse(configuration_page.isAncestorOf(machine_dialog))
-        self.assertTrue(collection_page.isAncestorOf(self.window.btn_single_entry_session_start))
-        self.assertTrue(collection_page.isAncestorOf(self.window.single_entry_teleop_combo))
-        self.assertTrue(collection_page.isAncestorOf(self.window.simulation_rviz_optional_check))
+        sensor_page = self.window.page_stack.widget(PAGE_SENSORS)
+        self.assertTrue(sensor_page.isAncestorOf(self.window.btn_single_entry_session_start))
+        self.assertTrue(sensor_page.isAncestorOf(self.window.single_entry_teleop_combo))
+        self.assertTrue(sensor_page.isAncestorOf(self.window.simulation_rviz_optional_check))
+        self.assertFalse(collection_page.isAncestorOf(self.window.single_entry_session_controls))
         self.assertFalse(collection_page.isAncestorOf(self.window.btn_arena_start_all))
         self.assertFalse(collection_page.isAncestorOf(self.window.arena_control_panel.launch_panel))
         self.assertIsNotNone(scene_task_page.findChild(QComboBox, "sceneTaskPageSceneCombo"))
@@ -1248,7 +1263,7 @@ class MainWindowUiTest(unittest.TestCase):
                 self.window.simulation_log_panel
             )
         )
-        # NOTE(refactor 2026-10): 运行参数在仿真配置页、场景选择在任务配置页、Arena START/RViz 选项在数据采集页；旧面板不再迁移。
+        # NOTE(refactor 2026-10): 运行参数在仿真配置页、场景选择在任务配置页、Arena START/RViz 选项在传感启动页。
 
     def test_simulation_collection_page_only_shows_relevant_capture_workflow(self):
         # NOTE(refactor 2026-10): Simplified test - verifies Arena-only backend mode
@@ -1259,6 +1274,7 @@ class MainWindowUiTest(unittest.TestCase):
     def test_real_collection_and_isaaclab_session_use_distinct_capture_controls(self):
         self.window.btn_runtime_mode_sim.click()
         page = self.window.page_stack.widget(PAGE_DATA_COLLECTION).widget()
+        sensor_page = self.window.page_stack.widget(PAGE_SENSORS)
         self.assertIsNone(page.findChild(QComboBox, "simulationDataBackend"))
         # NOTE(refactor 2026-10): Verify data_collection_subtitle contains expected text for sim mode
         subtitle_text = self.window.data_collection_subtitle.text()
@@ -1266,6 +1282,9 @@ class MainWindowUiTest(unittest.TestCase):
         self.assertTrue(page.isAncestorOf(self.window.btn_data_collection_start))
         self.assertTrue(self.window.data_config_card.isHidden())
         self.assertFalse(self.window.single_entry_session_card.isHidden())
+        self.assertTrue(sensor_page.isAncestorOf(self.window.single_entry_session_card))
+        self.assertFalse(page.isAncestorOf(self.window.single_entry_session_card))
+        self.assertFalse(page.isAncestorOf(self.window.single_entry_session_controls))
 
         self.window.btn_runtime_mode_real.click()
         self.assertFalse(self.window.data_config_card.isHidden())
@@ -1297,7 +1316,9 @@ class MainWindowUiTest(unittest.TestCase):
         self.assertTrue(self.window.simulation_robot_control_card.isHidden())
         self.assertFalse(self.window.single_entry_session_card.isHidden())
         self.assertFalse(self.window.single_entry_session_controls.isHidden())
-        self.assertTrue(collection_page.isAncestorOf(self.window.btn_single_entry_session_start))
+        sensor_page = self.window.page_stack.widget(PAGE_SENSORS)
+        self.assertTrue(sensor_page.isAncestorOf(self.window.btn_single_entry_session_start))
+        self.assertFalse(collection_page.isAncestorOf(self.window.btn_single_entry_session_start))
         self.assertTrue(self.window.btn_single_entry_session_start.isEnabled())
         self.assertFalse(self.window.btn_simulation_vr_start.isEnabled())
 
@@ -1326,14 +1347,131 @@ class MainWindowUiTest(unittest.TestCase):
         self.assertFalse(configuration_page.isAncestorOf(self.window.btn_simulation_rviz_start))
         self.assertFalse(self.window.btn_simulation_rviz_start.isEnabled())
         self.assertFalse(self.window.btn_simulation_rviz_stop.isEnabled())
-        self.assertTrue(collection_page.isAncestorOf(self.window.simulation_rviz_optional_check))
+        self.assertTrue(
+            self.window.page_stack.widget(PAGE_SENSORS).isAncestorOf(
+                self.window.simulation_rviz_optional_check
+            )
+        )
         self.window.simulation_rviz_optional_check.setChecked(True)
         self.assertTrue(self.window._build_unified_session_config().enable_rviz)
         self.window.simulation_rviz_optional_check.setChecked(False)
         self.assertFalse(self.window._build_unified_session_config().enable_rviz)
         self.assertFalse(self.window.btn_simulation_rviz_start.isEnabled())
         self.assertEqual(self.window.simulation_rviz_runner.starts, [])
-        # NOTE(refactor 2026-10): RViz 启停控件留在隐藏旧面板，采集页仅保留可选项。
+        # NOTE(refactor 2026-10): RViz 启停控件留在隐藏旧面板，传感启动页仅保留可选项。
+
+    def test_rerun_is_a_worker_option_controlled_by_collection_checkbox(self):
+        self.window.btn_runtime_mode_sim.click()
+
+        self.window.collection_rerun_check.setChecked(False)
+        self.assertFalse(self.window._build_unified_session_config().enable_rerun)
+        self.window.collection_rerun_check.setChecked(True)
+        self.assertTrue(self.window._build_unified_session_config().enable_rerun)
+
+    def test_right_arrow_saves_and_starts_the_next_episode(self):
+        self.window.runtime_mode = SIM_MODE
+        self.window._arena_capture_status = {"recording": True}
+        calls = []
+        self.window._post_isaaclab_worker_command = lambda path, payload=None: (
+            calls.append((path, payload)) or True
+        )
+
+        self._send_keypress(self.window, Qt.Key_Right)
+
+        self.assertEqual(
+            calls,
+            [
+                ("/api/v1/episode/save", None),
+                (
+                    "/api/v1/episode/start",
+                    {"metadata": {"input_source": "keyboard"}},
+                ),
+            ],
+        )
+        self.assertEqual(
+            self.window.single_entry_episode_status.text(),
+            "→ 已提交保存并开始下一集",
+        )
+
+    def test_left_arrow_discards_and_starts_a_new_recording(self):
+        self.window.runtime_mode = SIM_MODE
+        self.window._arena_capture_status = {"recording": True}
+        calls = []
+        self.window._post_isaaclab_worker_command = lambda path, payload=None: (
+            calls.append((path, payload)) or True
+        )
+
+        self._send_keypress(self.window, Qt.Key_Left)
+
+        self.assertEqual(
+            calls,
+            [
+                ("/api/v1/episode/discard", None),
+                (
+                    "/api/v1/episode/start",
+                    {"metadata": {"input_source": "keyboard"}},
+                ),
+            ],
+        )
+        self.assertEqual(
+            self.window.single_entry_episode_status.text(),
+            "← 已提交丢弃并开始重录",
+        )
+
+    def test_episode_hotkeys_do_not_fire_outside_simulation_recording(self):
+        calls = []
+        self.window._post_isaaclab_worker_command = lambda path, payload=None: (
+            calls.append((path, payload)) or True
+        )
+
+        self.window.runtime_mode = "real"
+        self.window._arena_capture_status = {"recording": True}
+        self._send_keypress(self.window, Qt.Key_Right)
+
+        self.window.runtime_mode = SIM_MODE
+        self.window._arena_capture_status = {}
+        self._send_keypress(self.window, Qt.Key_Left)
+
+        self.assertEqual(calls, [])
+
+    def test_episode_hotkeys_ignore_editors_and_spinboxes(self):
+        self.window.runtime_mode = SIM_MODE
+        self.window._arena_capture_status = {"recording": True}
+        calls = []
+        self.window._post_isaaclab_worker_command = lambda path, payload=None: (
+            calls.append((path, payload)) or True
+        )
+        widgets = [
+            QLineEdit(self.window),
+            QTextEdit(self.window),
+            QPlainTextEdit(self.window),
+            QComboBox(self.window),
+            QSpinBox(self.window),
+        ]
+        widgets[3].setEditable(True)
+
+        for widget in widgets:
+            with self.subTest(focus_widget=type(widget).__name__):
+                self._send_keypress(widget, Qt.Key_Right)
+            widget.deleteLater()
+
+        self.assertEqual(calls, [])
+
+    def test_episode_hotkey_debounces_repeated_keypresses(self):
+        self.window.runtime_mode = SIM_MODE
+        self.window._arena_capture_status = {"recording": True}
+        calls = []
+        self.window._post_isaaclab_worker_command = lambda path, payload=None: (
+            calls.append((path, payload)) or True
+        )
+
+        self._send_keypress(self.window, Qt.Key_Right)
+        self._send_keypress(self.window, Qt.Key_Right)
+
+        self.assertEqual(
+            [path for path, _payload in calls],
+            ["/api/v1/episode/save", "/api/v1/episode/start"],
+        )
 
     def test_legacy_saved_simulation_mode_migrates_to_sim(self):
         self.settings.setValue("runtime/mode", "simulation")
@@ -1375,7 +1513,7 @@ class MainWindowUiTest(unittest.TestCase):
         self.window.btn_runtime_mode_simulation.click()
         self.window._set_page(PAGE_SENSORS)
 
-        self.assertEqual(self.window.simulation_sensors_page_title.text(), "传感配置")
+        self.assertEqual(self.window.simulation_sensors_page_title.text(), "传感启动")
         self.assertFalse(self.window.sensor_content_container.isHidden())
         self.assertFalse(self.window.sim_camera_controls["head"]["enabled"].isHidden())
         self.assertFalse(self.window.sim_camera_profile.isHidden())
@@ -1400,12 +1538,12 @@ class MainWindowUiTest(unittest.TestCase):
         )
         self.assertIsNotNone(simulation_page)
         self.assertEqual(
-            simulation_page.findChild(QLabel, "pageTitle").text(), "传感配置"
+            simulation_page.findChild(QLabel, "pageTitle").text(), "传感启动"
         )
         self.assertIs(
             self.window.sensor_runtime_pages.currentWidget(), simulation_page
         )
-        self.assertEqual(self.window.simulation_nav_buttons[2].text(), "传感配置")
+        self.assertEqual(self.window.simulation_nav_buttons[2].text(), "传感启动")
         self.assertEqual(self.window.nav_buttons[1].text(), "传感启动")
 
         for key in ("head", "left", "right", "base"):
@@ -1550,7 +1688,7 @@ class MainWindowUiTest(unittest.TestCase):
         radar_card = sensor_page.findChild(QFrame, "sensorRadarCard")
         tactile_card = sensor_page.findChild(QFrame, "sensorTactileCard")
 
-        self.assertEqual(self.window.simulation_sensors_page_title.text(), "传感配置")
+        self.assertEqual(self.window.simulation_sensors_page_title.text(), "传感启动")
         self.assertFalse(self.window.sensor_content_container.isHidden())
         self.assertTrue(sensor_page.isAncestorOf(camera_card))
         self.assertTrue(sensor_page.isAncestorOf(radar_card))
@@ -2291,7 +2429,9 @@ class MainWindowUiTest(unittest.TestCase):
         self.assertFalse(panel.selection_panel.isHidden())
         self.assertTrue(panel.runtime_panel.isHidden())
         collection_page = self.window.page_stack.widget(PAGE_DATA_COLLECTION)
-        self.assertTrue(collection_page.isAncestorOf(self.window.btn_single_entry_session_start))
+        sensor_page = self.window.page_stack.widget(PAGE_SENSORS)
+        self.assertTrue(sensor_page.isAncestorOf(self.window.btn_single_entry_session_start))
+        self.assertFalse(collection_page.isAncestorOf(self.window.btn_single_entry_session_start))
         self.assertFalse(self.window.btn_single_entry_session_start.isHidden())
         self.assertTrue(self.window.btn_single_entry_session_start.isEnabled())
         self.assertFalse(collection_page.isAncestorOf(panel.start_all_button))
@@ -3102,7 +3242,7 @@ class MainWindowUiTest(unittest.TestCase):
         self.assertTrue(self.window.arena_control_panel.isHidden())
         # NOTE(refactor 2026-10-R4): 按钮更名「启动采集环境 → 启动仿真」。
         self.assertEqual(self.window.btn_single_entry_session_start.text(), "启动仿真")
-        self.assertTrue(self.window.page_stack.widget(PAGE_DATA_COLLECTION).isAncestorOf(
+        self.assertTrue(self.window.page_stack.widget(PAGE_SENSORS).isAncestorOf(
             self.window.btn_single_entry_session_start
         ))
         self.assertIn("Isaac Lab 单入口", self.window.control_page_subtitle.text())
@@ -5024,8 +5164,13 @@ class MainWindowUiTest(unittest.TestCase):
             scene_page.isAncestorOf(self.window.arena_control_panel.selection_panel),
             "selection_panel 保持隐藏（由镜像下拉承担 UI）",
         )
-        # 正式启动入口在采集页；隐藏的 btn_arena_start_all 不作为页面入口
+        # 正式启动入口在传感启动页；隐藏的 btn_arena_start_all 不作为页面入口
         self.assertTrue(
+            self.window.page_stack.widget(PAGE_SENSORS).isAncestorOf(
+                self.window.btn_single_entry_session_start
+            )
+        )
+        self.assertFalse(
             collection_page.isAncestorOf(self.window.btn_single_entry_session_start)
         )
         self.assertFalse(collection_page.isAncestorOf(self.window.btn_arena_start_all))

@@ -422,7 +422,7 @@ class TrainingMixin:
                 self.inference_sensor_status.setText('所需仿真传感器已就绪，可开始推理。')
             else:
                 self.inference_sensor_status.setText(
-                    '请在“传感配置”页面启用 checkpoint 所需的仿真传感器。'
+                    '请在“传感启动”页面启用 checkpoint 所需的仿真传感器。'
                 )
             return self._inference_sensor_ready
 
@@ -621,7 +621,7 @@ class TrainingMixin:
         simulation = self.runtime_mode == SIM_MODE
         self.inference_sensor_status.setText(
             f'按 checkpoint 检查：相机 {selected_text}；触觉 {tactile_text}；{lio_text}。'
-            f'传感器请在“{("传感配置" if simulation else "传感启动")}”页面'
+            '传感器请在“传感启动”页面'
             f'{"启用" if simulation else "开启"}。'
         )
         self._refresh_inference_sensor_readiness()

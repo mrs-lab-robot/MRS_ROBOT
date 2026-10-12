@@ -366,7 +366,7 @@ class SimulationMixin:
         self.simulation_rviz_show_cameras.setObjectName('simulationRvizShowCameras')
         self.simulation_rviz_show_cameras.setChecked(False)
         self.simulation_rviz_show_cameras.setToolTip(
-            '只显示“传感配置”页已启用并实际发布图像的相机；不会启动相机。'
+            '只显示“传感启动”页已启用并实际发布图像的相机；不会启动相机。'
         )
         self.simulation_rviz_show_lidar = QCheckBox('雷达数据')
         self.simulation_rviz_show_lidar.setObjectName('simulationRvizShowLidar')
@@ -1662,7 +1662,7 @@ class SimulationMixin:
             )
             self.unified_session_selection.setText(
                 f'OpenFleX · Scene={scene_id or "未选择"} · Task={task_id or "未选择"} · '
-                '传感器由传感配置页统一冻结'
+                '传感器由传感启动页统一冻结'
             )
         real_record_running = self._process_running(self._proc_data_collection)
         if hasattr(self, 'inference_sensor_condition_labels'):
@@ -1792,7 +1792,7 @@ class SimulationMixin:
                 elif simulation_mode and not simulation_active:
                     status = '请先在仿真控制页启动 Isaac Sim。'
                 elif self._inference_sensor_requirements and not self._inference_sensor_ready:
-                    status = '请在“传感配置”页面启用所需传感器，并等待输入消息就绪。'
+                    status = '请在“传感启动”页面启用所需传感器，并等待输入消息就绪。'
                 elif vr_running or record_running or real_record_running:
                     status = '请先停止遥操作或数据采集。'
                 else:
@@ -2724,7 +2724,7 @@ class SimulationMixin:
             self.inference_runtime_status.setText('请先在仿真控制页启动 Isaac Sim。')
             return
         if self._inference_sensor_requirements and not self._inference_sensor_ready:
-            page_name = '传感配置' if simulation_mode else '传感启动'
+            page_name = '传感启动'
             action = '启用' if simulation_mode else '开启'
             self.inference_runtime_status.setText(
                 f'请在“{page_name}”页面{action} checkpoint 所需传感器，并确认消息稳定。'

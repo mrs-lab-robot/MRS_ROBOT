@@ -31,7 +31,7 @@ def build(self) -> QWidget:
     root.addWidget(title)
     subtitle = QLabel(
         '配置 Arena 仿真运行机器、检查环境。'
-        '完成后前往「任务配置」选择场景与任务，「传感配置」选择传感器，'
+        '完成后前往「任务配置」选择场景与任务，「传感启动」配置传感器，'
         '「数据采集」启动完整采集环境。'
     )
     subtitle.setObjectName('pageSubtitle')

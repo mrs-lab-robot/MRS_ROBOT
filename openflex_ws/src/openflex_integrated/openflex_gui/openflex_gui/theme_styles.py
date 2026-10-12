@@ -434,13 +434,14 @@ def get_base_stylesheet() -> str:
         }
         QWidget#simulationCollectionSegment QLabel#collectionStatus,
         QWidget#simulationCollectionSegment QLabel#collectionProgress,
-        QWidget#simulationCollectionSegment QLabel#singleEntrySessionStatus {
+        QWidget#simulationSensorConfigurationPage QLabel#singleEntrySessionStatus {
             font-size: 13px;
         }
-        QWidget#simulationCollectionSegment QLabel[state] {
+        QWidget#simulationCollectionSegment QLabel[state],
+        QWidget#simulationSensorConfigurationPage QLabel[state] {
             font-size: 13px;
         }
-        QWidget#simulationCollectionSegment QLabel#collectionReadySummary {
+        QWidget#simulationSensorConfigurationPage QLabel#collectionReadySummary {
             font-size: 13px;
         }
     """

@@ -78,7 +78,7 @@ PAGE_TASK_CENTER = 10
 SIMULATION_NAV_ITEMS = (
     ('仿真配置', PAGE_SIMULATION_CONFIG),
     ('任务配置', PAGE_SCENE_TASK),
-    ('传感配置', PAGE_SENSORS),
+    ('传感启动', PAGE_SENSORS),
     ('数据采集', PAGE_DATA_COLLECTION),
     ('数据管理', PAGE_DATA_MANAGEMENT),
     ('模型训练', PAGE_TRAINING),

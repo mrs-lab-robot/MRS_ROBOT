@@ -58,6 +58,122 @@ def _hidden_frequency(parent: QWidget, name: str) -> QComboBox:
     return combo
 
 
+class _AutoHideStatusLabel(QLabel):
+    """状态标签：文本为空时自动隐藏，不占版面。"""
+
+    def setText(self, text: str) -> None:  # type: ignore[override]
+        super().setText(text)
+        self.setVisible(bool(str(text).strip()))
+
+
+def _build_single_entry_session_cards(self, page: QWidget) -> None:
+    """Place simulation readiness and launch controls below sensor settings."""
+    readiness_card = QFrame()
+    readiness_card.setObjectName('singleEntrySessionCard')
+    self.single_entry_session_card = readiness_card
+    readiness_layout = QVBoxLayout(readiness_card)
+    readiness_layout.setContentsMargins(12, 10, 12, 10)
+    readiness_layout.setSpacing(5)
+    readiness_title = QLabel('就绪检查')
+    readiness_title.setObjectName('cardTitle')
+    readiness_layout.addWidget(readiness_title)
+
+    readiness_strip = QHBoxLayout()
+    readiness_strip.setSpacing(8)
+    self.collection_readiness_labels = {}
+    for key, label_text in (
+        ('robot', '机器人'),
+        ('scene', '场景'),
+        ('task', '任务'),
+        ('sensor', '传感'),
+        ('env', '环境'),
+    ):
+        cell = QFrame()
+        cell.setObjectName(f'collectionConditionCard{key.title()}')
+        cell_layout = QHBoxLayout(cell)
+        cell_layout.setContentsMargins(10, 0, 10, 0)
+        cell_layout.setSpacing(8)
+        title_label = QLabel(label_text)
+        state = QLabel('未就绪')
+        state.setObjectName(f'collectionReadinessState_{key}')
+        state.setProperty('state', 'unknown')
+        state.setAlignment(Qt.AlignCenter)
+        state.setMinimumHeight(24)
+        state.setToolTip(label_text)
+        cell_layout.addWidget(title_label)
+        cell_layout.addStretch(1)
+        cell_layout.addWidget(state)
+        readiness_strip.addWidget(cell, 1)
+        self.collection_readiness_labels[key] = state
+    readiness_layout.addLayout(readiness_strip)
+
+    self.collection_ready_summary = QLabel('待完成配置')
+    self.collection_ready_summary.setObjectName('collectionReadySummary')
+    readiness_layout.addWidget(self.collection_ready_summary)
+    page.layout().addWidget(readiness_card)
+
+    start_card = QFrame()
+    start_card.setObjectName('singleEntrySessionControls')
+    self.single_entry_session_controls = start_card
+    start_layout = QVBoxLayout(start_card)
+    start_layout.setContentsMargins(12, 10, 12, 10)
+    start_layout.setSpacing(5)
+    start_title = QLabel('环境启动')
+    start_title.setObjectName('cardTitle')
+    start_layout.addWidget(start_title)
+
+    start_row = QHBoxLayout()
+    start_row.setSpacing(10)
+    start_row.addWidget(QLabel('遥操作方式'))
+    self.single_entry_teleop_combo = QComboBox()
+    self.single_entry_teleop_combo.setObjectName('singleEntryTeleopMode')
+    self.single_entry_teleop_combo.addItem('VR / Pico', 'vr')
+    self.single_entry_teleop_combo.addItem('GUI 键盘', 'keyboard')
+    self.single_entry_teleop_combo.addItem('模拟 VR', 'simulated_vr')
+    self.single_entry_teleop_combo.currentIndexChanged.connect(
+        self._on_arena_vr_input_source_changed
+    )
+    self.single_entry_teleop_combo.currentIndexChanged.connect(
+        lambda _index: self._refresh_simulation_task_buttons()
+    )
+    start_row.addWidget(self.single_entry_teleop_combo)
+
+    if hasattr(self, 'simulation_optional_teleop'):
+        start_row.addWidget(self.simulation_optional_teleop)
+        self.simulation_optional_teleop.toggled.connect(
+            self._on_arena_vr_input_source_changed
+        )
+
+    if hasattr(self, 'simulation_rviz_optional_check'):
+        self.simulation_options_card.layout().removeWidget(
+            self.simulation_rviz_optional_check
+        )
+        start_row.addWidget(self.simulation_rviz_optional_check)
+
+    start_row.addStretch(1)
+
+    self.btn_single_entry_session_start = self._button('启动仿真', 'primary')
+    self.btn_single_entry_session_start.setObjectName('singleEntrySessionStartButton')
+    self.btn_single_entry_session_start.clicked.connect(self._on_arena_start_all)
+    start_row.addWidget(self.btn_single_entry_session_start)
+
+    self.btn_single_entry_session_stop = self._button('关闭仿真', 'danger')
+    self.btn_single_entry_session_stop.setObjectName('singleEntrySessionStopButton')
+    self.btn_single_entry_session_stop.setEnabled(False)
+    self.btn_single_entry_session_stop.clicked.connect(
+        self._on_single_entry_session_stop
+    )
+    start_row.addWidget(self.btn_single_entry_session_stop)
+    start_layout.addLayout(start_row)
+
+    self.single_entry_session_status = _AutoHideStatusLabel()
+    self.single_entry_session_status.setObjectName('singleEntrySessionStatus')
+    self.single_entry_session_status.setWordWrap(True)
+    self.single_entry_session_status.setVisible(False)
+    start_layout.addWidget(self.single_entry_session_status)
+    page.layout().addWidget(start_card)
+
+
 def build(self) -> QWidget:
     """Build an isolated copy of the real sensor page for simulation mode."""
     # ``sensors_page.build`` is intentionally the source of truth for the
@@ -104,6 +220,16 @@ def build(self) -> QWidget:
     if simulation_maps is None:
         raise RuntimeError('仿真传感配置页控件映射为空')
 
+    # The refresh action belongs to the simulation copy, not the real sensor
+    # header.  Runtime-mode switching shows this legacy alias in sim mode.
+    self.real_btn_simulation_sensor_refresh = real_snapshot[
+        'btn_simulation_sensor_refresh'
+    ]
+    self.simulation_btn_sensor_refresh = simulation_snapshot[
+        'btn_simulation_sensor_refresh'
+    ]
+    self.btn_simulation_sensor_refresh = self.simulation_btn_sensor_refresh
+
     # Arena sensor panel is not shown on the sim configuration page; keep it
     # parented to the page (avoids an independent window) but invisible.
     page = simulation_page
@@ -115,9 +241,9 @@ def build(self) -> QWidget:
     # with simulation wording only.
     title = simulation_snapshot['sensors_page_title']
     subtitle = simulation_snapshot['sensors_subtitle']
-    title.setText('传感配置')
+    title.setText('传感启动')
     subtitle.setText(
-        '配置相机、雷达、定位、触觉 · 等待 Isaac Sim 与控制核心'
+        '配置相机、雷达、定位、触觉并启动仿真环境'
     )
     self.simulation_sensors_page_title = title
     self.simulation_sensors_subtitle = subtitle
@@ -365,6 +491,8 @@ def build(self) -> QWidget:
     self.sim_video_stop_button = simulation_snapshot['btn_video_stop']
     self.sim_video_status_dot = simulation_snapshot['dot_video']
     self.sim_video_card = video_card
+
+    _build_single_entry_session_cards(self, page)
 
     # The simulation log is the real standard log panel with simulation-only
     # wording and object names; its size, clear action and styling stay the

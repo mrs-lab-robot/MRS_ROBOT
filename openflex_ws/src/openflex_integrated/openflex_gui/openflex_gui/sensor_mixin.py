@@ -976,7 +976,7 @@ class SensorMixin:
                     )
                 elif self.page_stack.currentIndex() != PAGE_SENSORS:
                     self._set_simulation_camera_preview_placeholder(
-                        sensor_id, '进入传感配置页后接收画面'
+                        sensor_id, '进入传感启动页后接收画面'
                     )
                 elif sensor_id not in self._simulation_camera_frames_received:
                     if sensor_id not in self._simulation_camera_preview_timeouts:
