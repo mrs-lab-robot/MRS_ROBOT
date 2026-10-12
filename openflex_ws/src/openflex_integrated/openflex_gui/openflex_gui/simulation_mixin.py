@@ -817,14 +817,14 @@ class SimulationMixin:
         if diagnostic_view is not None and diagnostic_view is not self.simulation_log_view:
             diagnostic_view.append(text)
             diagnostic_view.moveCursor(QTextCursor.End)
-        # 数据采集页点击「启动仿真」等操作时，日志同样可见于该页运行日志区
-        collection_view = getattr(self, 'data_collection_log', None)
-        if collection_view is not None and collection_view not in (
+        # 「启动仿真/遥操作」按钮已迁入「传感启动」页：启动日志同步到该页运行日志区
+        sensor_view = getattr(self, 'simulation_sensor_log_view', None)
+        if sensor_view is not None and sensor_view not in (
             self.simulation_log_view,
             diagnostic_view,
         ):
-            collection_view.append(text)
-            collection_view.moveCursor(QTextCursor.End)
+            sensor_view.append(text)
+            sensor_view.moveCursor(QTextCursor.End)
 
 
 
