@@ -1016,7 +1016,10 @@ class SimulationTaskRunnerTest(unittest.TestCase):
 
         self.assertTrue(sent)
         self.assertEqual(signal_process.program, "ssh")
-        self.assertIn("1024201092WYH@100.100.2.30", signal_process.arguments)
+        self.assertIn(
+            f"{self.config.simulation.user}@{self.config.simulation.host}",
+            signal_process.arguments,
+        )
         self.assertIn("kill -SIGUSR2", signal_process.arguments[-1])
         self.assertIn("24680", signal_process.arguments[-1])
 
