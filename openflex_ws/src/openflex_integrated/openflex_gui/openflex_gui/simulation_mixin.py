@@ -889,6 +889,13 @@ class SimulationMixin:
 
 
     def _sync_arena_camera_preview(self):
+        target_id = self.simulation_target_combo.currentData()
+        if target_id == 'local':
+            register_target = ('127.0.0.1', 24106)
+        else:
+            profile = self.simulation_targets.get(target_id, {})
+            register_host = str(profile.get('host', '')).strip()
+            register_target = (register_host, 24106) if register_host else None
         should_receive = (
             self.runtime_mode == SIM_MODE
             and self.simulation_backend == ARENA_BACKEND
@@ -911,9 +918,13 @@ class SimulationMixin:
             receiver = ArenaCameraStreamReceiver(
                 self._on_camera_preview_frame,
                 self._on_arena_camera_stream_error,
+                register_target=register_target,
                 parent=self,
             )
             self._arena_camera_receiver = receiver
+        elif receiver.register_target != register_target:
+            receiver.stop()
+            receiver.register_target = register_target
         if not receiver.is_running and receiver.start():
             self._append_simulation_sensor_log(
                 f'正在接收 Arena 相机画面（UDP {receiver.port}）。'

@@ -171,7 +171,7 @@ def _validate_profile(profile: object, path: Path) -> dict:
 
 
 def load_simulation_profiles(directory: str | Path | None = None) -> dict[str, dict]:
-    """Read every machine YAML in one folder; adding a file adds a selectable target."""
+    """Read machine YAMLs and supply an unconfigured local target when absent."""
     profile_directory = Path(directory).expanduser() if directory else default_simulation_profile_directory()
     if not profile_directory.is_dir():
         raise ValueError(f"仿真机器配置目录不存在：{profile_directory}")
@@ -188,7 +188,10 @@ def load_simulation_profiles(directory: str | Path | None = None) -> dict[str, d
         profiles[profile_id] = _expand_profile(profile, profile_directory)
 
     if "local" not in profiles:
-        raise ValueError(f"仿真机器配置目录缺少 local.yaml：{profile_directory}")
+        profiles["local"] = _expand_profile(
+            {"id": "local", "name": "本机（未配置）", "local": True},
+            profile_directory,
+        )
     return profiles
 
 

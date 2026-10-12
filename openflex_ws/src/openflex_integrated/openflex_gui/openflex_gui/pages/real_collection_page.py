@@ -210,8 +210,9 @@ def build_real(self) -> QWidget:
     form.addWidget(camera_button, 1, 3)
 
     repo_label = QLabel('数据集名称')
-    self.edit_data_repo = QLineEdit('1024201092WYH/pick_TEST01')
+    self.edit_data_repo = QLineEdit('')
     self.edit_data_repo.setObjectName('dataRepoId')
+    self.edit_data_repo.setPlaceholderText('例如：组织名/数据集名称')
     form.addWidget(repo_label, 2, 0)
     form.addWidget(self.edit_data_repo, 2, 1, 1, 3)
 

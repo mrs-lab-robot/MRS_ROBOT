@@ -19,14 +19,17 @@ import unittest
 from unittest.mock import patch, Mock
 from pathlib import Path
 import json
+import time
 import yaml
 
 from PySide6.QtWidgets import QApplication
 from PySide6.QtCore import QSettings
+from PySide6.QtTest import QTest
 
 # 复用既有测试的 Fake 基础设施
 import openflex_gui.main_window as main_window_module
 from openflex_gui.main_window import MainWindow, SIM_MODE
+from openflex_gui.simulation_sensor_runtime import ArenaCameraStreamReceiver
 
 # 导入既有测试的 Fake 类
 from test_main_window_ui import (
@@ -38,6 +41,80 @@ from test_main_window_ui import (
 )
 
 _PROBE_PATCH_TARGET = "openflex_gui.simulation_sensor_runtime.ArenaRuntimeProbe.is_active"
+
+
+class _FakeCameraDatagramSocket:
+    def __init__(self):
+        self.sent = []
+        self.bound = None
+
+    def setblocking(self, _enabled):
+        pass
+
+    def bind(self, address):
+        self.bound = address
+
+    def sendto(self, packet, address):
+        self.sent.append((packet, address, time.monotonic()))
+        return len(packet)
+
+    def recvfrom(self, _size):
+        raise BlockingIOError
+
+    def close(self):
+        pass
+
+
+class ArenaCameraStreamReceiverRegistrationTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+
+    def test_receiver_sends_registration_burst_heartbeat_and_stops(self):
+        fake_socket = _FakeCameraDatagramSocket()
+        target = ("simulator.example", 24106)
+        receiver = ArenaCameraStreamReceiver(
+            lambda *_args: None,
+            lambda _message: None,
+            port=0,
+            register_target=target,
+        )
+        try:
+            with patch("openflex_gui.simulation_sensor_runtime.socket.socket", return_value=fake_socket):
+                self.assertTrue(receiver.start())
+                QTest.qWait(1750)
+                self.assertEqual(len(fake_socket.sent), 4)
+                self.assertEqual(
+                    [(packet, address) for packet, address, _stamp in fake_socket.sent],
+                    [(b"MRSR1", target)] * 4,
+                )
+                stamps = [stamp for _packet, _address, stamp in fake_socket.sent]
+                self.assertTrue(0.15 <= stamps[1] - stamps[0] <= 0.5)
+                self.assertTrue(0.15 <= stamps[2] - stamps[1] <= 0.5)
+                self.assertTrue(0.8 <= stamps[3] - stamps[2] <= 1.3)
+
+                receiver.stop()
+                stopped_count = len(fake_socket.sent)
+                QTest.qWait(1100)
+                self.assertEqual(len(fake_socket.sent), stopped_count)
+        finally:
+            receiver.stop()
+
+    def test_receiver_without_registration_target_sends_nothing(self):
+        fake_socket = _FakeCameraDatagramSocket()
+        receiver = ArenaCameraStreamReceiver(
+            lambda *_args: None,
+            lambda _message: None,
+            port=0,
+            register_target=None,
+        )
+        try:
+            with patch("openflex_gui.simulation_sensor_runtime.socket.socket", return_value=fake_socket):
+                self.assertTrue(receiver.start())
+                QTest.qWait(350)
+                self.assertEqual(fake_socket.sent, [])
+        finally:
+            receiver.stop()
 
 
 class SimulationSensorArenaRuntimeTest(unittest.TestCase):
@@ -56,7 +133,22 @@ class SimulationSensorArenaRuntimeTest(unittest.TestCase):
         )
         self.profile_dir = Path(self.settings_dir.name) / "simulation_machines"
         profile_store = main_window_module.SimulationMachineProfileStore(self.profile_dir)
-        for profile in main_window_module.SIMULATION_TARGETS.values():
+        for profile in (
+            {
+                "id": "local",
+                "name": "Local test machine",
+                "local": True,
+                "arena_client_address": "127.0.0.1",
+            },
+            {
+                "id": "workstation-6000ada",
+                "name": "Remote test workstation",
+                "local": False,
+                "host": "192.0.2.30",
+                "user": "testuser",
+                "arena_client_address": "192.0.2.81",
+            },
+        ):
             profile_store.save(profile)
 
         self.motor_adapter = None
@@ -295,6 +387,48 @@ class SimulationSensorArenaRuntimeTest(unittest.TestCase):
             runner.is_running = False
 
     # ─── 契约 6：真机模式不受影响 ────────────────────────────────────
+    def test_preview_receiver_registration_target_tracks_selected_machine(self):
+        class FakeReceiver:
+            def __init__(self, *args, register_target=None, **kwargs):
+                self.register_target = register_target
+                self.port = 24104
+                self.is_running = False
+
+            def start(self):
+                self.is_running = True
+                return True
+
+            def stop(self):
+                self.is_running = False
+
+        fake_receiver = FakeReceiver()
+        with patch(_PROBE_PATCH_TARGET, return_value=True), \
+                patch.object(self.window, '_arena_runtime_visible', return_value=True), \
+                patch(
+                    'openflex_gui.simulation_mixin.ArenaCameraStreamReceiver',
+                    return_value=fake_receiver,
+                ) as receiver_factory:
+            self.window.btn_runtime_mode_sim.click()
+            self.window._set_page(main_window_module.PAGE_SENSORS)
+            self.window.sim_camera_controls['head']['enabled'].setChecked(True)
+            self.window.sim_camera_controls['head']['preview'].setChecked(True)
+            self.window._sync_arena_camera_preview()
+
+            self.assertEqual(
+                receiver_factory.call_args.kwargs['register_target'],
+                ('127.0.0.1', 24106),
+            )
+
+            remote_id = 'workstation-6000ada'
+            remote_index = self.window.simulation_target_combo.findData(remote_id)
+            self.assertGreaterEqual(remote_index, 0)
+            self.window.simulation_target_combo.setCurrentIndex(remote_index)
+            self.window._sync_arena_camera_preview()
+            self.assertEqual(
+                fake_receiver.register_target,
+                (self.window.simulation_targets[remote_id]['host'], 24106),
+            )
+
     def test_real_mode_sensor_page_unchanged(self):
         """契约：真机模式不受仿真逻辑弄脏"""
         self.window.btn_runtime_mode_real.click()

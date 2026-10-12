@@ -91,7 +91,7 @@ class TrainingWorkflowTest(unittest.TestCase):
 
     def test_remote_training_checks_model_assets_on_remote_host(self):
         server = {
-            "name": "gpu", "host": "10.0.0.8", "user": "trainer",
+            "name": "gpu", "host": "192.0.2.8", "user": "trainer",
             "port": 22, "remote_root": "/data/lerobot", "environment": "lerobot-xvla",
         }
         config = self._config(
@@ -132,7 +132,7 @@ class TrainingWorkflowTest(unittest.TestCase):
     def test_remote_upload_uses_configured_destination_and_validates_port(self):
         server = {
             "name": "gpu",
-            "host": "10.0.0.8",
+            "host": "192.0.2.8",
             "user": "trainer",
             "port": 2222,
             "remote_root": "/data/lerobot",
@@ -143,7 +143,7 @@ class TrainingWorkflowTest(unittest.TestCase):
 
         self.assertEqual(command.program, "/usr/bin/setsid")
         self.assertEqual(command.arguments[0], "rsync")
-        self.assertIn("trainer@10.0.0.8:/data/lerobot/openflex/pick_cube/", command.arguments)
+        self.assertIn("trainer@192.0.2.8:/data/lerobot/openflex/pick_cube/", command.arguments)
         self.assertIn("-s", command.arguments)
         with self.assertRaisesRegex(ValueError, "SSH 端口"):
             TrainingCommandBuilder.build_upload(
@@ -152,13 +152,13 @@ class TrainingWorkflowTest(unittest.TestCase):
 
     def test_remote_simulation_dataset_streams_to_a_different_training_server_safely(self):
         simulation_server = {
-            "name": "6000 Ada", "host": "100.100.2.30", "user": "simuser",
+            "name": "6000 Ada", "host": "192.0.2.30", "user": "simuser",
             "port": 22, "key_path": "/keys/sim", "remote_root": "/sim/lerobot",
         }
         training_server = {
-            "name": "A100", "host": "172.28.62.17", "user": "trainer",
+            "name": "A100", "host": "198.51.100.17", "user": "trainer",
             "port": 22, "key_path": "/keys/a100",
-            "remote_root": "/nvme3/data_wyh/datasets/lerobot",
+            "remote_root": "/data/datasets/lerobot",
         }
 
         command = TrainingCommandBuilder.build_remote_transfer(
@@ -171,12 +171,12 @@ class TrainingWorkflowTest(unittest.TestCase):
         self.assertEqual(command.program, "/usr/bin/setsid")
         self.assertEqual(command.arguments[:2], ("/bin/bash", "-lc"))
         script = command.arguments[2]
-        self.assertIn("simuser@100.100.2.30", script)
-        self.assertIn("trainer@172.28.62.17", script)
+        self.assertIn("simuser@192.0.2.30", script)
+        self.assertIn("trainer@198.51.100.17", script)
         self.assertIn("/keys/sim", script)
         self.assertIn("/keys/a100", script)
         self.assertIn("/sim/lerobot/pick cube/meta/info.json", script)
-        self.assertIn("/nvme3/data_wyh/datasets/lerobot/openflex/pick_cube", script)
+        self.assertIn("/data/datasets/lerobot/openflex/pick_cube", script)
         self.assertIn("tar -C", script)
         self.assertIn("set -o pipefail", script)
         self.assertNotIn("rm -rf", script)
@@ -187,11 +187,11 @@ class TrainingWorkflowTest(unittest.TestCase):
 
     def test_remote_transfer_rejects_unsafe_path_and_same_host_copy(self):
         source = {
-            "name": "sim", "host": "100.100.2.30", "user": "simuser",
+            "name": "sim", "host": "192.0.2.30", "user": "simuser",
             "port": 22, "remote_root": "/sim/lerobot",
         }
         target = {
-            "name": "train", "host": "172.28.62.17", "user": "trainer",
+            "name": "train", "host": "198.51.100.17", "user": "trainer",
             "port": 22, "remote_root": "/data/lerobot",
         }
 
@@ -207,7 +207,7 @@ class TrainingWorkflowTest(unittest.TestCase):
 
     def test_remote_training_can_use_dataset_already_on_the_training_host(self):
         server = {
-            "name": "sim-gpu", "host": "100.100.2.30", "user": "trainer",
+            "name": "sim-gpu", "host": "192.0.2.30", "user": "trainer",
             "port": 22, "remote_root": "/home/trainer/datasets",
             "python": "/home/trainer/.conda/envs/lerobot/bin/python",
         }
@@ -223,7 +223,7 @@ class TrainingWorkflowTest(unittest.TestCase):
 
     def test_remote_dataset_paths_must_be_absolute_safe_and_cannot_be_uploaded(self):
         server = {
-            "name": "sim-gpu", "host": "100.100.2.30", "user": "trainer",
+            "name": "sim-gpu", "host": "192.0.2.30", "user": "trainer",
             "port": 22, "remote_root": "/home/trainer/datasets",
         }
         with self.assertRaisesRegex(ValueError, "远程数据集路径"):
@@ -238,7 +238,7 @@ class TrainingWorkflowTest(unittest.TestCase):
     def test_remote_training_uses_profile_environment_and_uploaded_dataset_path(self):
         server = {
             "name": "gpu",
-            "host": "10.0.0.8",
+            "host": "192.0.2.8",
             "user": "trainer",
             "port": 2222,
             "remote_root": "/data/lerobot",
@@ -265,7 +265,7 @@ class TrainingWorkflowTest(unittest.TestCase):
         self.assertIn("LeRobot 训练 CLI 初始化失败", local.arguments[-1])
 
         remote = TrainingCommandBuilder.build_environment_check({
-            "name": "gpu", "host": "10.0.0.8", "user": "trainer",
+            "name": "gpu", "host": "192.0.2.8", "user": "trainer",
             "port": 22, "environment": "lerobot-act",
         })
         self.assertEqual(remote.arguments[0], "ssh")
@@ -279,7 +279,7 @@ class TrainingWorkflowTest(unittest.TestCase):
 
     def test_remote_conda_environment_finds_miniforge_when_login_path_omits_conda(self):
         remote = TrainingCommandBuilder.build_environment_check({
-            "name": "a100", "host": "172.28.62.17", "user": "trainer",
+            "name": "a100", "host": "198.51.100.17", "user": "trainer",
             "port": 22, "environment": "lerobot",
         })
         script = remote.arguments[-1]

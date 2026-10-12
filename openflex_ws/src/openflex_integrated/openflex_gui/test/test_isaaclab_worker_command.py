@@ -50,7 +50,7 @@ class IsaacLabWorkerCommandBuilderTest(unittest.TestCase):
             self.profile,
             id="remote",
             local=False,
-            host="100.100.2.30",
+            host="192.0.2.30",
             user="robot",
             repo_root="/home/robot/MRS ROBOT_sim",
             isaac_lab_python="/home/robot/Isaac Lab/python.sh",
@@ -67,7 +67,7 @@ class IsaacLabWorkerCommandBuilderTest(unittest.TestCase):
         self.assertEqual(command.program, "ssh")
         self.assertIn("-L", command.arguments)
         self.assertIn("127.0.0.1:24105:127.0.0.1:24105", command.arguments)
-        self.assertIn("robot@100.100.2.30", command.arguments)
+        self.assertIn("robot@192.0.2.30", command.arguments)
         remote_command = shlex.split(command.arguments[-1])
         remote_script = remote_command[-1]
         self.assertIn("cd '/home/robot/MRS ROBOT_sim'", remote_script)

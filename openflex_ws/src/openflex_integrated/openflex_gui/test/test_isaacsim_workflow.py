@@ -16,7 +16,6 @@ from openflex_gui.isaacsim_workflow import (
     IsaacSimCommandBuilder,
     IsaacSimConfig,
     IsaacSimRunner,
-    SIMULATION_TARGETS,
 )
 
 
@@ -85,11 +84,6 @@ class FakeProcess:
 
 class IsaacSimWorkflowTest(unittest.TestCase):
 
-    def test_6000_profile_defaults_to_the_renamed_sim_repository(self):
-        self.assertEqual(
-            SIMULATION_TARGETS["workstation-6000ada"]["repo_root"],
-            "/home/1024201092WYH/Robot/isaacsim_robot",
-        )
     def setUp(self):
         self.temp_dir = tempfile.TemporaryDirectory()
         self.root = Path(self.temp_dir.name)
@@ -376,7 +370,7 @@ class IsaacSimWorkflowTest(unittest.TestCase):
             "SIM_TEST_MARKER": str(self.root / "stale description marker"),
             "SIM_TEST_REPO": str(self.repo),
             "SIM_TEST_PACKAGE_SHARE": str(self.package_share),
-            "SIM_TEST_DESCRIPTION_SHARE": "/home/y/Robot/OpenFlex_ws/install/openflex_isaac_description/share/openflex_isaac_description",
+            "SIM_TEST_DESCRIPTION_SHARE": "/home/robot/Robot/OpenFlex_ws/install/openflex_isaac_description/share/openflex_isaac_description",
             "SIM_TEST_ORDER": "",
             "VULKAN_PROBE_OUTPUT": "VULKAN_NVIDIA_GPU vendor=0x10de name=Test RTX",
         })
@@ -576,8 +570,8 @@ class IsaacSimWorkflowTest(unittest.TestCase):
 
     def test_remote_headless_launch_does_not_inherit_display_authorization(self):
         command = IsaacSimCommandBuilder.build_launch(self.config(
-            target_id="workstation-6000ada", host="100.100.2.30",
-            user="1024201092WYH", headless=True, display=":0",
+            target_id="workstation-6000ada", host="192.0.2.30",
+            user="robot", headless=True, display=":0",
         ))
         remote_command = shlex.split(command.arguments[-1])
         marker = self.root / "remote display environment"
@@ -740,7 +734,7 @@ class IsaacSimWorkflowTest(unittest.TestCase):
         key = self.root / "ssh key"
         key.touch()
         command = IsaacSimCommandBuilder.build_launch(self.config(
-            target_id="workstation-4090", host="100.100.2.20", user="1024201092WYH",
+            target_id="workstation-4090", host="192.0.2.20", user="robot",
             key_path=str(key),
         ))
 
@@ -748,7 +742,7 @@ class IsaacSimWorkflowTest(unittest.TestCase):
         self.assertIn("-tt", command.arguments)
         self.assertIn("BatchMode=yes", command.arguments)
         self.assertIn("-i", command.arguments)
-        self.assertIn("1024201092WYH@100.100.2.20", command.arguments)
+        self.assertIn("robot@192.0.2.20", command.arguments)
         self.assertIn("sensor_profile:=none", command.arguments[-1])
         self.assertNotIn("123", " ".join(command.arguments))
 
@@ -757,7 +751,7 @@ class IsaacSimWorkflowTest(unittest.TestCase):
         runner = IsaacSimRunner(process_factory=lambda: process)
         with patch("openflex_gui.isaacsim_workflow.QTimer.singleShot"):
             runner.start(self.config(
-                target_id="workstation-4090", host="100.100.2.20", user="1024201092WYH"
+                target_id="workstation-4090", host="192.0.2.20", user="robot"
             ))
             runner.stop()
 
@@ -780,7 +774,7 @@ class IsaacSimWorkflowTest(unittest.TestCase):
     def test_rejects_shell_injection_invalid_profile_and_out_of_range_ros_domain(self):
         with self.assertRaisesRegex(ValueError, "主机地址"):
             IsaacSimCommandBuilder.build_preflight(self.config(
-                target_id="workstation-4090", host="100.100.2.20;touch /tmp/pwned",
+                target_id="workstation-4090", host="192.0.2.20;touch /tmp/pwned",
                 user="trainer",
             ))
         with self.assertRaisesRegex(ValueError, "sensor_profile"):

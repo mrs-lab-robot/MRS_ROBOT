@@ -45,8 +45,8 @@ class ArenaDatasetExportCommandBuilderTest(unittest.TestCase):
     def test_builds_remote_export_for_hdf5_and_lerobot_on_the_same_arena_host(self):
         command = ArenaDatasetExportCommandBuilder.build_remote(
             remote_profile={
-                "host": "100.100.2.20", "user": "robot", "port": 2202,
-                "key_path": "/home/y/.ssh/arena",
+                "host": "192.0.2.20", "user": "robot", "port": 2202,
+                "key_path": "/home/robot/.ssh/arena",
             },
             arena_root="/home/robot/MRS_ROBOT_sim/arena_benchmark",
             python_path="/home/robot/.venv/lerobot/bin/python",
@@ -63,7 +63,7 @@ class ArenaDatasetExportCommandBuilderTest(unittest.TestCase):
         self.assertIn("-p", command.arguments)
         self.assertIn("2202", command.arguments)
         self.assertIn("-i", command.arguments)
-        self.assertIn("robot@100.100.2.20", command.arguments)
+        self.assertIn("robot@192.0.2.20", command.arguments)
         script = command.arguments[-1]
         self.assertIn("test -x", script)
         self.assertIn("episode 01.hdf5", script)
