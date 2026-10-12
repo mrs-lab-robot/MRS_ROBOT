@@ -381,6 +381,45 @@ class SceneArenaMixin:
         if not has_old_status and not has_new_status:
             return
 
+        if self._simulation_page_lerobot_selected():
+            recording = bool(self.simulation_record_runner.is_running)
+            checking = bool(
+                getattr(self, '_simulation_record_start_pending', False)
+                or self.simulation_record_preflight_runner.is_running
+            )
+            environment_running = bool(
+                self.arena_kit_runner.is_running or self.isaacsim_runner.is_running
+            )
+            settings_snapshot = getattr(
+                self, '_simulation_record_collection_settings_snapshot', None
+            )
+            settings = dict(
+                settings_snapshot
+                if settings_snapshot is not None
+                else self._simulation_record_collection_settings()
+            )
+            if recording:
+                status = (
+                    'LeRobot 录制中 · Right 保存并进入下一集，'
+                    'Left 丢弃并重录，Escape 停止并丢弃当前集'
+                )
+            elif checking:
+                status = 'LeRobot 正在检查并准备录制…'
+            elif environment_running:
+                status = (
+                    'LeRobot 就绪 · 点击开始执行采集检查'
+                    f" · 输出目录：{settings['dataset_path']}"
+                )
+            else:
+                status = 'LeRobot · 等待仿真环境启动'
+            self.collection_status_label.setText(status)
+            self.btn_collection_start.setEnabled(
+                environment_running and not recording and not checking
+            )
+            self.btn_collection_stop.setEnabled(recording)
+            self._update_collection_format_destination()
+            return
+
         # 异常情况：运行时不符合条件
         if (
             self.runtime_mode != SIM_MODE
@@ -496,11 +535,120 @@ class SceneArenaMixin:
                 status_label.setText(f'采集命令失败：{exc}')
 
 
+    def _simulation_page_lerobot_selected(self) -> bool:
+        return bool(
+            self.runtime_mode == SIM_MODE
+            and (
+                getattr(self, '_simulation_record_active_format', None) == 'lerobot'
+                or (
+                    getattr(self, 'collection_format_combo', None) is not None
+                    and self.collection_format_combo.currentData() == 'lerobot'
+                )
+            )
+        )
+
+
+    def _update_collection_format_destination(self, *_args) -> None:
+        hint = getattr(self, 'collection_format_destination_hint', None)
+        if hint is None:
+            return
+        settings_snapshot = getattr(
+            self, '_simulation_record_collection_settings_snapshot', None
+        )
+        active_lerobot = (
+            getattr(self, '_simulation_record_active_format', None) == 'lerobot'
+        )
+        format_id = (
+            'lerobot' if active_lerobot else self.collection_format_combo.currentData()
+        )
+        if format_id == 'lerobot':
+            if active_lerobot and settings_snapshot is not None:
+                dataset_id = settings_snapshot['dataset_repo_id']
+                destination = settings_snapshot['dataset_path'] or '未配置'
+            else:
+                dataset_root = self.sim_dataset_root_edit.text().strip()
+                dataset_id = self.single_entry_dataset_id_edit.text().strip()
+                dataset_name = self._dataset_directory_name(dataset_id) if dataset_id else ''
+                destination = (
+                    os.path.join(dataset_root, dataset_name)
+                    if dataset_root and dataset_name
+                    else '未配置'
+                )
+            hint.setText(
+                f'LeRobot 输出目录：{destination} · 数据集 ID：{dataset_id or "未配置"}'
+            )
+        else:
+            hdf5_root = self.collection_storage_path_edit.text().strip() or '未配置'
+            hint.setText(f'HDF5 输出目录：{hdf5_root}')
+
+
     def _on_arena_capture_start(self):
+        if (
+            getattr(self, '_simulation_record_active_format', None) == 'lerobot'
+            and (
+                getattr(self, '_simulation_record_start_pending', False)
+                or self.simulation_record_preflight_runner.is_running
+                or self.simulation_record_runner.is_running
+            )
+        ):
+            return
+        if self._simulation_page_lerobot_selected():
+            if self._deployment_blocks_action('开始数据采集'):
+                return
+            if self._process_running(self._proc_data_management):
+                self.data_collection_status.setText('请先等待数据管理操作结束')
+                return
+            if self._process_running(self._proc_data_collection):
+                self.data_collection_status.setText('数据采集已在运行中。')
+                return
+            if self.simulation_inference_runner.is_running:
+                self.data_collection_status.setText('请先停止当前仿真推理任务。')
+                return
+            if self.simulation_record_preflight_runner.is_running:
+                self.data_collection_status.setText(
+                    '仿真采集检查仍在运行，请等待结束后再开始。'
+                )
+                return
+
+            settings = self._simulation_record_collection_settings()
+            self._simulation_record_collection_settings_snapshot = dict(settings)
+            self._simulation_record_active_format = 'lerobot'
+            self._set_simulation_record_settings_enabled(False)
+            self._update_collection_format_destination()
+            self.collection_status_label.setText(
+                'LeRobot 正在启动采集检查… '
+                f"· 输出目录：{settings['dataset_path']}"
+            )
+            self._append_data_collection_log(
+                '[仿真采集] 格式：LeRobot；'
+                f"数据集 ID：{settings['dataset_repo_id']}；"
+                f"输出目录：{settings['dataset_path']}"
+            )
+            arena_runtime_active = bool(
+                self.runtime_mode == SIM_MODE
+                and self.simulation_backend == ARENA_BACKEND
+                and self.arena_kit_runner.is_running
+            )
+            if not arena_runtime_active and self._isaacsim_launch_is_active():
+                self._simulation_record_start_pending = False
+                self._on_start_data_collection()
+                if not any((
+                    self.simulation_vr_runner.is_running,
+                    self.simulation_record_preflight_runner.is_running,
+                    self.simulation_record_runner.is_running,
+                )):
+                    self._clear_simulation_record_collection_route()
+                return
+            self._simulation_record_start_pending = True
+            self._on_simulation_data_preflight()
+            return
         self._send_arena_capture_command('start')
 
 
     def _on_arena_capture_save(self):
+        if self._simulation_page_lerobot_selected():
+            self._on_stop_data_collection()
+            return
         self._send_arena_capture_command('save')
 
 

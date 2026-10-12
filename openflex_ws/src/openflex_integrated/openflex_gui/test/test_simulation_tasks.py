@@ -677,6 +677,41 @@ class SimulationTaskCommandBuilderTest(unittest.TestCase):
         self.assertNotIn("rm -rf", script)
         self.assertNotIn("shutil.rmtree", script)
 
+    def test_episode_signal_command_targets_recorder_with_exact_le_robot_signals(self):
+        for episode_signal, signal_name in (
+            (signal.SIGUSR1, "USR1"),
+            (signal.SIGUSR2, "USR2"),
+            (signal.SIGINT, "INT"),
+        ):
+            with self.subTest(signal=signal_name):
+                command = SimulationTaskCommandBuilder.build_episode_signal(
+                    self.config,
+                    target_id=self.simulation.target_id,
+                    recorder_pid="24680",
+                    episode_signal=episode_signal,
+                )
+                remote_script = shlex.split(command.arguments[-1])[2]
+
+                self.assertEqual(command.program, "ssh")
+                self.assertIn("RECORDER_PID=24680", remote_script)
+                self.assertIn(f'kill -SIG{signal_name} -- "$RECORDER_PID"', remote_script)
+                self.assertIn("lerobot_record_openflex.py", remote_script)
+
+    def test_episode_signal_command_rejects_untrusted_target_and_pid(self):
+        for target_id, recorder_pid in (
+            ("another-machine", "24680"),
+            (self.simulation.target_id, "24680; touch /tmp/unwanted"),
+            (self.simulation.target_id, "0"),
+        ):
+            with self.subTest(target_id=target_id, recorder_pid=recorder_pid):
+                with self.assertRaises(ValueError):
+                    SimulationTaskCommandBuilder.build_episode_signal(
+                        self.config,
+                        target_id=target_id,
+                        recorder_pid=recorder_pid,
+                        episode_signal=signal.SIGUSR1,
+                    )
+
     def test_record_builder_accepts_environment_assets_for_episode_resets(self):
         self.assertIn(
             "environment_reset_assets",
@@ -964,6 +999,69 @@ class SimulationTaskRunnerTest(unittest.TestCase):
         self.runner.stop()
 
         self.assertEqual(self.process.writes, [b"\x03"])
+
+    def test_runner_dispatches_episode_signal_to_active_remote_recorder_target(self):
+        signal_process = FakeProcess()
+        runner = SimulationTaskRunner(
+            lambda: self.process, signal_process_factory=lambda: signal_process
+        )
+        command = SimulationTaskCommandBuilder.build_vr_teleop(self.config)
+        runner.start(self.config, command)
+
+        sent = runner.send_episode_signal(
+            target_id=self.config.simulation.target_id,
+            recorder_pid="24680",
+            episode_signal=signal.SIGUSR2,
+        )
+
+        self.assertTrue(sent)
+        self.assertEqual(signal_process.program, "ssh")
+        self.assertIn("1024201092WYH@100.100.2.30", signal_process.arguments)
+        self.assertIn("kill -SIGUSR2", signal_process.arguments[-1])
+        self.assertIn("24680", signal_process.arguments[-1])
+
+    def test_runner_does_not_dispatch_episode_signal_after_task_exits(self):
+        from PySide6.QtCore import QProcess
+
+        signal_processes = []
+
+        def create_signal_process():
+            process = FakeProcess()
+            signal_processes.append(process)
+            return process
+
+        runner = SimulationTaskRunner(
+            lambda: self.process, signal_process_factory=create_signal_process
+        )
+        runner.start(
+            self.config, SimulationTaskCommandBuilder.build_vr_teleop(self.config)
+        )
+        self.process._state = QProcess.NotRunning
+        self.process.finished.emit(0, QProcess.NormalExit)
+
+        sent = runner.send_episode_signal(
+            target_id=self.config.simulation.target_id,
+            recorder_pid="24680",
+            episode_signal=signal.SIGUSR1,
+        )
+
+        self.assertFalse(sent)
+        self.assertEqual(signal_processes, [])
+
+    def test_runner_rejects_episode_signal_for_a_different_target(self):
+        runner = SimulationTaskRunner(
+            lambda: self.process, signal_process_factory=FakeProcess
+        )
+        runner.start(
+            self.config, SimulationTaskCommandBuilder.build_vr_teleop(self.config)
+        )
+
+        with self.assertRaises(ValueError):
+            runner.send_episode_signal(
+                target_id="another-machine",
+                recorder_pid="24680",
+                episode_signal=signal.SIGUSR1,
+            )
 
     def test_runner_can_start_managed_local_command_without_simulation_ssh_config(self):
         command = ArenaTeleopCommandBuilder.build_arena_capture("/workspace/MRS_ROBOT_arena")

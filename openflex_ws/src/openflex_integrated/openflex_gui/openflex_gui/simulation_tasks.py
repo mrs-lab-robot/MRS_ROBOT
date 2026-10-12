@@ -21,6 +21,13 @@ from .isaacsim_workflow import (
 
 
 _REPO_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*$")
+_SIMULATION_TARGET_ID_RE = re.compile(r"^[a-z][a-z0-9_-]{0,62}$")
+_RECORDER_PID_RE = re.compile(r"^[1-9][0-9]{0,6}$")
+_EPISODE_SIGNAL_NAMES = {
+    signal.SIGUSR1: "USR1",
+    signal.SIGUSR2: "USR2",
+    signal.SIGINT: "INT",
+}
 
 # Minimum seconds between a local Kit exit and the next local Kit launch; the
 # GPU releases the old Vulkan device asynchronously after the process exits.
@@ -388,6 +395,41 @@ class SimulationTaskCommandBuilder:
             "exec " + shlex.join(command),
         ))
         return cls._command(config, script, tty=True)
+
+    @classmethod
+    def build_episode_signal(
+        cls,
+        config: SimulationTaskConfig,
+        *,
+        target_id: str,
+        recorder_pid: str,
+        episode_signal: int,
+    ) -> IsaacSimCommand:
+        """Build a separate SSH command for one validated LeRobot episode signal."""
+        if config.simulation.local:
+            raise ValueError("本机采集不能使用远程 LeRobot 信号命令")
+        if (
+            not _SIMULATION_TARGET_ID_RE.fullmatch(str(target_id))
+            or target_id != config.simulation.target_id
+        ):
+            raise ValueError("LeRobot 信号目标与当前仿真采集目标不匹配")
+        if not isinstance(recorder_pid, str) or not _RECORDER_PID_RE.fullmatch(recorder_pid):
+            raise ValueError("LeRobot 录制进程 PID 无效")
+        signal_name = _EPISODE_SIGNAL_NAMES.get(episode_signal)
+        if signal_name is None:
+            raise ValueError("不支持的 LeRobot Episode 信号")
+
+        script = "\n".join((
+            f'RECORDER_PID={recorder_pid}',
+            'RECORDER_CMDLINE="/proc/$RECORDER_PID/cmdline"',
+            'if [ ! -r "$RECORDER_CMDLINE" ] || '
+            '! grep -aFq -- "lerobot_record_openflex.py" "$RECORDER_CMDLINE"; then',
+            '  echo "LeRobot recorder PID validation failed" >&2',
+            "  exit 3",
+            "fi",
+            f'kill -SIG{signal_name} -- "$RECORDER_PID"',
+        ))
+        return cls._command(config, script, tty=False)
 
     @staticmethod
     def _runtime_file_lines(runtime_files: tuple[tuple[str, str], ...]) -> tuple[str, ...]:
@@ -765,10 +807,13 @@ class SimulationTaskRunner(QObject):
     state_changed = Signal(str)
     finished = Signal(int)
 
-    def __init__(self, process_factory=None):
+    def __init__(self, process_factory=None, signal_process_factory=None):
         super().__init__()
         self._process_factory = process_factory or (lambda: QProcess(self))
+        self._signal_process_factory = signal_process_factory or (lambda: QProcess(self))
+        self._signal_processes = []
         self._process = None
+        self._active_config = None
         self._remote = False
         self._launch_pending = False
         # Monotonic timestamp of the most recent local process exit. A new Kit
@@ -798,6 +843,7 @@ class SimulationTaskRunner(QObject):
     def start(self, config: SimulationTaskConfig, command: IsaacSimCommand) -> None:
         if self.is_running:
             raise RuntimeError("仿真任务仍在运行")
+        self._active_config = config
         if config.simulation.local:
             self._start(command, config.simulation.repo_root, remote=False)
         else:
@@ -809,6 +855,7 @@ class SimulationTaskRunner(QObject):
             raise RuntimeError("仿真任务仍在运行")
         if not working_directory.strip():
             raise ValueError("本地任务工作目录不能为空")
+        self._active_config = None
         self._start(command, working_directory, remote=False)
 
     def start_remote(self, command: IsaacSimCommand) -> None:
@@ -817,6 +864,7 @@ class SimulationTaskRunner(QObject):
             raise RuntimeError("仿真任务仍在运行")
         if command.program != "ssh":
             raise ValueError("远程任务必须由 SSH 命令启动")
+        self._active_config = None
         self._start(command, None, remote=True)
 
     def _start(self, command: IsaacSimCommand, working_directory: str | None, *, remote: bool) -> None:
@@ -885,6 +933,80 @@ class SimulationTaskRunner(QObject):
             else:
                 process.terminate()
         QTimer.singleShot(FORCE_STOP_TIMEOUT_MS, self.force_stop)
+
+    def send_episode_signal(
+        self,
+        *,
+        target_id: str,
+        recorder_pid: str,
+        episode_signal: int,
+    ) -> bool:
+        """Forward an episode key's signal only to this live task's recorder."""
+        process = self._process
+        config = self._active_config
+        if (
+            process is None
+            or process.state() == QProcess.NotRunning
+            or config is None
+        ):
+            return False
+        if (
+            not _SIMULATION_TARGET_ID_RE.fullmatch(str(target_id))
+            or target_id != config.simulation.target_id
+        ):
+            raise ValueError("LeRobot 信号目标与当前仿真采集目标不匹配")
+        if not isinstance(recorder_pid, str) or not _RECORDER_PID_RE.fullmatch(recorder_pid):
+            raise ValueError("LeRobot 录制进程 PID 无效")
+        if episode_signal not in _EPISODE_SIGNAL_NAMES:
+            raise ValueError("不支持的 LeRobot Episode 信号")
+
+        if config.simulation.local:
+            if not self._is_lerobot_recorder_pid(int(recorder_pid)):
+                return False
+            try:
+                os.kill(int(recorder_pid), episode_signal)
+            except (ProcessLookupError, PermissionError, OSError):
+                return False
+            return True
+
+        command = SimulationTaskCommandBuilder.build_episode_signal(
+            config,
+            target_id=target_id,
+            recorder_pid=recorder_pid,
+            episode_signal=episode_signal,
+        )
+        if self._process is not process or process.state() == QProcess.NotRunning:
+            return False
+        signal_process = self._signal_process_factory()
+        signal_process.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
+        signal_process.setProgram(command.program)
+        signal_process.setArguments(command.arguments)
+        signal_process.finished.connect(
+            lambda code, status, process=signal_process:
+                self._on_episode_signal_finished(process, code, status)
+        )
+        self._signal_processes.append(signal_process)
+        signal_process.start()
+        return True
+
+    @staticmethod
+    def _is_lerobot_recorder_pid(pid: int) -> bool:
+        try:
+            with open(f"/proc/{pid}/cmdline", "rb") as cmdline:
+                return b"lerobot_record_openflex.py" in cmdline.read()
+        except OSError:
+            return False
+
+    def _on_episode_signal_finished(self, process, exit_code: int, _status) -> None:
+        if process in self._signal_processes:
+            self._signal_processes.remove(process)
+        raw = process.readAllStandardOutput()
+        output = bytes(raw).decode("utf-8", errors="replace").strip()
+        if output:
+            self.output.emit(output + "\n")
+        elif exit_code != 0:
+            self.output.emit(f"LeRobot Episode 信号发送失败（退出码 {exit_code}）。\n")
+        process.deleteLater()
 
     def _request_app_stop(self) -> bool:
         """POST the app's loopback stop endpoint; return True if accepted."""
@@ -982,6 +1104,7 @@ class SimulationTaskRunner(QObject):
     def _on_finished(self, code: int, _status) -> None:
         self._read_output()
         self._process = None
+        self._active_config = None
         self._remote = False
         self._last_finished_monotonic = time.monotonic()
         self.state_changed.emit("idle" if code == 0 else "error")
@@ -994,6 +1117,7 @@ class SimulationTaskRunner(QObject):
         self.output.emit(f"进程启动错误：{process.errorString()}\n")
         if process.state() == QProcess.NotRunning:
             self._process = None
+            self._active_config = None
             self._remote = False
             self.state_changed.emit("error")
             self.finished.emit(-1)

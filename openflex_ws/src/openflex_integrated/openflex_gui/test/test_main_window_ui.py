@@ -14,8 +14,10 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 import openflex_gui.main_window as main_window_module
 
-from PySide6.QtCore import QByteArray, QMetaMethod, QProcess, QSettings, Qt
-from PySide6.QtGui import QImage, QPalette
+from PySide6.QtCore import (
+    QByteArray, QEvent, QMetaMethod, QProcess, QSettings, QSignalBlocker, Qt,
+)
+from PySide6.QtGui import QImage, QKeyEvent, QPalette
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -370,8 +372,173 @@ class MainWindowUiTest(unittest.TestCase):
             )
 
     def tearDown(self):
+        if getattr(self.window, "_simulation_episode_key_filter_installed", False):
+            self.window._remove_simulation_episode_key_filter()
         self.window.close()
         self.settings_dir.cleanup()
+
+    def _prepare_arena_lerobot_capture(self):
+        self.window.btn_runtime_mode_sim.click()
+        self.window.runtime_mode = SIM_MODE
+        self.window.simulation_target_combo.setCurrentIndex(
+            self.window.simulation_target_combo.findData("workstation-6000ada")
+        )
+        self.window.data_source_controls["camera_head"]["checkbox"].setChecked(True)
+        self.window.collection_format_combo.setCurrentIndex(
+            self.window.collection_format_combo.findData("lerobot")
+        )
+        self.window.arena_kit_runner.is_running = True
+
+    def _assert_arena_lerobot_route_unstarted(self):
+        self.assertEqual(self.window.simulation_record_preflight_runner.starts, [])
+        self.assertFalse(self.window._simulation_record_start_pending)
+        self.assertIsNone(
+            getattr(self.window, "_simulation_record_collection_settings_snapshot", None)
+        )
+        self.assertTrue(self.window.collection_format_combo.isEnabled())
+
+    def test_simulation_episode_keys_forward_exact_le_robot_signals(self):
+        runner = self.window.simulation_record_runner
+        runner.is_running = True
+        self.window.runtime_mode = SIM_MODE
+        self.window.page_stack.setCurrentIndex(PAGE_DATA_COLLECTION)
+        self.window._simulation_record_preflight_passed = True
+        target_id = str(self.window.simulation_target_combo.currentData())
+        self.window._install_simulation_episode_key_filter(target_id)
+        self.window._on_simulation_record_output("kill -SIGUSR1 ")
+        self.window._on_simulation_record_output("24680\n")
+        runner.send_episode_signal = Mock(return_value=True)
+
+        for key, expected_signal in (
+            (Qt.Key.Key_Right, signal.SIGUSR1),
+            (Qt.Key.Key_Left, signal.SIGUSR2),
+            (Qt.Key.Key_Escape, signal.SIGINT),
+        ):
+            with self.subTest(key=key):
+                event = QKeyEvent(QEvent.Type.KeyPress, key, Qt.KeyboardModifier.NoModifier)
+                self.app.sendEvent(self.window, event)
+
+        self.assertEqual(
+            [call.kwargs["episode_signal"] for call in runner.send_episode_signal.call_args_list],
+            [signal.SIGUSR1, signal.SIGUSR2, signal.SIGINT],
+        )
+        self.assertTrue(all(call.kwargs["recorder_pid"] == "24680"
+                            for call in runner.send_episode_signal.call_args_list))
+
+    def test_simulation_episode_keys_suppress_auto_repeat_and_inactive_task_events(self):
+        runner = self.window.simulation_record_runner
+        runner.is_running = True
+        self.window.runtime_mode = SIM_MODE
+        self.window.page_stack.setCurrentIndex(PAGE_DATA_COLLECTION)
+        self.window._simulation_record_preflight_passed = True
+        target_id = str(self.window.simulation_target_combo.currentData())
+        self.window._install_simulation_episode_key_filter(target_id)
+        self.window._on_simulation_record_output("kill -SIGUSR1 24680\n")
+        runner.send_episode_signal = Mock(return_value=True)
+
+        repeated = QKeyEvent(
+            QEvent.Type.KeyPress,
+            Qt.Key.Key_Right,
+            Qt.KeyboardModifier.NoModifier,
+            0, 0, 0, "", True, 1,
+        )
+        self.app.sendEvent(self.window, repeated)
+        self.assertEqual(runner.send_episode_signal.call_count, 0)
+
+        runner.is_running = False
+        after_exit = QKeyEvent(
+            QEvent.Type.KeyPress, Qt.Key.Key_Left, Qt.KeyboardModifier.NoModifier
+        )
+        self.app.sendEvent(self.window, after_exit)
+        self.assertEqual(runner.send_episode_signal.call_count, 0)
+
+        runner.is_running = True
+        self.window.runtime_mode = "real"
+        real_collection = QKeyEvent(
+            QEvent.Type.KeyPress, Qt.Key.Key_Right, Qt.KeyboardModifier.NoModifier
+        )
+        self.app.sendEvent(self.window, real_collection)
+        self.assertEqual(runner.send_episode_signal.call_count, 0)
+
+    def test_simulation_episode_keys_only_work_on_the_active_data_collection_page(self):
+        runner = self.window.simulation_record_runner
+        runner.is_running = True
+        self.window.runtime_mode = SIM_MODE
+        self.window._simulation_record_preflight_passed = True
+        target_id = str(self.window.simulation_target_combo.currentData())
+        self.window._install_simulation_episode_key_filter(target_id)
+        self.window._on_simulation_record_output("kill -SIGUSR1 24680\n")
+        runner.send_episode_signal = Mock(return_value=True)
+
+        away_from_collection = QKeyEvent(
+            QEvent.Type.KeyPress, Qt.Key.Key_Right, Qt.KeyboardModifier.NoModifier
+        )
+        self.app.sendEvent(self.window, away_from_collection)
+        self.assertEqual(runner.send_episode_signal.call_count, 0)
+
+        self.window.page_stack.setCurrentIndex(PAGE_DATA_COLLECTION)
+        on_collection = QKeyEvent(
+            QEvent.Type.KeyPress, Qt.Key.Key_Right, Qt.KeyboardModifier.NoModifier
+        )
+        self.app.sendEvent(self.window, on_collection)
+        self.assertEqual(runner.send_episode_signal.call_count, 1)
+
+    def test_simulation_episode_keys_debounce_per_key_for_two_seconds(self):
+        runner = self.window.simulation_record_runner
+        runner.is_running = True
+        self.window.runtime_mode = SIM_MODE
+        self.window.page_stack.setCurrentIndex(PAGE_DATA_COLLECTION)
+        self.window._simulation_record_preflight_passed = True
+        target_id = str(self.window.simulation_target_combo.currentData())
+        self.window._install_simulation_episode_key_filter(target_id)
+        self.window._on_simulation_record_output("kill -SIGUSR1 24680\n")
+        runner.send_episode_signal = Mock(return_value=True)
+
+        key_sequence = (
+            (Qt.Key.Key_Right, signal.SIGUSR1),
+            (Qt.Key.Key_Right, signal.SIGUSR1),
+            (Qt.Key.Key_Left, signal.SIGUSR2),
+            (Qt.Key.Key_Right, signal.SIGUSR1),
+        )
+        with patch("time.monotonic", side_effect=(10.0, 11.999, 11.999, 12.0)):
+            for key, _episode_signal in key_sequence:
+                event = QKeyEvent(QEvent.Type.KeyPress, key, Qt.KeyboardModifier.NoModifier)
+                self.app.sendEvent(self.window, event)
+
+        self.assertEqual(
+            [call.kwargs["episode_signal"] for call in runner.send_episode_signal.call_args_list],
+            [signal.SIGUSR1, signal.SIGUSR2, signal.SIGUSR1],
+        )
+
+    def test_escape_marks_simulation_recording_stopped_only_after_sigint_ack(self):
+        runner = self.window.simulation_record_runner
+        runner.is_running = True
+        self.window.runtime_mode = SIM_MODE
+        self.window.page_stack.setCurrentIndex(PAGE_DATA_COLLECTION)
+        self.window._simulation_record_preflight_passed = True
+        self.window._simulation_record_stop_requested = False
+        target_id = str(self.window.simulation_target_combo.currentData())
+        self.window._install_simulation_episode_key_filter(target_id)
+        self.window._on_simulation_record_output("kill -SIGUSR1 24680\n")
+        runner.send_episode_signal = Mock(return_value=True)
+
+        escape = QKeyEvent(
+            QEvent.Type.KeyPress, Qt.Key.Key_Escape, Qt.KeyboardModifier.NoModifier
+        )
+        self.app.sendEvent(self.window, escape)
+        self.assertFalse(self.window._simulation_record_stop_requested)
+
+        self.window._on_simulation_record_output("[SIGNAL] SIGINT rece")
+        self.assertFalse(self.window._simulation_record_stop_requested)
+        self.window._on_simulation_record_output("ived\n")
+        self.assertTrue(self.window._simulation_record_stop_requested)
+
+        self.window._on_simulation_record_finished(0)
+
+        self.assertEqual(
+            self.window.data_collection_status.text(),
+            "仿真数据采集已停止；已保存回合保留。",
+        )
 
     def test_window_uses_vla_workflow_page_navigation(self):
         self.assertEqual(self.window.page_stack.count(), 11)
@@ -2071,6 +2238,495 @@ class MainWindowUiTest(unittest.TestCase):
         )
         self.assertEqual(request.get_method(), "POST")
         self.assertEqual(request.data, b"{}")
+
+    def test_simulation_collection_lerobot_start_routes_to_existing_preflight(self):
+        self.window.runtime_mode = SIM_MODE
+        self.window.collection_format_combo.setCurrentIndex(
+            self.window.collection_format_combo.findData("lerobot")
+        )
+        self.window.btn_collection_start.setEnabled(True)
+
+        with patch.object(self.window, "_on_simulation_data_preflight") as preflight:
+            self.window.btn_collection_start.click()
+
+        preflight.assert_called_once_with()
+
+    def test_arena_lerobot_start_uses_direct_preflight_without_classic_vr_launch(self):
+        self.window.btn_runtime_mode_sim.click()
+        self.window.runtime_mode = SIM_MODE
+        self.window.simulation_target_combo.setCurrentIndex(
+            self.window.simulation_target_combo.findData("workstation-6000ada")
+        )
+        self.window.single_entry_teleop_combo.setCurrentIndex(
+            self.window.single_entry_teleop_combo.findData("simulated_vr")
+        )
+        self.window.data_source_controls["camera_head"]["checkbox"].setChecked(True)
+        self.window.collection_format_combo.setCurrentIndex(
+            self.window.collection_format_combo.findData("lerobot")
+        )
+        self.window.arena_kit_runner.is_running = True
+        self.assertTrue(self.window._simulation_page_lerobot_selected())
+
+        with patch.object(
+            self.window, "_isaacsim_launch_is_active", return_value=False
+        ):
+            self.window._on_arena_capture_start()
+
+        self.assertEqual(
+            len(self.window.simulation_record_preflight_runner.starts), 1,
+            self.window.data_collection_status.text(),
+        )
+        self.assertEqual(self.window.simulation_vr_runner.starts, [])
+
+    def test_arena_lerobot_start_preserves_deployment_guard(self):
+        self._prepare_arena_lerobot_capture()
+
+        with patch.object(
+            self.window, "_deployment_blocks_action", return_value=True
+        ) as deployment_guard:
+            self.window._on_arena_capture_start()
+
+        deployment_guard.assert_called_once_with("开始数据采集")
+        self.assertIsNone(getattr(self.window, "_simulation_record_active_format", None))
+        self._assert_arena_lerobot_route_unstarted()
+
+    def test_arena_lerobot_start_preserves_data_management_guard(self):
+        self._prepare_arena_lerobot_capture()
+        blocked_process = object()
+        self.window._proc_data_management = blocked_process
+
+        try:
+            with patch.object(
+                self.window, "_deployment_blocks_action", return_value=False
+            ), patch.object(
+                self.window,
+                "_process_running",
+                side_effect=lambda process: process is blocked_process,
+            ):
+                self.window._on_arena_capture_start()
+        finally:
+            self.window._proc_data_management = None
+
+        self.assertIsNone(getattr(self.window, "_simulation_record_active_format", None))
+        self._assert_arena_lerobot_route_unstarted()
+
+    def test_arena_lerobot_start_preserves_existing_collection_guard(self):
+        self._prepare_arena_lerobot_capture()
+        blocked_process = object()
+        self.window._proc_data_collection = blocked_process
+
+        try:
+            with patch.object(
+                self.window, "_deployment_blocks_action", return_value=False
+            ), patch.object(
+                self.window,
+                "_process_running",
+                side_effect=lambda process: process is blocked_process,
+            ):
+                self.window._on_arena_capture_start()
+        finally:
+            self.window._proc_data_collection = None
+
+        self.assertIsNone(getattr(self.window, "_simulation_record_active_format", None))
+        self._assert_arena_lerobot_route_unstarted()
+
+    def test_arena_lerobot_start_preserves_inference_guard(self):
+        self._prepare_arena_lerobot_capture()
+        self.window.simulation_inference_runner.is_running = True
+
+        with patch.object(
+            self.window, "_deployment_blocks_action", return_value=False
+        ), patch.object(self.window, "_process_running", return_value=False):
+            self.window._on_arena_capture_start()
+
+        self.assertIsNone(getattr(self.window, "_simulation_record_active_format", None))
+        self._assert_arena_lerobot_route_unstarted()
+
+    def test_arena_lerobot_start_rejects_an_existing_preflight_without_locking(self):
+        self._prepare_arena_lerobot_capture()
+        self.window.simulation_record_preflight_runner.is_running = True
+
+        self.window._on_arena_capture_start()
+
+        self.assertIsNone(getattr(self.window, "_simulation_record_active_format", None))
+        self._assert_arena_lerobot_route_unstarted()
+
+    def test_arena_lerobot_record_reuses_preflight_target_configuration(self):
+        self._prepare_arena_lerobot_capture()
+
+        with patch.object(
+            self.window, "_isaacsim_launch_is_active", return_value=False
+        ):
+            self.window._on_arena_capture_start()
+
+        preflight_config = self.window.simulation_record_preflight_runner.starts[0][0]
+        self.assertEqual(preflight_config.simulation.target_id, "workstation-6000ada")
+
+        self.assertFalse(self.window.simulation_target_combo.isEnabled())
+        self.window.sim_vla_workspace_edit.setText("/tmp/changed-vla-workspace")
+        self.window.sim_lerobot_python_edit.setText("/usr/bin/python3")
+
+        self.window.simulation_record_preflight_runner.finish(0)
+
+        self.assertEqual(
+            len(self.window.simulation_record_runner.starts), 1,
+            self.window.data_collection_status.text(),
+        )
+        record_config = self.window.simulation_record_runner.starts[0][0]
+        self.assertIs(record_config, preflight_config)
+        self.window.simulation_record_runner.finish(130)
+
+    def test_arena_lerobot_start_rejects_forced_target_change_before_recorder_start(self):
+        self._prepare_arena_lerobot_capture()
+
+        with patch.object(
+            self.window, "_isaacsim_launch_is_active", return_value=False
+        ):
+            self.window._on_arena_capture_start()
+
+        blocker = QSignalBlocker(self.window.simulation_target_combo)
+        self.window.simulation_target_combo.setCurrentIndex(
+            self.window.simulation_target_combo.findData("local")
+        )
+        del blocker
+        self.window.simulation_record_preflight_runner.finish(0)
+
+        self.assertEqual(self.window.simulation_record_runner.starts, [])
+        self.assertIsNone(getattr(self.window, "_simulation_record_active_format", None))
+        self.assertFalse(self.window._simulation_record_start_pending)
+        self.assertTrue(self.window.collection_format_combo.isEnabled())
+
+    def test_classic_isaacsim_lerobot_start_keeps_generic_vr_collection_route(self):
+        self.window.btn_runtime_mode_sim.click()
+        self.window.runtime_mode = SIM_MODE
+        self.window.data_source_controls["camera_head"]["checkbox"].setChecked(True)
+        self.window.single_entry_teleop_combo.setCurrentIndex(
+            self.window.single_entry_teleop_combo.findData("simulated_vr")
+        )
+        self.window.collection_format_combo.setCurrentIndex(
+            self.window.collection_format_combo.findData("lerobot")
+        )
+
+        with patch.object(
+            self.window, "_isaacsim_launch_is_active", return_value=True
+        ), patch.object(self.window, "_on_start_data_collection") as generic_start:
+            self.window._on_arena_capture_start()
+
+        generic_start.assert_called_once_with()
+        self.assertEqual(self.window.simulation_record_preflight_runner.starts, [])
+
+    def test_simulation_preflight_accepts_active_arena_runner_but_rejects_idle(self):
+        self.window.btn_runtime_mode_sim.click()
+        self.window.runtime_mode = SIM_MODE
+        self.window.simulation_target_combo.setCurrentIndex(
+            self.window.simulation_target_combo.findData("workstation-6000ada")
+        )
+        self.window.data_source_controls["camera_head"]["checkbox"].setChecked(True)
+        self.window.collection_format_combo.setCurrentIndex(
+            self.window.collection_format_combo.findData("lerobot")
+        )
+        self.window.arena_kit_runner.is_running = True
+
+        with patch.object(
+            self.window, "_isaacsim_launch_is_active", return_value=False
+        ):
+            self.window._on_simulation_data_preflight()
+
+            preflight = self.window.simulation_record_preflight_runner
+            self.assertEqual(
+                len(preflight.starts), 1, self.window.data_collection_status.text()
+            )
+            preflight.is_running = False
+            self.window.arena_kit_runner.is_running = False
+            self.window._on_simulation_data_preflight()
+
+        self.assertEqual(len(preflight.starts), 1)
+        self.assertFalse(self.window._simulation_record_start_pending)
+        self.assertIn("启动", self.window.data_collection_status.text())
+        self.assertIn("等待仿真环境启动", self.window.collection_status_label.text())
+
+    def test_arena_lerobot_lifecycle_locks_settings_uses_snapshot_and_routes_stop(self):
+        self.window.btn_runtime_mode_sim.click()
+        self.window.runtime_mode = SIM_MODE
+        self.window.simulation_target_combo.setCurrentIndex(
+            self.window.simulation_target_combo.findData("workstation-6000ada")
+        )
+        self.window.single_entry_teleop_combo.setCurrentIndex(
+            self.window.single_entry_teleop_combo.findData("simulated_vr")
+        )
+        self.window.data_source_controls["camera_head"]["checkbox"].setChecked(True)
+        self.window.collection_format_combo.setCurrentIndex(
+            self.window.collection_format_combo.findData("lerobot")
+        )
+        self.window.sim_dataset_root_edit.setText("/data/lerobot-v2")
+        self.window.single_entry_dataset_id_edit.setText(
+            "openflex_sim/navigation_v2"
+        )
+        self.window.collection_episodes_spin.setValue(7)
+        self.window.collection_episode_duration_spin.setValue(91)
+        self.window.collection_rest_duration_spin.setValue(12)
+        self.window.collection_output_fps_combo.setCurrentIndex(
+            self.window.collection_output_fps_combo.findData("rate_15hz")
+        )
+        self.window.arena_kit_runner.is_running = True
+        self.window._on_arena_task_state_changed("Arena Kit", "running")
+        self.assertTrue(self.window.arena_capture_api_timer.isActive())
+
+        with patch.object(
+            self.window, "_arena_export_task_description", return_value="captured Arena task"
+        ), patch.object(self.window, "_isaacsim_launch_is_active", return_value=False):
+            self.window._on_arena_capture_start()
+
+        self.assertFalse(self.window.collection_format_combo.isEnabled())
+        self.assertFalse(self.window.collection_episodes_spin.isEnabled())
+        self.assertFalse(self.window.collection_output_fps_combo.isEnabled())
+        self.assertFalse(self.window.collection_episode_duration_spin.isEnabled())
+        self.assertFalse(self.window.collection_rest_duration_spin.isEnabled())
+        self.assertFalse(self.window.sim_dataset_root_edit.isEnabled())
+        self.assertFalse(self.window.single_entry_dataset_id_edit.isEnabled())
+        self.window._refresh_arena_capture_status()
+        self.assertIn("正在检查", self.window.collection_status_label.text())
+        self.assertFalse(self.window.btn_collection_start.isEnabled())
+        self.assertFalse(self.window.btn_collection_stop.isEnabled())
+
+        preflight_command = self.window.simulation_record_preflight_runner.starts[0][1]
+        self.assertIn("/data/lerobot-v2/navigation_v2", preflight_command.arguments[-1])
+
+        # Simulate forced programmatic edits despite the disabled UI. The recorder
+        # must continue using the values captured for preflight.
+        self.window.collection_format_combo.setCurrentIndex(
+            self.window.collection_format_combo.findData("hdf5")
+        )
+        self.window.sim_dataset_root_edit.setText("/data/changed-root")
+        self.window.single_entry_dataset_id_edit.setText("changed/other_dataset")
+        self.window.collection_episodes_spin.setValue(3)
+        self.window.collection_episode_duration_spin.setValue(120)
+        self.window.collection_rest_duration_spin.setValue(20)
+        self.window.collection_output_fps_combo.setCurrentIndex(
+            self.window.collection_output_fps_combo.findData("rate_30hz")
+        )
+        self.window.simulation_record_preflight_runner.finish(0)
+
+        record_command = self.window.simulation_record_runner.starts[0][1]
+        record_script = record_command.arguments[-1]
+        for expected in (
+            "--dataset.repo_id=openflex_sim/navigation_v2",
+            "--dataset.root=/data/lerobot-v2/navigation_v2",
+            "--dataset.num_episodes=7",
+            "--dataset.fps=15",
+            "--dataset.episode_time_s=91",
+            "--dataset.reset_time_s=12",
+            "--dataset.single_task=captured Arena task",
+        ):
+            with self.subTest(argument=expected):
+                self.assertIn(expected, record_script)
+
+        self.window._refresh_arena_capture_status()
+        self.assertIn("LeRobot 录制中", self.window.collection_status_label.text())
+        self.assertFalse(self.window.btn_collection_start.isEnabled())
+        self.assertTrue(self.window.btn_collection_stop.isEnabled())
+        with patch("openflex_gui.main_window.urllib.request.urlopen") as urlopen:
+            self.window.btn_collection_stop.click()
+        self.assertEqual(self.window.simulation_record_runner.stop_calls, 1)
+        urlopen.assert_not_called()
+
+        self.window.collection_format_combo.setCurrentIndex(
+            self.window.collection_format_combo.findData("lerobot")
+        )
+        self.window.simulation_record_runner.finish(130)
+        self.window._refresh_arena_capture_status()
+        self.assertIn("LeRobot 就绪", self.window.collection_status_label.text())
+        self.assertTrue(self.window.btn_collection_start.isEnabled())
+        self.assertFalse(self.window.btn_collection_stop.isEnabled())
+        self.assertTrue(self.window.collection_format_combo.isEnabled())
+        self.assertTrue(self.window.collection_episodes_spin.isEnabled())
+        self.assertTrue(self.window.collection_output_fps_combo.isEnabled())
+        self.assertTrue(self.window.collection_episode_duration_spin.isEnabled())
+        self.assertTrue(self.window.collection_rest_duration_spin.isEnabled())
+        self.assertTrue(self.window.sim_dataset_root_edit.isEnabled())
+        self.assertTrue(self.window.single_entry_dataset_id_edit.isEnabled())
+        self.assertTrue(self.window.simulation_target_combo.isEnabled())
+
+    def test_arena_lerobot_settings_unlock_after_preflight_failure(self):
+        self.window.btn_runtime_mode_sim.click()
+        self.window.runtime_mode = SIM_MODE
+        self.window.simulation_target_combo.setCurrentIndex(
+            self.window.simulation_target_combo.findData("workstation-6000ada")
+        )
+        self.window.data_source_controls["camera_head"]["checkbox"].setChecked(True)
+        self.window.collection_format_combo.setCurrentIndex(
+            self.window.collection_format_combo.findData("lerobot")
+        )
+        self.window.arena_kit_runner.is_running = True
+
+        with patch.object(
+            self.window, "_isaacsim_launch_is_active", return_value=False
+        ):
+            self.window._on_arena_capture_start()
+        self.assertFalse(self.window.collection_format_combo.isEnabled())
+
+        self.window.simulation_record_preflight_runner.finish(9)
+
+        for control in (
+            self.window.collection_format_combo,
+            self.window.simulation_target_combo,
+            self.window.collection_storage_path_edit,
+            self.window.collection_output_fps_combo,
+            self.window.collection_clock_sync_combo,
+            self.window.collection_episodes_spin,
+            self.window.collection_episode_duration_spin,
+            self.window.collection_rest_duration_spin,
+            self.window.sim_dataset_root_edit,
+            self.window.single_entry_dataset_id_edit,
+        ):
+            with self.subTest(control=control.objectName()):
+                self.assertTrue(control.isEnabled())
+        self.assertTrue(self.window.simulation_record_runner.starts == [])
+
+    def test_arena_lerobot_settings_unlock_after_recorder_start_failure(self):
+        self.window.btn_runtime_mode_sim.click()
+        self.window.runtime_mode = SIM_MODE
+        self.window.simulation_target_combo.setCurrentIndex(
+            self.window.simulation_target_combo.findData("workstation-6000ada")
+        )
+        self.window.data_source_controls["camera_head"]["checkbox"].setChecked(True)
+        self.window.collection_format_combo.setCurrentIndex(
+            self.window.collection_format_combo.findData("lerobot")
+        )
+        self.window.arena_kit_runner.is_running = True
+
+        with patch.object(
+            self.window, "_isaacsim_launch_is_active", return_value=False
+        ):
+            self.window._on_arena_capture_start()
+        self.assertFalse(self.window.collection_format_combo.isEnabled())
+
+        with patch.object(
+            self.window.simulation_record_runner,
+            "start",
+            side_effect=RuntimeError("recorder start rejected"),
+        ):
+            self.window.simulation_record_preflight_runner.finish(0)
+
+        for control in (
+            self.window.collection_format_combo,
+            self.window.simulation_target_combo,
+            self.window.collection_storage_path_edit,
+            self.window.collection_output_fps_combo,
+            self.window.collection_clock_sync_combo,
+            self.window.collection_episodes_spin,
+            self.window.collection_episode_duration_spin,
+            self.window.collection_rest_duration_spin,
+            self.window.sim_dataset_root_edit,
+            self.window.single_entry_dataset_id_edit,
+        ):
+            with self.subTest(control=control.objectName()):
+                self.assertTrue(control.isEnabled())
+        self.assertEqual(self.window.simulation_record_runner.starts, [])
+
+    def test_simulation_collection_lerobot_stop_routes_to_existing_recorder_stop(self):
+        self.window.runtime_mode = SIM_MODE
+        self.window.collection_format_combo.setCurrentIndex(
+            self.window.collection_format_combo.findData("lerobot")
+        )
+        self.window.btn_collection_stop.setEnabled(True)
+
+        with patch.object(self.window, "_on_stop_data_collection") as stop_direct:
+            self.window.btn_collection_stop.click()
+
+        stop_direct.assert_called_once_with()
+
+    def test_simulation_collection_lerobot_maps_visible_settings_to_profile_destination(self):
+        self.window.runtime_mode = SIM_MODE
+        self.window.collection_format_combo.setCurrentIndex(
+            self.window.collection_format_combo.findData("lerobot")
+        )
+        self.window.sim_dataset_root_edit.setText("/data/lerobot-v2")
+        self.window.single_entry_dataset_id_edit.setText(
+            "openflex_sim/navigation_v2"
+        )
+        self.window.collection_episodes_spin.setValue(7)
+        self.window.collection_episode_duration_spin.setValue(91)
+        self.window.collection_rest_duration_spin.setValue(12)
+        self.window.collection_output_fps_combo.setCurrentIndex(
+            self.window.collection_output_fps_combo.findData("rate_15hz")
+        )
+
+        settings = self.window._simulation_record_collection_settings()
+
+        self.assertEqual(settings["dataset_repo_id"], "openflex_sim/navigation_v2")
+        self.assertEqual(settings["dataset_path"], "/data/lerobot-v2/navigation_v2")
+        self.assertEqual(settings["episodes"], 7)
+        self.assertEqual(settings["fps"], 15)
+        self.assertEqual(settings["episode_time_s"], 91)
+        self.assertEqual(settings["reset_time_s"], 12)
+        selected_task = self.window.arena_control_panel.selected_task_profile
+        expected_task = (
+            selected_task.description or selected_task.name
+            if selected_task is not None
+            else "OpenFlex Arena teleoperation"
+        )
+        self.assertEqual(settings["task"], expected_task)
+
+    def test_simulation_collection_format_hint_shows_distinct_hdf5_and_lerobot_paths(self):
+        self.window.sim_dataset_root_edit.setText("/data/lerobot-v2")
+        self.window.single_entry_dataset_id_edit.setText(
+            "openflex_sim/navigation_v2"
+        )
+        self.window.collection_storage_path_edit.setText("/data/arena-hdf5")
+
+        self.window.collection_format_combo.setCurrentIndex(
+            self.window.collection_format_combo.findData("hdf5")
+        )
+        self.assertIn("/data/arena-hdf5", self.window.collection_format_destination_hint.text())
+
+        self.window.collection_format_combo.setCurrentIndex(
+            self.window.collection_format_combo.findData("lerobot")
+        )
+        self.assertIn("/data/lerobot-v2/navigation_v2", self.window.collection_format_destination_hint.text())
+        self.assertNotIn("/data/arena-hdf5", self.window.collection_format_destination_hint.text())
+
+    def test_hdf5_page_buttons_keep_arena_start_and_save_requests(self):
+        self.window.runtime_mode = SIM_MODE
+        self.window.collection_format_combo.setCurrentIndex(
+            self.window.collection_format_combo.findData("hdf5")
+        )
+        responses = [
+            FakeHttpResponse(202, b'{"accepted":true}'),
+            FakeHttpResponse(202, b'{"accepted":true}'),
+        ]
+        with patch(
+            "openflex_gui.main_window.urllib.request.urlopen",
+            side_effect=responses,
+        ) as urlopen:
+            self.window.btn_collection_start.setEnabled(True)
+            self.window.btn_collection_start.click()
+            self.window.btn_collection_stop.setEnabled(True)
+            self.window.btn_collection_stop.click()
+
+        self.assertEqual(
+            [call.args[0].full_url for call in urlopen.call_args_list],
+            [
+                "http://127.0.0.1:24105/api/v1/recording/start",
+                "http://127.0.0.1:24105/api/v1/recording/save",
+            ],
+        )
+
+    def test_real_collection_start_ignores_simulation_page_format_selection(self):
+        self.window.btn_runtime_mode_real.click()
+        self.window.collection_format_combo.setCurrentIndex(
+            self.window.collection_format_combo.findData("lerobot")
+        )
+        with patch.object(
+            self.window, "_real_control_process_issue", return_value="real-mode sentinel"
+        ) as real_check, patch.object(
+            self.window.simulation_record_preflight_runner, "start"
+        ) as simulation_preflight:
+            self.window._on_start_data_collection()
+
+        real_check.assert_called_once_with()
+        simulation_preflight.assert_not_called()
+        self.assertEqual(self.window.data_collection_status.text(), "real-mode sentinel")
 
     def test_arena_capture_status_drives_recording_controls_and_saved_hdf5_path(self):
         self.window.btn_runtime_mode_sim.click()

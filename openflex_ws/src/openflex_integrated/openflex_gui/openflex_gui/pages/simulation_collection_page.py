@@ -298,6 +298,21 @@ def build_simulation(self) -> QWidget:
     form.addWidget(self.collection_rerun_check, 3, 2, 1, 2)
 
     config_layout.addLayout(form)
+    self.collection_format_destination_hint = QLabel()
+    self.collection_format_destination_hint.setObjectName('collectionFormatDestinationHint')
+    self.collection_format_destination_hint.setWordWrap(True)
+    self.collection_format_destination_hint.setStyleSheet('color: #6b7280;')
+    config_layout.addWidget(self.collection_format_destination_hint)
+    self.collection_format_combo.currentIndexChanged.connect(
+        self._update_collection_format_destination
+    )
+    self.collection_storage_path_edit.textChanged.connect(
+        self._update_collection_format_destination
+    )
+    if hasattr(self, 'sim_dataset_root_edit'):
+        self.sim_dataset_root_edit.textChanged.connect(
+            self._update_collection_format_destination
+        )
 
     # 采集内容开关（从真机页搬过来的 source_specs）
     source_label = QLabel('采集内容')
@@ -451,6 +466,9 @@ def build_simulation(self) -> QWidget:
     self.single_entry_dataset_id_edit = QLineEdit('', page)
     self.single_entry_dataset_id_edit.setObjectName('singleEntryDatasetId')
     self.single_entry_dataset_id_edit.setVisible(False)
+    self.single_entry_dataset_id_edit.textChanged.connect(
+        self._update_collection_format_destination
+    )
     self.arena_export_repo_id_edit = QLineEdit('', page)
     self.arena_export_repo_id_edit.setObjectName('arenaExportRepoId')
     self.arena_export_repo_id_edit.setVisible(False)
@@ -493,6 +511,7 @@ def build_simulation(self) -> QWidget:
     self.btn_single_entry_environment_reset.clicked.connect(
         lambda: self._post_isaaclab_worker_command('/api/v1/environment/reset')
     )
+    self._update_collection_format_destination()
 
     # 就绪检查定时器（从旧代码移过来）
     def _sync_collection_readiness():

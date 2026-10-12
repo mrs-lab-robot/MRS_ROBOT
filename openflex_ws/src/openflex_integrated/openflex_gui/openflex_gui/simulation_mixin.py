@@ -8,15 +8,18 @@ This mixin contains all simulation workflow logic.
 
 import json
 import os
+import re
+import signal
 import subprocess
+import time
 from dataclasses import replace
 from pathlib import Path, PurePosixPath
 
 from PySide6.QtWidgets import (
-    QMessageBox, QWidget, QCheckBox, QComboBox, QDialog, QFormLayout,
+    QApplication, QMessageBox, QWidget, QCheckBox, QComboBox, QDialog, QFormLayout,
     QFrame, QGroupBox, QHBoxLayout, QLabel, QSpinBox, QVBoxLayout
 )
-from PySide6.QtCore import QProcess, QTimer, QSignalBlocker, Qt
+from PySide6.QtCore import QEvent, QProcess, QTimer, QSignalBlocker, Qt
 from PySide6.QtGui import QPixmap, QImage, QTextCursor
 
 from .helpers import parse_cuda_devices, parse_proc_cuda_devices
@@ -31,7 +34,8 @@ from .constants import (
     ARENA_CAPTURE_API_HOST, ARENA_CAPTURE_API_PORT,
     DATA_COLLECTION_PROFILES, SENSOR_CAMERA_PROFILES,
     SIMULATION_RUNTIME_SETTING_FIELDS, SIMULATION_MACHINE_ENV_FIELDS,
-    SIMULATION_PROFILE_MIGRATION_KEY, PAGE_SENSORS, WORKSPACE_DIR,
+    SIMULATION_PROFILE_MIGRATION_KEY, PAGE_SENSORS, PAGE_DATA_COLLECTION,
+    WORKSPACE_DIR,
 )
 from .runtime_modes import SIM_MODE
 from .simulation_machine_profiles import ros_environment_source_command
@@ -44,6 +48,9 @@ _WORKSPACE_DIR = WORKSPACE_DIR
 SIMULATION_BACKEND_SETTING_KEY = 'simulation/backend'
 GPU_QUERY_TIMEOUT_MS = 5000
 COMBINED_VR_START_DELAY_MS = 4000
+_SIMULATION_RECORDER_PID_RE = re.compile(
+    r"\bkill\s+-SIGUSR1\s+([1-9][0-9]{0,6})(?=\D|$)"
+)
 
 
 def process_failure_reason(process: QProcess, exit_code: int) -> str:
@@ -1502,10 +1509,16 @@ class SimulationMixin:
         simulation_active = simulation_mode and self._isaacsim_launch_is_active()
         isaaclab_worker_running = self.isaaclab_worker_runner.is_running
         isaaclab_preflight_running = self.isaaclab_preflight_runner.is_running
+        record_configuration_frozen = bool(
+            getattr(self, '_simulation_record_start_pending', False)
+            or self.simulation_record_preflight_runner.is_running
+            or self.simulation_record_runner.is_running
+        )
         session_configuration_frozen = (
             isaaclab_worker_running
             or isaaclab_preflight_running
             or self._single_entry_launch_pending
+            or record_configuration_frozen
         )
         frozen_configuration_widgets = [
             getattr(self, name, None)
@@ -2092,15 +2105,19 @@ class SimulationMixin:
 
 
 
-    def _simulation_vla_path(self, path: str) -> str:
+    def _simulation_vla_path(self, path: str, *, config=None) -> str:
         return SimulationTaskCommandBuilder.map_vla_workspace_path(
             path,
-            self.sim_vla_workspace_edit.text().strip(),
+            config.vla_workspace
+            if config is not None
+            else self.sim_vla_workspace_edit.text().strip(),
         )
 
 
 
-    def _simulation_runtime_files(self, *paths: str | None) -> tuple[tuple[str, str], ...]:
+    def _simulation_runtime_files(
+        self, *paths: str | None, config=None
+    ) -> tuple[tuple[str, str], ...]:
         import base64
 
         files = []
@@ -2109,19 +2126,159 @@ class SimulationMixin:
                 continue
             with open(path, 'rb') as stream:
                 payload = base64.b64encode(stream.read()).decode('ascii')
-            files.append((self._simulation_vla_path(path), payload))
+            files.append((self._simulation_vla_path(path, config=config), payload))
         return tuple(files)
 
 
 
+    def _simulation_record_collection_settings(self) -> dict:
+        """Return the active simulation recorder settings without altering real-page fields."""
+        page_lerobot = (
+            self.runtime_mode == SIM_MODE
+            and getattr(self, 'collection_format_combo', None) is not None
+            and self.collection_format_combo.currentData() == 'lerobot'
+        )
+        if not page_lerobot:
+            return {
+                'dataset_repo_id': self.edit_data_repo.text().strip(),
+                'dataset_path': self._data_collection_dataset_root(),
+                'task': self.edit_data_task.text(),
+                'episodes': self.spin_data_episodes.value(),
+                'fps': self.spin_data_fps.value(),
+                'episode_time_s': self.spin_data_episode_time.value(),
+                'reset_time_s': self.spin_data_reset_time.value(),
+            }
+
+        dataset_repo_id = self.single_entry_dataset_id_edit.text().strip()
+        if not dataset_repo_id:
+            dataset_repo_id = self.edit_data_repo.text().strip()
+        dataset_root = self.sim_dataset_root_edit.text().strip()
+        dataset_name = self._dataset_directory_name(dataset_repo_id)
+        dataset_path = os.path.join(dataset_root, dataset_name) if dataset_name else dataset_root
+        fps_profile_id = str(self.collection_output_fps_combo.currentData() or '')
+        fps = next(
+            (
+                int(profile['fps'])
+                for profile in DATA_COLLECTION_PROFILES
+                if profile['id'] == fps_profile_id
+            ),
+            30,
+        )
+        return {
+            'dataset_repo_id': dataset_repo_id,
+            'dataset_path': dataset_path,
+            'task': self._arena_export_task_description().strip()
+            or 'OpenFlex Arena teleoperation',
+            'episodes': self.collection_episodes_spin.value(),
+            'fps': fps,
+            'episode_time_s': self.collection_episode_duration_spin.value(),
+            'reset_time_s': self.collection_rest_duration_spin.value(),
+        }
+
+
+    def _set_simulation_record_settings_enabled(self, enabled: bool) -> None:
+        controls = (
+            'collection_format_combo',
+            'simulation_target_combo',
+            'collection_storage_path_edit',
+            'collection_storage_browse_button',
+            'collection_output_fps_combo',
+            'collection_clock_sync_combo',
+            'collection_episodes_spin',
+            'collection_episode_duration_spin',
+            'collection_rest_duration_spin',
+            'single_entry_dataset_id_edit',
+            'sim_dataset_root_edit',
+        )
+        widgets = [getattr(self, name, None) for name in controls]
+        arena_panel = getattr(self, 'arena_control_panel', None)
+        if arena_panel is not None:
+            widgets.extend((
+                getattr(arena_panel, 'scene_combo', None),
+                getattr(arena_panel, 'task_combo', None),
+            ))
+        widgets.extend((
+            getattr(self, 'scene_combo_page2', None),
+            getattr(self, 'task_combo_page2', None),
+        ))
+        unique_widgets = []
+        seen = set()
+        for widget in widgets:
+            if widget is None or id(widget) in seen:
+                continue
+            seen.add(id(widget))
+            unique_widgets.append(widget)
+
+        if not enabled:
+            if not hasattr(self, '_simulation_record_controls_enabled_before_lock'):
+                self._simulation_record_controls_enabled_before_lock = [
+                    (widget, widget.isEnabled()) for widget in unique_widgets
+                ]
+            for widget in unique_widgets:
+                widget.setEnabled(False)
+            return
+
+        previous_states = getattr(
+            self, '_simulation_record_controls_enabled_before_lock', None
+        )
+        if previous_states is not None:
+            for widget, was_enabled in previous_states:
+                widget.setEnabled(was_enabled)
+            del self._simulation_record_controls_enabled_before_lock
+        if hasattr(self, '_update_collection_format_destination'):
+            self._update_collection_format_destination()
+
+
+    def _clear_simulation_record_collection_route(self) -> None:
+        self._simulation_record_active_format = None
+        self._simulation_record_collection_settings_snapshot = None
+        self._simulation_record_task_config_snapshot = None
+        self._simulation_record_start_pending = False
+        self._set_simulation_record_settings_enabled(True)
+        if (
+            self.runtime_mode == SIM_MODE
+            and getattr(self, 'collection_format_combo', None) is not None
+            and self.collection_format_combo.currentData() == 'lerobot'
+            and hasattr(self, '_refresh_arena_capture_status')
+        ):
+            self._refresh_arena_capture_status()
+
+
     def _on_simulation_data_preflight(self) -> bool:
         self._simulation_record_preflight_passed = False
-        if not self._isaacsim_launch_is_active():
-            self._simulation_record_start_pending = False
-            self.data_collection_status.setText('请先在仿真控制页启动经典 Isaac Sim。')
-            self.btn_data_collection_start.setEnabled(False)
-            return False
         if self.simulation_record_preflight_runner.is_running:
+            return False
+
+        active_format = getattr(self, '_simulation_record_active_format', None)
+        if active_format is None and (
+            getattr(self, 'collection_format_combo', None) is not None
+            and self.collection_format_combo.currentData() == 'lerobot'
+        ):
+            active_format = 'lerobot'
+            self._simulation_record_active_format = active_format
+        if getattr(self, '_simulation_record_collection_settings_snapshot', None) is None:
+            self._simulation_record_collection_settings_snapshot = dict(
+                self._simulation_record_collection_settings()
+            )
+        collection_settings = dict(
+            self._simulation_record_collection_settings_snapshot
+        )
+        if active_format == 'lerobot':
+            self._set_simulation_record_settings_enabled(False)
+
+        arena_runner = getattr(self, 'arena_kit_runner', None)
+        arena_runtime_active = bool(
+            self.runtime_mode == SIM_MODE
+            and self.simulation_backend == ARENA_BACKEND
+            and arena_runner is not None
+            and arena_runner.is_running
+        )
+        if not self._isaacsim_launch_is_active() and not arena_runtime_active:
+            self.data_collection_status.setText(
+                '请先在仿真控制页启动 Arena Kit 或经典 Isaac Sim。'
+            )
+            self.btn_data_collection_start.setEnabled(False)
+            self._clear_simulation_record_collection_route()
             return False
         try:
             config = self._simulation_task_config()
@@ -2156,12 +2313,16 @@ class SimulationMixin:
             )
             schema_path = self._prepare_data_runtime_schema()
             tactile_path = self._prepare_data_tactile_config()
-            runtime_files = self._simulation_runtime_files(schema_path, tactile_path)
+            runtime_files = self._simulation_runtime_files(
+                schema_path, tactile_path, config=config
+            )
             command = SimulationTaskCommandBuilder.build_record_preflight(
                 config,
-                schema_path=self._simulation_vla_path(schema_path),
-                camera_path=self._simulation_vla_path(self.edit_data_camera.text().strip()),
-                dataset_path=self._data_collection_dataset_root(),
+                schema_path=self._simulation_vla_path(schema_path, config=config),
+                camera_path=self._simulation_vla_path(
+                    self.edit_data_camera.text().strip(), config=config
+                ),
+                dataset_path=collection_settings['dataset_path'],
                 camera_topics=camera_topics,
                 sensor_ids=sensor_ids,
                 additional_topics=additional_topics,
@@ -2169,10 +2330,10 @@ class SimulationMixin:
                 require_lio='fast_lio' in selected,
             )
         except (ValueError, OSError) as exc:
-            self._simulation_record_start_pending = False
             self.data_collection_status.setText(f'仿真采集配置无效：{exc}')
             self._append_data_collection_log(f'[仿真检查] {exc}')
             self.btn_data_collection_start.setEnabled(False)
+            self._clear_simulation_record_collection_route()
             return False
         self.data_config_card.setEnabled(False)
         # NOTE(refactor 2026-10): 旧 VR 输入下拉已并入统一遥操作选择器。
@@ -2188,12 +2349,13 @@ class SimulationMixin:
             '[Isaac Sim LeRobot 检查] 正在检查 LeRobot、所选传感器及 VR/机器人 ROS 话题…'
         )
         try:
+            self._simulation_record_task_config_snapshot = config
             self.simulation_record_preflight_runner.start(config, command)
         except (RuntimeError, OSError) as exc:
-            self._simulation_record_start_pending = False
             self.data_config_card.setEnabled(True)
             self.data_collection_status.setText(f'仿真采集检查未启动：{exc}')
             self._append_data_collection_log(f'[仿真检查] 未启动：{exc}')
+            self._clear_simulation_record_collection_route()
         return False
 
 
@@ -2237,6 +2399,10 @@ class SimulationMixin:
             self._simulation_record_start_pending = False
             if passed:
                 self._begin_simulation_data_collection()
+            else:
+                self._clear_simulation_record_collection_route()
+        else:
+            self._clear_simulation_record_collection_route()
         self._continue_simulation_shutdown()
         self._refresh_simulation_task_buttons()
 
@@ -2246,23 +2412,47 @@ class SimulationMixin:
         if self._process_running(self._proc_data_collection):
             return
         try:
-            config = self._simulation_task_config()
+            config = getattr(
+                self, '_simulation_record_task_config_snapshot', None
+            )
+            if config is None:
+                config = self._simulation_task_config()
+            if str(self.simulation_target_combo.currentData()) != config.simulation.target_id:
+                raise ValueError(
+                    '仿真目标在采集检查后已更改，请重新执行采集检查。'
+                )
+            settings_snapshot = getattr(
+                self, '_simulation_record_collection_settings_snapshot', None
+            )
+            collection_settings = dict(
+                settings_snapshot
+                if settings_snapshot is not None
+                else self._simulation_record_collection_settings()
+            )
+            self._simulation_record_collection_settings_snapshot = dict(
+                collection_settings
+            )
             schema_path = self._prepare_data_runtime_schema()
             tactile_path = self._prepare_data_tactile_config()
-            runtime_files = self._simulation_runtime_files(schema_path, tactile_path)
+            runtime_files = self._simulation_runtime_files(
+                schema_path, tactile_path, config=config
+            )
             command = SimulationTaskCommandBuilder.build_record(
                 config,
-                schema_path=self._simulation_vla_path(schema_path),
-                camera_path=self._simulation_vla_path(self.edit_data_camera.text().strip()),
-                dataset_repo_id=self.edit_data_repo.text().strip(),
-                dataset_path=self._data_collection_dataset_root(),
-                task=self.edit_data_task.text(),
-                episodes=self.spin_data_episodes.value(),
-                fps=self.spin_data_fps.value(),
-                episode_time_s=self.spin_data_episode_time.value(),
-                reset_time_s=self.spin_data_reset_time.value(),
+                schema_path=self._simulation_vla_path(schema_path, config=config),
+                camera_path=self._simulation_vla_path(
+                    self.edit_data_camera.text().strip(), config=config
+                ),
+                dataset_repo_id=collection_settings['dataset_repo_id'],
+                dataset_path=collection_settings['dataset_path'],
+                task=collection_settings['task'],
+                episodes=collection_settings['episodes'],
+                fps=collection_settings['fps'],
+                episode_time_s=collection_settings['episode_time_s'],
+                reset_time_s=collection_settings['reset_time_s'],
                 tactile_config_path=(
-                    self._simulation_vla_path(tactile_path) if tactile_path else ''
+                    self._simulation_vla_path(tactile_path, config=config)
+                    if tactile_path else ''
                 ),
                 runtime_files=runtime_files,
                 environment_reset_assets=(
@@ -2273,16 +2463,18 @@ class SimulationMixin:
         except (ValueError, OSError) as exc:
             self.data_collection_status.setText(f'仿真采集配置无效：{exc}')
             self._append_data_collection_log(f'[仿真采集] {exc}')
+            self._clear_simulation_record_collection_route()
             return
         self.data_collection_log.clear()
         self._set_data_collection_progress(
-            saved=0, current=1, total=self.spin_data_episodes.value(), phase='正在启动'
+            saved=0, current=1, total=collection_settings['episodes'], phase='正在启动'
         )
         self._simulation_record_stop_requested = False
         self._append_data_collection_log(
             '[Isaac Sim LeRobot 采集] '
             f'目标：{self.simulation_target_combo.currentText()}；'
-            f'数据目录：{self._data_collection_dataset_root()}'
+            f"数据集 ID：{collection_settings['dataset_repo_id']}；"
+            f"数据目录：{collection_settings['dataset_path']}"
         )
         if self._active_scene_task:
             self._append_data_collection_log(
@@ -2301,9 +2493,12 @@ class SimulationMixin:
         try:
             self.simulation_record_runner.start(config, command)
         except (RuntimeError, OSError) as exc:
+            self._remove_simulation_episode_key_filter()
             self.data_collection_status.setText(f'仿真采集未启动：{exc}')
             self._append_data_collection_log(f'[仿真采集] 启动失败：{exc}')
+            self._clear_simulation_record_collection_route()
             return
+        self._install_simulation_episode_key_filter(config.simulation.target_id)
         self._proc_data_collection = self.simulation_record_runner.process
         self._set_data_collection_running_ui(True)
         self.data_collection_status.setText(
@@ -2318,14 +2513,103 @@ class SimulationMixin:
 
 
     def _on_simulation_record_output(self, text: str):
+        output_buffer = getattr(self, '_simulation_record_pid_output_buffer', '') + text
+        match = _SIMULATION_RECORDER_PID_RE.search(output_buffer)
+        if match and self.simulation_record_runner.is_running:
+            self._simulation_episode_recorder_pid = match.group(1)
+        if (
+            self.runtime_mode == SIM_MODE
+            and self.simulation_record_runner.is_running
+            and '[SIGNAL] SIGINT received' in output_buffer
+        ):
+            self._simulation_record_stop_requested = True
+        self._simulation_record_pid_output_buffer = output_buffer[-128:]
         for line in text.splitlines():
             self._append_data_collection_log(line)
             self._append_log(line)
             self._update_data_collection_progress_from_output(line)
 
 
+    def _install_simulation_episode_key_filter(self, target_id: str):
+        if str(self.simulation_target_combo.currentData()) != target_id:
+            raise ValueError('LeRobot 快捷键目标与当前仿真目标不匹配')
+        self._simulation_episode_target_id = target_id
+        self._simulation_episode_recorder_pid = None
+        self._simulation_record_pid_output_buffer = ''
+        self._simulation_episode_key_last_sent_at = {}
+        app = QApplication.instance()
+        if app is not None and not getattr(
+            self, '_simulation_episode_key_filter_installed', False
+        ):
+            app.installEventFilter(self)
+            self._simulation_episode_key_filter_installed = True
+
+
+    def _remove_simulation_episode_key_filter(self):
+        app = QApplication.instance()
+        if app is not None and getattr(
+            self, '_simulation_episode_key_filter_installed', False
+        ):
+            app.removeEventFilter(self)
+        self._simulation_episode_key_filter_installed = False
+        self._simulation_episode_target_id = None
+        self._simulation_episode_recorder_pid = None
+        self._simulation_record_pid_output_buffer = ''
+        self._simulation_episode_key_last_sent_at = {}
+
+
+    def _simulation_episode_keys_active(self) -> bool:
+        target_id = getattr(self, '_simulation_episode_target_id', None)
+        return bool(
+            self.runtime_mode == SIM_MODE
+            and self.page_stack.currentIndex() == PAGE_DATA_COLLECTION
+            and self._simulation_record_preflight_passed
+            and self.simulation_record_runner.is_running
+            and getattr(self, '_simulation_episode_recorder_pid', None)
+            and target_id == str(self.simulation_target_combo.currentData())
+        )
+
+
+    def eventFilter(self, watched, event):
+        if event.type() != QEvent.Type.KeyPress or not isinstance(watched, QWidget):
+            return False
+        if watched.window() is not self:
+            return False
+        episode_signals = {
+            Qt.Key.Key_Right: signal.SIGUSR1,
+            Qt.Key.Key_Left: signal.SIGUSR2,
+            Qt.Key.Key_Escape: signal.SIGINT,
+        }
+        episode_signal = episode_signals.get(event.key())
+        if episode_signal is None or not self._simulation_episode_keys_active():
+            return False
+        if event.isAutoRepeat():
+            return True
+        now = time.monotonic()
+        last_sent_at = self._simulation_episode_key_last_sent_at.get(event.key())
+        if last_sent_at is not None and now - last_sent_at < 2.0:
+            return True
+        try:
+            sent = self.simulation_record_runner.send_episode_signal(
+                target_id=self._simulation_episode_target_id,
+                recorder_pid=self._simulation_episode_recorder_pid,
+                episode_signal=episode_signal,
+            )
+        except (OSError, ValueError) as exc:
+            self._append_data_collection_log(f'[仿真 Episode 快捷键] 信号未发送：{exc}')
+            return True
+        if not sent:
+            self._append_data_collection_log(
+                '[仿真 Episode 快捷键] 录制任务已退出，忽略按键。'
+            )
+        else:
+            self._simulation_episode_key_last_sent_at[event.key()] = now
+        return True
+
+
 
     def _on_simulation_record_finished(self, code: int):
+        self._remove_simulation_episode_key_filter()
         stopped = self._simulation_record_stop_requested or code in (130, -2)
         message = (
             '仿真数据采集已停止；已保存回合保留。' if stopped
@@ -2338,6 +2622,7 @@ class SimulationMixin:
         self._set_data_collection_progress(phase='已结束')
         self._append_data_collection_log(message)
         self._set_data_collection_running_ui(False, start_enabled=self._simulation_record_preflight_passed)
+        self._clear_simulation_record_collection_route()
         self._continue_simulation_shutdown()
         self._refresh_simulation_task_buttons()
         if self._shutdown_all_pending:
