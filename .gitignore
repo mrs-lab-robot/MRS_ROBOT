@@ -20,6 +20,7 @@
 
 # Per-machine paths, hosts, and SSH configuration stay local
 /openflex_ws/src/openflex_integrated/openflex_gui/openflex_gui/config/simulation_machines/*.yaml
+/openflex_ws/src/openflex_integrated/openflex_gui/openflex_gui/runtime/
 
 # Python test and bytecode caches
 __pycache__/

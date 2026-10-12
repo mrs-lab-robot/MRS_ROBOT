@@ -1,6 +1,8 @@
 """UI builder for the simulation data-collection segment."""
 from __future__ import annotations
 
+from PySide6.QtCore import QSignalBlocker
+
 from ..main_window import (
     DATA_COLLECTION_PROFILES,
     QAbstractSpinBox,
@@ -169,20 +171,50 @@ def build_simulation(self) -> QWidget:
     self.collection_rest_duration_spin.setButtonSymbols(QAbstractSpinBox.PlusMinus)
     form.addWidget(self.collection_rest_duration_spin, 3, 1)
 
-    # 采集集数总回合
-    form.addWidget(QLabel('采集集数总回合'), 4, 0)
+    # 回合数（HDF5/Arena 采集集数）：镜像 arena_control_panel.episode_count_spin
+    # （后端 episodes_getter 读那个控件；本页提供可见编辑入口，双向同步）
+    form.addWidget(QLabel('回合数'), 4, 0)
     self.collection_total_rounds_spin = QSpinBox()
     self.collection_total_rounds_spin.setObjectName('collectionTotalRounds')
-    self.collection_total_rounds_spin.setRange(1, 999999)
-    self.collection_total_rounds_spin.setValue(1)
+    self.collection_total_rounds_spin.setRange(1, 10000)
+    self.collection_total_rounds_spin.setValue(10)
     self.collection_total_rounds_spin.setButtonSymbols(QAbstractSpinBox.PlusMinus)
-    form.addWidget(self.collection_total_rounds_spin, 4, 1)
+    form.addWidget(self.collection_total_rounds_spin, 4, 1, 1, 3)
 
     # Rerun 开关
     self.collection_rerun_check = QCheckBox('启用 Rerun 诊断')
     self.collection_rerun_check.setObjectName('collectionRerun')
     self.collection_rerun_check.setChecked(False)
     form.addWidget(self.collection_rerun_check, 3, 2, 1, 2)
+
+    # 回合数双向同步：本页 spin ↔ arena_control_panel.episode_count_spin
+    # （后端 episodes_getter 只读 Arena 面板控件；kit 启动的 --episodes 由它提供）
+    def _sync_rounds_to_arena(value: int) -> None:
+        arena_panel = getattr(self, 'arena_control_panel', None)
+        arena_spin = getattr(arena_panel, 'episode_count_spin', None) if arena_panel is not None else None
+        if arena_spin is not None and arena_spin.value() != value:
+            blocker = QSignalBlocker(arena_spin)
+            arena_spin.setValue(value)
+            del blocker
+
+    def _sync_rounds_from_arena(value: int) -> None:
+        page_spin = getattr(self, 'collection_total_rounds_spin', None)
+        if page_spin is not None and page_spin.value() != value:
+            blocker = QSignalBlocker(page_spin)
+            page_spin.setValue(value)
+            del blocker
+
+    self.collection_total_rounds_spin.valueChanged.connect(_sync_rounds_to_arena)
+    self.collection_total_rounds_spin.valueChanged.emit(
+        self.collection_total_rounds_spin.value()
+    )
+    if (
+        hasattr(self, 'arena_control_panel')
+        and self.arena_control_panel is not None
+    ):
+        self.arena_control_panel.episode_count_spin.valueChanged.connect(
+            _sync_rounds_from_arena
+        )
 
     config_layout.addLayout(form)
     self.collection_format_destination_hint = QLabel()

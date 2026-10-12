@@ -15,6 +15,8 @@ import time
 from dataclasses import replace
 from pathlib import Path, PurePosixPath
 
+import yaml
+
 from PySide6.QtWidgets import (
     QApplication, QMessageBox, QWidget, QCheckBox, QComboBox, QDialog, QFormLayout,
     QFrame, QGroupBox, QHBoxLayout, QLabel, QSpinBox, QVBoxLayout
@@ -23,7 +25,7 @@ from PySide6.QtCore import QEvent, QProcess, QTimer, QSignalBlocker, Qt
 from PySide6.QtGui import QPixmap, QImage, QTextCursor
 
 from .helpers import parse_cuda_devices, parse_proc_cuda_devices
-from .isaacsim_workflow import IsaacSimConfig, IsaacSimCommandBuilder
+from .isaacsim_workflow import IsaacSimCommand, IsaacSimConfig, IsaacSimCommandBuilder
 from .simulation_tasks import SimulationTaskConfig, SimulationTaskCommandBuilder
 from .arena_evaluation import ArenaEvaluationCommandBuilder
 from .simulation_sensor_runtime import ArenaCameraStreamReceiver, ArenaRuntimeProbe
@@ -51,6 +53,92 @@ COMBINED_VR_START_DELAY_MS = 4000
 _SIMULATION_RECORDER_PID_RE = re.compile(
     r"\bkill\s+-SIGUSR1\s+([1-9][0-9]{0,6})(?=\D|$)"
 )
+
+
+def _build_capture_config(
+    config,
+    collection_settings: dict,
+    *,
+    target_name: str,
+    schema_path: str,
+    camera_path: str,
+    tactile_config_path: str,
+    environment_reset_assets,
+    runtime_files,
+    sensor_keys,
+    input_source: str,
+    arena_rounds: int,
+) -> dict:
+    simulation = config.simulation
+    machine_profile = {
+        'target_id': simulation.target_id,
+        'name': target_name,
+        'host': simulation.host,
+        'user': simulation.user,
+        'port': simulation.port,
+        'key_path': simulation.key_path,
+    }
+    robot = {
+        'type': 'openarmx_follower_ros2',
+        'skip_send_action': True,
+    }
+    if tactile_config_path:
+        robot['tactile_config'] = tactile_config_path
+    if environment_reset_assets:
+        robot['environment_reset_assets'] = environment_reset_assets
+        robot['environment_reset_api_url'] = 'http://127.0.0.1:8085'
+    return {
+        'arena_root': config.vla_workspace,
+        'python_path': config.lerobot_python,
+        'lerobot_pythonpath': config.lerobot_pythonpath,
+        'lerobot_home': config.dataset_root,
+        'schema_path': schema_path,
+        'camera_path': camera_path,
+        'sensors': list(sensor_keys),
+        'arena': {'rounds': arena_rounds},
+        'robot': robot,
+        'teleop': {
+            'type': 'openarmx_leader_ros2',
+            'input_source': input_source,
+            'schema_config': schema_path,
+            'ros2': {
+                'command_timeout_s': 1.0,
+                'connect_timeout_s': 60.0,
+                'require_live_commands': True,
+                'require_non_arm_commands': True,
+                'require_both_arm_commands': True,
+            },
+        },
+        'dataset': {
+            'repo_id': collection_settings['dataset_repo_id'],
+            'root': collection_settings['dataset_path'],
+            'push_to_hub': False,
+            'num_episodes': collection_settings['episodes'],
+            'fps': collection_settings['fps'],
+            'episode_time_s': collection_settings['episode_time_s'],
+            'reset_time_s': collection_settings['reset_time_s'],
+            'single_task': collection_settings['task'],
+        },
+        'display_data': False,
+        'resume': False,
+        'runtime': {
+            'ros_setup': simulation.ros_setup,
+            'underlay_setup': simulation.underlay_setup,
+            'isaac_ros2_utils_setup': simulation.isaac_ros2_utils_setup,
+            'repo_root': simulation.repo_root,
+            'isaac_path': simulation.isaac_path,
+            'ros_domain_id': simulation.ros_domain_id,
+            'ros_localhost_only': simulation.ros_localhost_only,
+            'headless': simulation.headless,
+            'display': simulation.display,
+        },
+        'machine_profile': machine_profile,
+        'remote_profile': machine_profile if not simulation.local else None,
+        'runtime_files': [
+            {'path': path, 'content_base64': payload}
+            for path, payload in runtime_files
+        ],
+    }
 
 
 def process_failure_reason(process: QProcess, exit_code: int) -> str:
@@ -2448,12 +2536,22 @@ class SimulationMixin:
             runtime_files = self._simulation_runtime_files(
                 schema_path, tactile_path, config=config
             )
+            schema_config_path = self._simulation_vla_path(schema_path, config=config)
+            camera_config_path = self._simulation_vla_path(
+                self.edit_data_camera.text().strip(), config=config
+            )
+            tactile_config_path = (
+                self._simulation_vla_path(tactile_path, config=config)
+                if tactile_path else ''
+            )
+            environment_reset_assets = (
+                self._active_scene_task['environment_reset_assets']
+                if self._active_scene_task else None
+            )
             command = SimulationTaskCommandBuilder.build_record(
                 config,
-                schema_path=self._simulation_vla_path(schema_path, config=config),
-                camera_path=self._simulation_vla_path(
-                    self.edit_data_camera.text().strip(), config=config
-                ),
+                schema_path=schema_config_path,
+                camera_path=camera_config_path,
                 dataset_repo_id=collection_settings['dataset_repo_id'],
                 dataset_path=collection_settings['dataset_path'],
                 task=collection_settings['task'],
@@ -2461,15 +2559,9 @@ class SimulationMixin:
                 fps=collection_settings['fps'],
                 episode_time_s=collection_settings['episode_time_s'],
                 reset_time_s=collection_settings['reset_time_s'],
-                tactile_config_path=(
-                    self._simulation_vla_path(tactile_path, config=config)
-                    if tactile_path else ''
-                ),
+                tactile_config_path=tactile_config_path,
                 runtime_files=runtime_files,
-                environment_reset_assets=(
-                    self._active_scene_task['environment_reset_assets']
-                    if self._active_scene_task else None
-                ),
+                environment_reset_assets=environment_reset_assets,
             )
         except (ValueError, OSError) as exc:
             self.data_collection_status.setText(f'仿真采集配置无效：{exc}')
@@ -2501,8 +2593,36 @@ class SimulationMixin:
             if simulated_input
             else '确认使用仿真 VR 控制；采集进程只记录动作，不向真机发送指令。'
         )
+        capture_config = _build_capture_config(
+            config,
+            collection_settings,
+            target_name=self.simulation_target_combo.currentText(),
+            schema_path=schema_config_path,
+            camera_path=camera_config_path,
+            tactile_config_path=tactile_config_path,
+            environment_reset_assets=environment_reset_assets,
+            runtime_files=runtime_files,
+            sensor_keys=self._selected_data_source_keys(),
+            input_source=(
+                'simulated_vr'
+                if self._simulation_vr_input_mode == 'simulated'
+                else 'external_vr'
+            ),
+            arena_rounds=self.collection_total_rounds_spin.value(),
+        )
+        runtime_dir = Path(__file__).parent / 'runtime'
+        runtime_dir.mkdir(exist_ok=True)
+        capture_config_path = runtime_dir / 'capture.yaml'
+        with capture_config_path.open('w', encoding='utf-8') as stream:
+            yaml.safe_dump(capture_config, stream, allow_unicode=True, sort_keys=False)
+        repo_root = Path(__file__).parents[5]
+        capture_script = repo_root / 'scripts' / 'start_capture.sh'
+        capture_command = IsaacSimCommand(
+            'bash',
+            [str(capture_script), '--config', str(capture_config_path)],
+        )
         try:
-            self.simulation_record_runner.start(config, command)
+            self.simulation_record_runner.start(config, capture_command)
         except (RuntimeError, OSError) as exc:
             self._remove_simulation_episode_key_filter()
             self.data_collection_status.setText(f'仿真采集未启动：{exc}')
