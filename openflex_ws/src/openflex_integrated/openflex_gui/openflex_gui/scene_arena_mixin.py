@@ -196,12 +196,9 @@ class SceneArenaMixin:
             del blocker
         self.arena_runtime_controller.start_all(
             self._arena_start_block_reason(),
-            enable_vr_udp=(
-                (self.arena_control_panel.arena_vr_udp_optional_check.isChecked()
-                 or external_input)
-                and teleop_enabled
-            ),
-            synthetic_vr=teleop_enabled and not external_input,
+            # VR 桥仅随外部(VR/Pico)模式自动启动；--synthetic-vr 仅用于"模拟 VR"模式
+            enable_vr_udp=external_input,
+            synthetic_vr=teleop_enabled and self._arena_synthetic_input(),
         )
         if self.arena_kit_runner.is_running:
             self._arena_running_selection = self._arena_capture_current_selection()
@@ -869,7 +866,7 @@ class SceneArenaMixin:
             self.arena_control_panel.arena_vr_udp_optional_check.setChecked(True)
             del blocker
         self.arena_runtime_controller.start_kit(
-            synthetic_vr=teleop_enabled and not external_input
+            synthetic_vr=teleop_enabled and self._arena_synthetic_input()
         )
         if self.arena_kit_runner.is_running:
             self._arena_running_selection = self._arena_capture_current_selection()
