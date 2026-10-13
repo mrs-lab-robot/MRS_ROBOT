@@ -45,18 +45,33 @@ if action == "environment_check":
         server, config.get("local_environment", "")
     )
 elif action == "train":
+    profile = config.get("machine_profile", server.get("machine_profile", server))
     spec = TrainingCommandBuilder.build_training(
         server,
         config.get("local_environment", ""),
         TrainingConfig(**config["training"]),
+        machine_profile=profile,
+        runmon_task_name=config.get("runmon_task_name", ""),
+        gpu_id=config.get("gpu_id", profile.get("gpu_id", "")),
     )
 elif action == "upload":
-    spec = TrainingCommandBuilder.build_upload(
-        server,
-        config["dataset_path"],
-        config["dataset_repo_id"],
-        dataset_is_remote=config.get("dataset_is_remote", False),
-    )
+    if config.get("dataset_is_remote", False):
+        spec = TrainingCommandBuilder.build_remote_transfer(
+            config["source_server"],
+            config.get("destination_server", server),
+            config.get("source_dataset_path") or config.get("dataset_path", ""),
+            config["dataset_repo_id"],
+            destination_dataset_path=config.get(
+                "destination_dataset_path", config.get("target_path", "")
+            ),
+        )
+    else:
+        spec = TrainingCommandBuilder.build_upload(
+            server,
+            config["dataset_path"],
+            config["dataset_repo_id"],
+            dataset_is_remote=False,
+        )
 elif action == "download":
     spec = TrainingCommandBuilder.build_download(
         server, config["remote_path"], config["local_destination"]
