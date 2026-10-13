@@ -6,6 +6,8 @@ from types import SimpleNamespace
 
 import yaml
 
+from .simulation_machine_profiles import detect_local_client_address
+
 
 REPO_ROOT = Path(__file__).resolve().parents[5]
 ARENA_START_SCRIPT = REPO_ROOT / "scripts" / "start_sim.sh"
@@ -169,6 +171,14 @@ class ArenaRuntimeController:
                 if self._random_seed_getter is not None else None
             )
             remote_profile = self._machine_profile() if self._is_remote() else None
+            configured_client_address = (
+                str(self._client_address_getter()).strip()
+                if self._client_address_getter is not None else ""
+            )
+            arena_client_address = (
+                detect_local_client_address(configured_client_address)
+                if remote_profile else configured_client_address
+            )
             if task_yaml_path or scene_yaml_path:
                 selected_yaml = Path(
                     task_yaml_path or scene_yaml_path
@@ -238,10 +248,7 @@ class ArenaRuntimeController:
                     if self._physics_hz_getter is not None else 120
                 ),
                 "record_dir": str(record_dir).strip() if record_dir else None,
-                "arena_client_address": (
-                    str(self._client_address_getter()).strip()
-                    if self._client_address_getter is not None else ''
-                ),
+                "arena_client_address": arena_client_address,
                 "remote_profile": remote_profile,
                 "reset_randomization": (
                     self._reset_randomization_getter()
@@ -301,31 +308,24 @@ class ArenaRuntimeController:
 
     def start_ros(self) -> None:
         try:
-            arena_root = (
-                os.path.abspath(os.path.expanduser(self._local_repo_path_getter()))
-                if self._local_repo_path_getter is not None
-                else self.repo_root()
-            )
-            openflex_setup = (
-                self._openflex_setup_path()
-                if callable(self._openflex_setup_path)
-                else self._openflex_setup_path
-            )
-            if not os.path.isfile(openflex_setup):
-                raise ValueError(f'OpenFleX ROS 工作空间未编译：{openflex_setup}')
-            ros_setup = self._ros_setup_getter().strip()
-            if not os.path.isfile(ros_setup):
-                raise ValueError(f'ROS 2 环境脚本不存在：{ros_setup}')
             domain_id = int(self._ros_domain_id_getter())
             profile = self._machine_profile()
             remote = self._is_remote()
-            arena_host = str(profile.get('host', '')).strip() if remote else '127.0.0.1'
-            local_bind_host = (
-                str(profile.get('arena_client_address', '')).strip()
-                if remote else '127.0.0.1'
-            )
-            if remote and not local_bind_host:
-                raise ValueError('远端 Arena 控制需要在机器配置中填写本机 UDP 回连地址')
+            arena_root = self.repo_root()
+            if remote:
+                openflex_setup = str(profile.get('underlay_setup', '')).strip()
+                ros_setup = str(profile.get('ros_setup', '')).strip()
+            else:
+                openflex_setup = (
+                    self._openflex_setup_path()
+                    if callable(self._openflex_setup_path)
+                    else self._openflex_setup_path
+                )
+                ros_setup = self._ros_setup_getter().strip()
+                if not os.path.isfile(openflex_setup):
+                    raise ValueError(f'OpenFleX ROS 工作空间未编译：{openflex_setup}')
+                if not os.path.isfile(ros_setup):
+                    raise ValueError(f'ROS 2 环境脚本不存在：{ros_setup}')
             from .arena_teleop import ArenaTeleopCommandBuilder
 
             command = ArenaTeleopCommandBuilder.build_ros_bridge(
@@ -333,11 +333,15 @@ class ArenaRuntimeController:
                 openflex_setup,
                 ros_setup=ros_setup,
                 ros_domain_id=domain_id,
-                arena_host=arena_host,
-                state_bind_host=local_bind_host,
-                camera_bind_host=local_bind_host,
+                arena_host='127.0.0.1',
+                state_bind_host='127.0.0.1',
+                camera_bind_host='127.0.0.1',
+                remote_profile=profile if remote else None,
             )
-            self._ros_runner.start_local(command, arena_root)
+            if remote:
+                self._ros_runner.start_remote(command)
+            else:
+                self._ros_runner.start_local(command, arena_root)
         except (ValueError, RuntimeError, OSError) as exc:
             if self._runtime_state_changed is not None:
                 self._runtime_state_changed("ros", "error")

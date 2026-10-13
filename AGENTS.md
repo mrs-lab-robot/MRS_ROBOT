@@ -81,3 +81,19 @@ MRS_ROBOT/                      主仓库（远端 mrs-lab-robot/MRS_ROBOT.git�
   `env -u LD_LIBRARY_PATH -u CUDA_HOME -u ROS_DISTRO -u PYTHONPATH <cmd>`
 - **`PYTHONPATH` 被设成 Python 3.14 的 site-packages 会让 Hermes 直接连不上模型**（报 `No module named 'pydantic_core._pydantic_core'`），表现成"agent 很慢/没反应"。检查：`echo $PYTHONPATH`，是 3.14 路径就清掉。
 - 不同 ROS 域：本机 `ROS_DOMAIN_ID=0`、A6000 `=1`，跨机通信要一致。
+
+## 多机可移植性铁律（全仓库通用，任何机器 clone 后必须能跑）
+
+**目标**：这套仓库 clone 到局域网内任何一台机器上都能跑，并能选择局域网中其他机器执行仿真/训练等任务。
+
+1. **禁止写死本机专属地址**：
+   - "本机可被其他机器回连的地址"（`arena_client_address` / `sim_client_address` 等）**必须运行时探测**（tailscale IP / 出口 IP），不许在配置或代码里写死某个 IP。
+   - 机器间地址（`host:`）是具体机器的标识，允许配置，但必须走**机器清单**（用户可改），不许散落在代码里。
+2. **禁止写死本机专属路径**：
+   - 仓库内部路径用**相对推导**（`Path(__file__).parents[N]` 或仓库根锚点），不许写 `/media/y/...` 这类本机路径。
+   - 每台机器的路径只出现在**该机器的 profile** 里。
+3. **机器清单要随仓库分发**：
+   - 清单要有**入库的示例/模板**（新机器 clone 后能看到示例并知道怎么配）；
+   - 机器专属值放**用户本地覆盖**（本地清单优先于入库示例），不要把用户本机配置硬编进入库文件。
+4. **探测/回退**：任何"自动探测"都要有明确回退（探测失败用配置值，配置也缺则报清晰错误），不许静默用错地址。
+5. 新增机器时：只需在机器清单加一个 yaml（含 role/host/路径），GUI 各页的机器下拉自动出现它。

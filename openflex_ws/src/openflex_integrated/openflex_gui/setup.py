@@ -14,6 +14,7 @@ setup(
         package_name: [
             '*.sh', '*.svg', '*.png', '*.jpg', '*.jpeg', '*.desktop.in',
             'config/simulation_machines/*.yaml',
+            'config/simulation_machines/examples/*.yaml',
             'config/simulation_machines/README.md',
             'config/scene_tasks/environments/*.yaml',
             'config/scene_tasks/tasks/*.yaml',

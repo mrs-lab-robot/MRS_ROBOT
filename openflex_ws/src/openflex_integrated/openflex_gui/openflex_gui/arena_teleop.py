@@ -130,8 +130,8 @@ class ArenaTeleopCommandBuilder:
         root = shlex.quote(arena_root.strip())
         device = shlex.quote(device.strip())
         command_host = "0.0.0.0" if remote_profile else "127.0.0.1"
-        state_host = "127.0.0.1"
-        camera_stream_host = "127.0.0.1"
+        state_host = arena_client_address.strip() if remote_profile else "127.0.0.1"
+        camera_stream_host = state_host
         if remote_profile:
             host = str(remote_profile.get("host", "")).strip()
             user = str(remote_profile.get("user", "")).strip()
@@ -141,16 +141,8 @@ class ArenaTeleopCommandBuilder:
                 raise ValueError("Arena SSH 主机和用户名必须填写")
             if not 1 <= port <= 65535:
                 raise ValueError("Arena SSH 端口必须在 1 到 65535 之间")
-            try:
-                client_address = ipaddress.ip_address(arena_client_address.strip())
-            except ValueError as error:
-                raise ValueError("本机 UDP 回连地址必须填写有效的私网 IP") from error
-            if client_address.is_loopback or client_address.is_unspecified:
-                raise ValueError("远端 Arena 不能使用回环或未指定地址作为 UDP 回连地址")
             if not destination.startswith("/"):
                 raise ValueError("远端 Arena HDF5 保存目录必须是绝对路径")
-            state_host = str(client_address)
-            camera_stream_host = state_host
         lines = [
             "set -e",
             f"cd {root}",
@@ -244,6 +236,7 @@ class ArenaTeleopCommandBuilder:
         arena_host: str = "127.0.0.1",
         state_bind_host: str = "127.0.0.1",
         camera_bind_host: str = "127.0.0.1",
+        remote_profile: dict | None = None,
     ) -> IsaacSimCommand:
         if not 0 <= int(ros_domain_id) <= 232:
             raise ValueError("ROS Domain ID 必须在 0 到 232 之间")
@@ -257,8 +250,13 @@ class ArenaTeleopCommandBuilder:
             except ValueError as error:
                 raise ValueError(f"{label}必须是有效 IP 地址") from error
         root = shlex.quote(arena_root.strip())
+        arena_parent = Path(arena_root).expanduser().resolve().parent
+        ros_package = shlex.quote(
+            str(arena_parent / "sim_runtime" / "ros2" / "mrs_robot_arena_bridge")
+        )
+        ros_workspace = shlex.quote(str(arena_parent / "sim_runtime" / "ros2"))
         shared_protocol_path = shlex.quote(
-            str(Path(arena_root).expanduser().resolve().parent / "sim_runtime" / "teleoperation" / "src")
+            str(arena_parent / "sim_runtime" / "teleoperation" / "src")
         )
         ros_setup = shlex.quote(ros_setup.strip())
         openflex_setup = shlex.quote(openflex_setup.strip())
@@ -269,10 +267,10 @@ class ArenaTeleopCommandBuilder:
             f'test -f {openflex_setup} || {{ echo "OpenFleX setup.bash 不存在" >&2; exit 2; }}',
             f"source {openflex_setup}",
             f"cd {root}",
-            'test -d integrations/ros2/mrs_robot_arena_bridge || { echo "Arena ROS bridge 源码不存在" >&2; exit 6; }',
-            "colcon build --base-paths integrations/ros2/mrs_robot_arena_bridge "
-            "--build-base integrations/ros2/build --install-base integrations/ros2/install",
-            "source integrations/ros2/install/setup.bash",
+            f'test -d {ros_package} || {{ echo "Arena ROS bridge 源码不存在" >&2; exit 6; }}',
+            f"colcon build --base-paths {ros_package} "
+            f"--build-base {ros_workspace}/build --install-base {ros_workspace}/install",
+            f"source {ros_workspace}/install/setup.bash",
             f'export PYTHONPATH={shared_protocol_path}:"${{PYTHONPATH:-}}"',
             f"export ROS_DOMAIN_ID={int(ros_domain_id)}",
             "export ROS_LOCALHOST_ONLY=1",
@@ -281,4 +279,24 @@ class ArenaTeleopCommandBuilder:
             f"state_bind_host:={shlex.quote(str(state_bind_host).strip())} "
             f"camera_bind_host:={shlex.quote(str(camera_bind_host).strip())}",
         ))
+        if remote_profile:
+            host = str(remote_profile.get("host", "")).strip()
+            user = str(remote_profile.get("user", "")).strip()
+            port = int(remote_profile.get("port", 22))
+            key_path = os.path.expanduser(str(remote_profile.get("key_path", "")).strip())
+            if not host or not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]*\$?", user):
+                raise ValueError("Arena SSH 主机和用户名必须填写")
+            arguments = [
+                "-p", str(port),
+                "-o", "BatchMode=yes", "-o", "ConnectTimeout=8",
+                "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3",
+                "-tt",
+            ]
+            if key_path:
+                arguments.extend(("-i", key_path))
+            arguments.extend((
+                f"{user}@{host}",
+                f"bash -lc {shlex.quote(script)}",
+            ))
+            return IsaacSimCommand("ssh", arguments)
         return cls._local_command(script)

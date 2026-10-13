@@ -1,0 +1,12 @@
+id: workstation-a100
+name: A100 训练机（示例）
+local: false
+role: training
+host: replace-with-hostname-or-ip
+user: replace-with-ssh-user
+port: 22
+key_path: ~/.ssh/id_ed25519
+ros_setup: /opt/ros/humble/setup.bash
+dataset_root: /path/on/remote/data
+display: :0
+headless: true

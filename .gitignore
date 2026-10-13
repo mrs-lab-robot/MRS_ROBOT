@@ -19,7 +19,9 @@
 /MRS_ROBOT_sim/
 
 # Per-machine paths, hosts, and SSH configuration stay local
+# Machine-specific YAMLs stay local; portable examples live in examples/.
 /openflex_ws/src/openflex_integrated/openflex_gui/openflex_gui/config/simulation_machines/*.yaml
+!/openflex_ws/src/openflex_integrated/openflex_gui/openflex_gui/config/simulation_machines/examples/*.yaml
 /openflex_ws/src/openflex_integrated/openflex_gui/openflex_gui/runtime/
 
 # Python test and bytecode caches

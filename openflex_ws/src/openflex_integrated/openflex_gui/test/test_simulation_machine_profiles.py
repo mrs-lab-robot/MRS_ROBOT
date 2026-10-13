@@ -1,14 +1,17 @@
 from pathlib import Path
 import tempfile
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import yaml
 
+import openflex_gui.simulation_machine_profiles as profile_module
 from openflex_gui.simulation_machine_profiles import (
     PROFILE_DIRECTORY_ENV,
     SimulationMachineProfileStore,
     _workspace_root,
+    detect_local_client_address,
     default_simulation_profile_directory,
     load_simulation_profiles,
     ros_environment_source_command,
@@ -85,8 +88,42 @@ class SimulationMachineProfileStoreTest(unittest.TestCase):
                 self.assertEqual(default_simulation_profile_directory(), Path(temp_dir))
                 profiles = load_simulation_profiles()
 
-        self.assertEqual(set(profiles), {"local"})
-        self.assertEqual(profiles["local"]["ros_setup"], "")
+        self.assertEqual(
+            set(profiles),
+            {"local", "server-a100", "workstation-a100", "workstation-4090", "workstation-6000ada"},
+        )
+        self.assertEqual(
+            profiles["workstation-6000ada"]["host"], "replace-with-hostname-or-ip"
+        )
+        self.assertEqual(
+            profiles["workstation-6000ada"]["underlay_setup"],
+            "/path/on/remote/openflex_ws/install/setup.bash",
+        )
+
+    def test_default_profile_directory_uses_xdg_config_home(self):
+        with patch.dict(
+            "os.environ", {"XDG_CONFIG_HOME": "/tmp/openflex-config"}, clear=True
+        ):
+            self.assertEqual(
+                default_simulation_profile_directory(),
+                Path("/tmp/openflex-config/openflex_gui/machines"),
+            )
+
+    def test_bundled_local_example_resolves_paths_from_current_workspace(self):
+        example_directory = (
+            Path(__file__).parents[1]
+            / "openflex_gui"
+            / "config"
+            / "simulation_machines"
+            / "examples"
+        )
+        local = load_simulation_profiles(example_directory)["local"]
+
+        self.assertEqual(
+            local["underlay_setup"],
+            str(Path(__file__).parents[4] / "install" / "setup.bash"),
+        )
+        self.assertTrue(local["repo_root"].endswith("/MRS_ROBOT_sim"))
 
     def test_remote_machine_profile_loads_alongside_generated_local_defaults(self):
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -110,6 +147,70 @@ class SimulationMachineProfileStoreTest(unittest.TestCase):
         self.assertEqual(profiles["lab-node"]["host"], "sim.example.invalid")
         self.assertEqual(profiles["lab-node"]["user"], "robot")
         self.assertEqual(profiles["local"]["underlay_setup"], "")
+
+    def test_bundled_profiles_merge_with_user_profiles_by_id(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            bundled = root / "bundled"
+            legacy = root / "legacy"
+            user = root / "user"
+            self._write_profile(
+                bundled,
+                {"id": "gpu-node", "name": "Example GPU", "local": False, "host": "example.invalid"},
+            )
+            self._write_profile(
+                bundled,
+                {"id": "training-node", "name": "Training example", "local": False},
+            )
+            self._write_profile(
+                user,
+                {"id": "gpu-node", "name": "My GPU", "local": False, "host": "gpu.lan"},
+            )
+            legacy.mkdir()
+            with patch.object(
+                profile_module, "_bundled_profile_directory", return_value=bundled, create=True
+            ), patch.object(
+                profile_module, "_repository_profile_directory", return_value=legacy, create=True
+            ), patch.object(
+                profile_module, "default_simulation_profile_directory", return_value=user
+            ):
+                profiles = load_simulation_profiles()
+
+        self.assertEqual(set(profiles), {"local", "gpu-node", "training-node"})
+        self.assertEqual(profiles["gpu-node"]["name"], "My GPU")
+        self.assertEqual(profiles["gpu-node"]["host"], "gpu.lan")
+        self.assertEqual(profiles["training-node"]["host"], "")
+
+    def test_local_client_address_prefers_tailscale_then_route_source(self):
+        with patch("shutil.which", side_effect=lambda name: f"/usr/bin/{name}"), patch(
+            "subprocess.run",
+            return_value=SimpleNamespace(returncode=0, stdout="100.64.0.8\n"),
+        ) as run:
+            self.assertEqual(detect_local_client_address("192.0.2.8"), "100.64.0.8")
+            self.assertEqual(run.call_args.args[0], ["tailscale", "ip", "-4"])
+
+        with patch(
+            "shutil.which", side_effect=lambda name: "/usr/sbin/ip" if name == "ip" else None
+        ), patch(
+            "subprocess.run",
+            return_value=SimpleNamespace(
+                returncode=0,
+                stdout="1.1.1.1 via 192.0.2.1 dev eth0 src 192.0.2.45 uid 1000\n",
+            ),
+        ):
+            self.assertEqual(detect_local_client_address("192.0.2.8"), "192.0.2.45")
+
+    def test_local_client_address_falls_back_to_profile_then_reports_missing_address(self):
+        with patch("shutil.which", return_value=None):
+            self.assertEqual(detect_local_client_address("192.0.2.8"), "192.0.2.8")
+            with self.assertRaisesRegex(ValueError, "无法自动探测"):
+                detect_local_client_address("")
+
+    def test_local_client_address_falls_back_when_probe_command_cannot_run(self):
+        with patch("shutil.which", return_value="/usr/bin/tailscale"), patch(
+            "subprocess.run", side_effect=OSError("probe unavailable")
+        ):
+            self.assertEqual(detect_local_client_address("192.0.2.8"), "192.0.2.8")
 
     def test_local_templates_follow_the_active_workspace_not_a_stale_shell_variable(self):
         with tempfile.TemporaryDirectory() as temp_dir:

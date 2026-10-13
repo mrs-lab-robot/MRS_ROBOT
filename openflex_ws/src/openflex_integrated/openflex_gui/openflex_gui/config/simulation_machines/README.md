@@ -1,42 +1,20 @@
 # 仿真机器环境配置
 
-仿真运行环境统一从本目录的 YAML 文件读取。每个文件对应一台可选机器，文件名必须与 `id` 相同，例如 `workstation-lab.yaml`：
+## 清单来源与首次配置
 
-全新克隆可以没有任何机器 YAML：GUI 会在内存中提供一个空白的“本机（未配置）”条目，不会替用户猜测主机、用户名或安装路径。首次使用时，在 GUI 的仿真控制/机器配置对话框填写本机环境并保存；运行 ROS 命令所需的 `ros_setup` 和 `underlay_setup` 未配置时，相应启动命令会明确报错，不会自动启动。机器 YAML 被 `.gitignore` 排除，请勿提交个人配置。
+`examples/` 内的安全模板随仓库分发，并显示在机器列表中。模板里的主机、用户名和远端路径都是占位值，首次使用远程机器前必须替换。机器专属配置不写入仓库，默认保存在 `$XDG_CONFIG_HOME/openflex_gui/machines/`（未设置 `XDG_CONFIG_HOME` 时为 `~/.config/openflex_gui/machines/`）。同名本地 YAML 覆盖示例；程序也会读取旧版仓库配置目录中的 YAML，便于迁移。
 
-```yaml
-id: workstation-lab
-name: 实验室工作站
-local: false
-host: 192.168.10.27
-user: robot
-port: 22
-key_path: ~/.ssh/id_ed25519  # SSH 发起端上的私钥路径；不要把私钥内容放进配置文件
-ros_setup: /opt/ros/humble/setup.bash
-isaac_ros2_utils_setup: /home/robot/isaac_ros2_utils/install/setup.bash  # 可选，含 isaac_ros2_scripts 时填写
-underlay_setup: /home/robot/openflex_ws/install/setup.bash
-repo_root: /home/robot/MRS_ROBOT_sim
-isaac_path: /home/robot/isaacsim-6.0
-vla_workspace: /home/robot/openflex_ws
-lerobot_python: /home/robot/.venv/bin/python
-dataset_root: /data/lerobot
-display: :0
-headless: true
-render_hz: 30
-physics_hz: 120
-arena_repo_root: ''
-arena_python_path: ''
-```
+首次使用时，可在 GUI 的机器配置对话框编辑本机模板并保存。新增远程机器时，把对应模板复制到本地 `machines/` 目录，修改 `id`、文件名、名称、`host`、`user` 和目标机器上的路径，重启 GUI 后会自动出现。`key_path` 是运行 GUI 这一端的 SSH 私钥路径，只配置路径，不要复制私钥内容。现有共享仓库也可通过 `MRS_ROBOT_SIMULATION_CONFIG_DIR` 指向可写的机器配置目录；设置该变量时，清单从随仓库示例与指定目录合并。
 
-新机器只需新增这样的 YAML 文件并重启控制台；程序会自动发现，不需要修改 Python 常量。路径均写运行目标机器上的绝对路径，`key_path` 除外，它是启动 GUI 这一端的 SSH 私钥路径。`local.yaml` 可使用 `${OPENFLEX_WS}` 和 `${MRS_ROBOT_SIM_ROOT}`，分别指向 OpenFleX 工作空间和旁边的 `MRS_ROBOT_sim` 仓库；也可以用普通绝对路径。
+`local.yaml` 中仓库内路径使用 `${OPENFLEX_WS}` 与 `${MRS_ROBOT_SIM_ROOT}`：前者从当前 OpenFleX 工作空间推导，后者指向该仓库下的 `MRS_ROBOT_sim`。复制仓库到新位置后不需要改这些路径；Isaac Sim、ROS 安装和 Python 环境等机器相关路径仍需按本机情况填写。缺少 `ros_setup` 或 `underlay_setup` 时，相关启动命令会明确报错。
 
-所有本机 ROS 2 执行入口（整机/VR 控制、电池监控、传感器、话题诊断和 Arena ROS 桥）都会从 `local.yaml` 读取 `ros_setup`、`underlay_setup` 和 `display`，不再在 Python 启动代码中固定 ROS 安装路径或工作区 setup 路径。缺少 setup 配置或文件不存在时，启动命令会失败并在日志中说明具体路径。
+远程启动时，`arena_client_address`（兼容字段 `sim_client_address`）首先自动探测本机可回连 IPv4：优先 `tailscale ip -4`，其次读取 `ip route get 1.1.1.1` 的 `src` 地址。探测失败才使用所选机器配置里的 `arena_client_address`；自动探测和回退值都不可用时，远程启动会报清晰错误。本机启动使用回环地址，不需要配置该字段。GUI 中此字段只作为自动探测失败时的回退值。
 
-经典 Isaac Sim / RViz 可选读取 `isaac_ros2_utils_setup`，用于先加载提供 `isaac_ros2_scripts` 的工具工作区，再加载 `underlay_setup` 和仿真仓库 overlay。若 `isaac_ros2_scripts` 已包含在现有 underlay 中，可留空。ROS Domain ID 不属于机器环境；所有 ROS 进程统一使用控制台顶部的 Domain ID 设置。
+旧版保存在 QSettings 中的机器路径仍会按原流程迁移。旧版仓库目录中的个人 YAML 会继续读取；在 GUI 中保存后，新副本写入用户配置目录并优先覆盖旧值。不要把真实主机地址、用户名或专属路径放进 `examples/`。
 
-仿真控制页只选择机器并执行“连接并检查环境”。ROS、Isaac Sim、仿真仓库、工作区、Python 和显示环境等稳定配置在“机器配置”对话框编辑并保存回对应 YAML。数据集根目录仍在“数据采集”页设置，因为它会随任务变化。旧版本保存在 QSettings 中的机器路径会在首次启动时迁移到对应 YAML 文件。
+本机 ROS 2 执行入口从 `local.yaml` 读取 ROS 与 OpenFleX setup。经典 Isaac Sim / RViz 可选读取 `isaac_ros2_utils_setup`；若 `isaac_ros2_scripts` 已包含在 underlay 中，可留空。ROS Domain ID 是应用级设置，由控制台顶部统一管理。
 
-若多个开发者共用同一份只读仓库，可通过 `MRS_ROBOT_SIMULATION_CONFIG_DIR` 指向可写的机器配置目录；该目录仍使用相同的 YAML 文件格式。提交配置前检查主机名、用户名和路径是否适合共享环境，并确认文件中没有私钥内容或其他凭据。
+仿真控制页选择机器并执行“连接并检查环境”。稳定的 ROS、Isaac Sim、仓库、工作区、Python 和显示路径在“机器配置”对话框编辑；数据集根目录仍在“数据采集”页设置。
 
 ## 与仿真机的通信端口与数据流（换电脑前必读）
 
@@ -55,8 +33,8 @@ arena_python_path: ''
 要点：
 
 - **控制面走 SSH/TCP**（可靠、加密、零安装；由控制台一端发起，可穿 NAT）；**图像与状态是 UDP 直发**，不经过 SSH 隧道。
-- **相机图像已支持自动注册（“谁在看寄给谁”）**：勾选预览后，GUI 从 24104 接收 socket 向仿真机 24106 发送注册心跳；仿真端按 UDP 源地址回发图像，3 秒未续租则释放并回退到 `arena_client_address`。因此 `arena_client_address` 对图像只作为兜底值。
-- 状态流仍按机器配置里的 `arena_client_address`（兼容别名 `sim_client_address`）发往运行控制台的地址。远程状态流要求该 IP 能被仿真机直接到达；本机自跑仿真走 127.0.0.1（`local.yaml` 留空即可）。
-- **换电脑前必读**：换电脑运行控制台后，相机预览无需修改配置；若还希望状态流也指向新机器，再把每台远程机器 YAML 的 `arena_client_address` 改成新控制台可达的 IP（同一 Tailscale 网络内通常为新机器的 Tailscale IP）。同时确保新控制台到各远程机器的 SSH 免密可用（见 `key_path`），然后重启控制台。
+- **相机图像支持自动注册**：勾选预览后，GUI 从 24104 接收 socket 向仿真机 24106 发送注册心跳；仿真端按 UDP 源地址回发图像，3 秒未续租时回退到 `arena_client_address`。
+- 远程状态流使用运行时探测出的本机地址；只有探测失败时才读所选配置里的回退值。本机仿真使用 127.0.0.1。该地址必须能被仿真机直接访问，网络隔离或多网卡环境下可在本地配置中填写明确回退地址。
+- 换电脑后确认 SSH 免密与机器路径已配置即可；通常不必再逐台修改本机回连地址。
 - 同一时刻一台仿真机的图像只发往一个回连地址（单一控制台接收）。
 - WebRTC 串流显示模式（`--livestream 1`）面向串流客户端，与上述 GUI 内预览的 UDP 链路相互独立。

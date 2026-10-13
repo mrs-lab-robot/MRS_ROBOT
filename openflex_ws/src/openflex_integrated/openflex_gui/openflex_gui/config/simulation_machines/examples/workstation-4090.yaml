@@ -1,0 +1,18 @@
+id: workstation-4090
+name: 4090 仿真工作站（示例）
+local: false
+role: simulation
+host: replace-with-hostname-or-ip
+user: replace-with-ssh-user
+port: 22
+key_path: ~/.ssh/id_ed25519
+ros_setup: /opt/ros/humble/setup.bash
+underlay_setup: /path/on/remote/openflex_ws/install/setup.bash
+repo_root: /path/on/remote/MRS_ROBOT_sim
+isaac_path: /path/on/remote/isaacsim
+vla_workspace: /path/on/remote/openflex_ws
+arena_repo_root: /path/on/remote/MRS_ROBOT_sim/arena_benchmark
+arena_python_path: /path/on/remote/MRS_ROBOT_sim/arena_benchmark/.venv/bin/python
+arena_hdf5_root: /path/on/remote/datasets
+display: :0
+headless: true

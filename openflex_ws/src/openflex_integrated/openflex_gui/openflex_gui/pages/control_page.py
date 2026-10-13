@@ -129,7 +129,9 @@ def build(self) -> QWidget:
         ).get('arena_hdf5_root', '') or None,
         client_address_getter=lambda: self.simulation_targets.get(
             self.simulation_target_combo.currentData(), {}
-        ).get('arena_client_address', ''),
+        ).get('arena_client_address') or self.simulation_targets.get(
+            self.simulation_target_combo.currentData(), {}
+        ).get('sim_client_address', ''),
         reset_randomization_getter=lambda: self.arena_control_panel.reset_randomization,
         runtime_state_changed=lambda component, state: self._on_arena_task_state_changed(
             'Arena Kit' if component == 'kit' else 'Arena ROS 桥', state

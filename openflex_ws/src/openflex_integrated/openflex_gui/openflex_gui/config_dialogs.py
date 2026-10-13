@@ -148,13 +148,15 @@ class SimulationMachineConfigDialog(QDialog):
         self.arena_python_edit.setObjectName('arenaPythonPath')
         self.arena_client_address_edit = QLineEdit()
         self.arena_client_address_edit.setObjectName('arenaClientAddress')
-        self.arena_client_address_edit.setPlaceholderText('本机可被仿真机访问的私网地址，例如 192.0.2.10')
+        self.arena_client_address_edit.setPlaceholderText(
+            '留空时自动探测；探测失败时使用此回退地址'
+        )
         self.arena_hdf5_root_edit = QLineEdit()
         self.arena_hdf5_root_edit.setObjectName('arenaHdf5Root')
         self.arena_hdf5_root_edit.setPlaceholderText('仿真机上的 HDF5 保存目录，例如 /data/arena/hdf5')
         arena_form.addRow('仿真仓库目录', self.arena_repo_edit)
         arena_form.addRow('Isaac Lab Python', self.arena_python_edit)
-        arena_form.addRow('仿真客户端回连地址', self.arena_client_address_edit)
+        arena_form.addRow('仿真客户端回连地址（自动探测失败时回退）', self.arena_client_address_edit)
         arena_form.addRow('原始 Episode 根目录', self.arena_hdf5_root_edit)
         # New names point to the same widgets. Legacy attributes stay alive for
         # migration and diagnostic commands that still reference Arena names.

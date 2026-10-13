@@ -43,6 +43,8 @@ record_dir = str(config.get("record_dir") or "outputs/datasets").strip()
 remote_target = bool(remote.get("host") and remote.get("user") and remote.get("port"))
 command_host = "0.0.0.0" if remote_target else "127.0.0.1"
 client_address = str(config.get("arena_client_address", "")).strip()
+if remote_target and not client_address:
+    raise SystemExit("远程 Arena 启动缺少本机回连地址（需自动探测或配置回退）")
 state_host = client_address if remote_target else "127.0.0.1"
 camera_host = state_host
 
