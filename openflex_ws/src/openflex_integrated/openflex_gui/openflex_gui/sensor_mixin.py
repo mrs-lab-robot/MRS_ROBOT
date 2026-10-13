@@ -223,6 +223,8 @@ class SensorMixin:
 
 
     def _camera_config_uses_compressed(self) -> bool:
+        if self.runtime_mode == SIM_MODE and self.simulation_backend == ARENA_BACKEND:
+            return True
         try:
             with open(self.edit_data_camera.text().strip(), encoding='utf-8') as stream:
                 config = yaml.safe_load(stream) or {}

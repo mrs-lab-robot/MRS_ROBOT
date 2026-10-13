@@ -12,6 +12,7 @@ from ..main_window import (
     QLabel,
     QLineEdit,
     QProgressBar,
+    QPushButton,
     QSpinBox,
     QVBoxLayout,
     QWidget,
@@ -46,7 +47,7 @@ def build(self) -> QWidget:
     target_layout = QGridLayout(target_card)
     target_layout.setContentsMargins(20, 18, 20, 18)
     target_layout.setHorizontalSpacing(10)
-    target_layout.addWidget(QLabel('训练环境'), 0, 0)
+    target_layout.addWidget(QLabel('执行机器'), 0, 0)
     self.training_server_combo = QComboBox()
     self.training_server_combo.setObjectName('trainingServerCombo')
     self.training_server_combo.currentIndexChanged.connect(self._on_training_server_changed)
@@ -140,6 +141,42 @@ def build(self) -> QWidget:
     workflow_layout.addWidget(self.btn_training_use_sim_dataset, 6, 5)
     root.addWidget(workflow_card)
 
+    transfer_card = QGroupBox('数据传输')
+    transfer_layout = QGridLayout(transfer_card)
+    transfer_layout.setHorizontalSpacing(12)
+    transfer_layout.setVerticalSpacing(10)
+    transfer_layout.addWidget(QLabel('源机器'), 0, 0)
+    self.transfer_source_machine_combo = QComboBox()
+    self.transfer_source_machine_combo.setObjectName('transferSourceMachineCombo')
+    transfer_layout.addWidget(self.transfer_source_machine_combo, 0, 1, 1, 2)
+    transfer_layout.addWidget(QLabel('目标机器'), 0, 4)
+    self.transfer_target_machine_combo = QComboBox()
+    self.transfer_target_machine_combo.setObjectName('transferTargetMachineCombo')
+    transfer_layout.addWidget(self.transfer_target_machine_combo, 0, 5, 1, 2)
+    transfer_layout.addWidget(QLabel('源路径'), 1, 0)
+    self.transfer_source_path_edit = QLineEdit()
+    self.transfer_source_path_edit.setObjectName('transferSourcePath')
+    self.transfer_source_path_edit.setPlaceholderText('数据集目录')
+    transfer_layout.addWidget(self.transfer_source_path_edit, 1, 1, 1, 2)
+    self.btn_transfer_source_browse = self._button('浏览', 'secondary')
+    self.btn_transfer_source_browse.setObjectName('transferSourceBrowseButton')
+    self.btn_transfer_source_browse.clicked.connect(self._browse_transfer_source)
+    transfer_layout.addWidget(self.btn_transfer_source_browse, 1, 3)
+    transfer_layout.addWidget(QLabel('目标路径'), 1, 4)
+    self.transfer_target_path_edit = QLineEdit()
+    self.transfer_target_path_edit.setObjectName('transferTargetPath')
+    self.transfer_target_path_edit.setPlaceholderText('~/data/<dataset_id>/')
+    transfer_layout.addWidget(self.transfer_target_path_edit, 1, 5, 1, 2)
+    self.btn_transfer_target_browse = self._button('浏览', 'secondary')
+    self.btn_transfer_target_browse.setObjectName('transferTargetBrowseButton')
+    self.btn_transfer_target_browse.clicked.connect(self._browse_transfer_target)
+    transfer_layout.addWidget(self.btn_transfer_target_browse, 1, 7)
+    self.btn_execute_transfer = self._button('传输', 'primary')
+    self.btn_execute_transfer.setObjectName('executeTransferButton')
+    self.btn_execute_transfer.clicked.connect(self._execute_data_transfer)
+    transfer_layout.addWidget(self.btn_execute_transfer, 2, 3, 1, 2)
+    root.addWidget(transfer_card)
+
     action_card = QGroupBox('操作')
     action_layout = QHBoxLayout(action_card)
     self.btn_training_upload = self._button('上传数据', 'secondary')
@@ -180,4 +217,5 @@ def build(self) -> QWidget:
     self._on_training_dataset_location_changed(self.training_dataset_remote_check.isChecked())
     self._set_training_controls_enabled(False)
     self._refresh_training_server_combo()
+    self._refresh_transfer_machine_combos()
     return page

@@ -290,6 +290,13 @@ def build(self) -> QWidget:
     self.inference_fps_spin.setValue(15)
     self.inference_fps_spin.valueChanged.connect(self._on_inference_fps_changed)
     task_layout.addWidget(self.inference_fps_spin, 6, 7)
+    task_layout.addWidget(QLabel('执行机器'), 7, 0)
+    self.inference_machine_combo = QComboBox()
+    self.inference_machine_combo.setObjectName('inferenceExecutionMachineCombo')
+    self.inference_machine_combo.currentIndexChanged.connect(
+        self._invalidate_simulation_inference_preflight
+    )
+    task_layout.addWidget(self.inference_machine_combo, 7, 1, 1, 7)
 
     arena_card = QFrame()
     self.arena_inference_card = arena_card

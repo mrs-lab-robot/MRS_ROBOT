@@ -54,6 +54,9 @@ class TrainingConfig:
     pretrained_path: str = ""
     tokenizer_path: str = ""
     dataset_is_remote: bool = False
+    action: str = "train"
+    server: dict | None = None
+    source_server: dict | None = None
 
 
 @dataclass(frozen=True)
@@ -231,6 +234,9 @@ class TrainingCommandBuilder:
         *,
         check_only: bool = False,
         post_command: str = "",
+        train_runner: str = "",
+        runmon_task_name: str = "",
+        gpu_id: str | int = "",
     ) -> str:
         remote = not server.get("local", False)
         environment = str(server.get("environment", "") if remote else local_environment).strip()
@@ -270,14 +276,23 @@ class TrainingCommandBuilder:
                 bin_dir = PurePosixPath(python_path).parent
                 torchrun = str(bin_dir / "torchrun")
                 train_entry = str(bin_dir / "lerobot-train")
-                command_args = [torchrun, "--nproc_per_node=1", train_entry, *args]
-                inner = ("" if post_command else "exec ") + shlex.join(command_args)
+                command = shlex.join([torchrun, "--nproc_per_node=1", train_entry, *args])
+            else:
+                command = 'torchrun --nproc_per_node=1 "$TRAIN_BIN" ' + shlex.join(args)
+            if train_runner:
+                command = shlex.join(("bash", train_runner, runmon_task_name)) + " " + command
+            gpu_export = ""
+            if gpu_id != "":
+                gpu_export = f"export CUDA_VISIBLE_DEVICES={shlex.quote(str(gpu_id))}; "
+            if python_path:
+                inner = gpu_export + ("" if post_command else "exec ") + command
             else:
                 inner = (
                     'TRAIN_BIN="$(command -v lerobot-train)" || '
                     '{ echo "lerobot-train not found in the selected environment" >&2; exit 127; }; '
-                    + ('' if post_command else 'exec ')
-                    + 'torchrun --nproc_per_node=1 "$TRAIN_BIN" ' + shlex.join(args)
+                    + gpu_export
+                    + ("" if post_command else "exec ")
+                    + command
                 )
             if post_command:
                 inner += " && " + post_command
@@ -353,6 +368,10 @@ class TrainingCommandBuilder:
         server: dict,
         local_environment: str,
         config: TrainingConfig,
+        *,
+        machine_profile: dict | None = None,
+        runmon_task_name: str = "",
+        gpu_id: str | int = "",
     ) -> CommandSpec:
         remote = cls._remote(server)
         if config.dataset_is_remote and not remote:
@@ -371,6 +390,11 @@ class TrainingCommandBuilder:
                 dataset_name = config.dataset_repo_id.rsplit("/", 1)[-1]
                 output_dir = str(root / "outputs" / f"{dataset_name}_{MODEL_TYPES.get(config.model, 'model')}")
         args = build_training_arguments(config, dataset_root=dataset_root, output_dir=output_dir)
+        profile = machine_profile or server.get("machine_profile", server)
+        train_runner = str(profile.get("train_runner", "")).strip()
+        runmon_task_name = runmon_task_name or PurePosixPath(output_dir).name
+        if gpu_id == "":
+            gpu_id = profile.get("gpu_id", "")
         source_command = shlex.join((
             "python3", "-c", _CHECKPOINT_SOURCE_SCRIPT,
             dataset_root or str(validate_dataset(config.dataset_path, config.dataset_repo_id)),
@@ -378,7 +402,13 @@ class TrainingCommandBuilder:
             config.dataset_repo_id,
         ))
         inner = cls._runtime_command(
-            server, local_environment, args, post_command=source_command,
+            server,
+            local_environment,
+            args,
+            post_command=source_command,
+            train_runner=train_runner,
+            runmon_task_name=runmon_task_name,
+            gpu_id=gpu_id,
         )
         if remote:
             dataset_info = shlex.quote(str(PurePosixPath(dataset_root) / "meta" / "info.json"))
@@ -434,6 +464,8 @@ class TrainingCommandBuilder:
         destination_server: dict,
         source_dataset_path: str,
         repo_id: str,
+        *,
+        destination_dataset_path: str = "",
     ) -> CommandSpec:
         """Stream an existing remote dataset to another host without local staging."""
         if not cls._remote(source_server) or not cls._remote(destination_server):
@@ -449,17 +481,30 @@ class TrainingCommandBuilder:
         ):
             raise ValueError("源和目标是同一服务器，请直接使用远程数据集。")
 
-        destination = cls._remote_root(destination_server) / repo_id.strip()
+        if destination_dataset_path:
+            raw_destination = destination_dataset_path.strip()
+            if raw_destination == "~":
+                destination_expression = '"$HOME"'
+            elif raw_destination.startswith("~/"):
+                relative = _validate_remote_dataset_path("/" + raw_destination[2:])
+                destination_expression = '"$HOME"' + shlex.quote(str(relative))
+            else:
+                destination = _validate_remote_dataset_path(raw_destination)
+                destination_expression = shlex.quote(str(destination))
+        else:
+            destination = cls._remote_root(destination_server) / repo_id.strip()
+            destination_expression = shlex.quote(str(destination))
         source_script = (
             f"test -f {shlex.quote(str(source / 'meta' / 'info.json'))} "
             "|| { echo '仿真源数据不是有效的 LeRobot 数据集' >&2; exit 2; }; "
             f"exec tar -C {shlex.quote(str(source))} -cf - ."
         )
         destination_script = (
-            f"test ! -e {shlex.quote(str(destination))} "
-            "|| { echo '训练端目标已存在；为保护已有数据，拒绝覆盖' >&2; exit 7; }; "
-            f"mkdir -p {shlex.quote(str(destination))} && "
-            f"exec tar -C {shlex.quote(str(destination))} -xf -"
+            f"destination={destination_expression}; "
+            'test ! -e "$destination" '
+            "|| { echo '训练端目标已存在；为保护已有数据，拒绝覆盖，请换目标路径' >&2; exit 7; }; "
+            'mkdir -p "$destination" && '
+            'exec tar -C "$destination" -xf -'
         )
         source_ssh = shlex.join((
             "ssh", *cls._ssh_options(source_server), cls._target(source_server),

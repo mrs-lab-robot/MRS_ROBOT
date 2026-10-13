@@ -28,6 +28,12 @@ from .helpers import bounded_int
 from .simulation_tasks import SimulationTaskConfig
 from .training_workflow import CommandSpec, TrainingConfig, TrainingCommandBuilder
 from .config_dialogs import TrainingServerDialog
+from .machine_selector import (
+    machine_profiles,
+    populate_machine_combo,
+    selected_machine_profile,
+    training_server_from_profile,
+)
 from .runtime_modes import SIM_MODE
 from .constants import (
     TRAINING_SERVERS_SETTING_KEY, TRAINING_LOCAL_ENV_SETTING_KEY,
@@ -52,7 +58,32 @@ class TrainingMixin:
         output_root = os.path.expanduser(self.inference_output_edit.text().strip())
         if not output_root:
             raise ValueError('评估数据保存目录不能为空')
-        return replace(config, dataset_root=output_root)
+        profile = self._selected_inference_machine_profile()
+        simulation = replace(
+            config.simulation,
+            target_id=profile['id'],
+            host=profile.get('host', ''),
+            user=profile.get('user', ''),
+            port=int(profile.get('port', 22)),
+            key_path=profile.get('key_path', ''),
+            ros_setup=profile.get('ros_setup', ''),
+            underlay_setup=profile.get('underlay_setup', ''),
+            repo_root=profile.get('repo_root', ''),
+            isaac_path=profile.get('isaac_path', ''),
+        )
+        return replace(
+            config,
+            simulation=simulation,
+            vla_workspace=profile.get('vla_workspace', ''),
+            lerobot_python=profile.get('lerobot_python', ''),
+            lerobot_pythonpath=profile.get('lerobot_pythonpath', ''),
+            dataset_root=output_root,
+        )
+
+    def _selected_inference_machine_profile(self) -> dict:
+        return selected_machine_profile(
+            self.inference_machine_combo, self.simulation_profile_store
+        )
 
 
 
@@ -289,6 +320,19 @@ class TrainingMixin:
 # Method: _configure_inference_runtime_mode (lines 3715-3762)
     def _configure_inference_runtime_mode(self, simulation: bool):
         arena_mode = simulation and self.simulation_backend == ARENA_BACKEND
+        roles = ('simulation',) if simulation else ('local',)
+        profiles = machine_profiles(self.simulation_profile_store, roles=roles)
+        default_id = self.inference_machine_combo.currentData()
+        if default_id not in profiles:
+            default_id = self.simulation_target_combo.currentData() if simulation else 'local'
+        if default_id not in profiles:
+            default_id = 'workstation-6000ada' if simulation else 'local'
+        populate_machine_combo(
+            self.inference_machine_combo,
+            self.simulation_profile_store,
+            roles=roles,
+            default_id=default_id,
+        )
         topology = self.inference_topology_combo
         topology.blockSignals(True)
         model = topology.model()
@@ -694,19 +738,15 @@ class TrainingMixin:
         if not hasattr(self, 'training_server_combo'):
             return
         self.training_server_combo.blockSignals(True)
-        self.training_server_combo.clear()
-        self.training_server_combo.addItem('本机', {'name': '本机', 'local': True})
+        populate_machine_combo(
+            self.training_server_combo,
+            self.simulation_profile_store,
+            roles=('training',),
+            include_ids=('workstation-4090',),
+            default_id='server-a100',
+        )
         for server in self._training_servers:
             self.training_server_combo.addItem(server['name'], server)
-        simulation_index = -1
-        if self.runtime_mode == 'sim':
-            simulation_server = self._simulation_training_server()
-            if simulation_server and not simulation_server.get('local'):
-                self.training_server_combo.addItem(simulation_server['name'], simulation_server)
-                simulation_index = self.training_server_combo.count() - 1
-        self.training_server_combo.setCurrentIndex(
-            simulation_index if simulation_index >= 0 else 0
-        )
         self.training_server_combo.blockSignals(False)
         self._on_training_server_changed(self.training_server_combo.currentIndex())
 
@@ -734,7 +774,11 @@ class TrainingMixin:
 # Method: _selected_training_server (lines 4062-4065)
     def _selected_training_server(self) -> dict:
         data = self.training_server_combo.currentData()
-        return dict(data) if isinstance(data, dict) else {'name': '本机', 'local': True}
+        if isinstance(data, dict):
+            return dict(data)
+        return training_server_from_profile(
+            selected_machine_profile(self.training_server_combo, self.simulation_profile_store)
+        )
 
 
 
@@ -1035,6 +1079,19 @@ class TrainingMixin:
     def _training_script_spec(self, config: dict, legacy_command_factory) -> CommandSpec:
         if os.environ.get('MRS_TRAINING_LEGACY_COMMANDS') == '1':
             return legacy_command_factory()
+        server = config.get('server', {})
+        profile = server.get('machine_profile', server)
+        config = {
+            **config,
+            'machine_profile': profile,
+        }
+        if config.get('action') == 'train':
+            training = config['training']
+            config.setdefault(
+                'runmon_task_name',
+                Path(training.get('output_dir') or training['dataset_repo_id']).name,
+            )
+            config.setdefault('gpu_id', profile.get('gpu_id', ''))
         TRAINING_CONFIG_PATH.parent.mkdir(exist_ok=True)
         with TRAINING_CONFIG_PATH.open('w', encoding='utf-8') as stream:
             yaml.safe_dump(config, stream, allow_unicode=True, sort_keys=False)
@@ -1469,3 +1526,106 @@ class TrainingMixin:
             '已请求关闭本页启动的传感器。' if owned else '没有由本页启动且仍在运行的传感器。'
         )
         self._refresh_inference_sensor_readiness()
+
+    def _refresh_transfer_machine_combos(self):
+        """填充数据传输界面的源/目标机器下拉菜单"""
+        populate_machine_combo(
+            self.transfer_source_machine_combo,
+            self.simulation_profile_store,
+            roles=('training', 'simulation'),
+        )
+        populate_machine_combo(
+            self.transfer_target_machine_combo,
+            self.simulation_profile_store,
+            roles=('training', 'simulation'),
+            default_id='server-a100',
+        )
+
+    def _browse_transfer_source(self):
+        """浏览源机器的目录"""
+        from .remote_dir_browse import RemoteDirectoryChooserDialog
+        target = selected_machine_profile(
+            self.transfer_source_machine_combo, self.simulation_profile_store
+        )
+        current_path = self.transfer_source_path_edit.text().strip() or '~'
+        dialog = RemoteDirectoryChooserDialog(self, target, current_path)
+        if dialog.exec() == QDialog.Accepted:
+            self.transfer_source_path_edit.setText(dialog.selected_path())
+
+    def _browse_transfer_target(self):
+        """浏览目标机器的目录"""
+        from .remote_dir_browse import RemoteDirectoryChooserDialog
+        target = selected_machine_profile(
+            self.transfer_target_machine_combo, self.simulation_profile_store
+        )
+        dataset_id = self.training_repo_id_edit.text().strip()
+        current_path = self.transfer_target_path_edit.text().strip()
+        if not current_path and dataset_id:
+            current_path = f"~/data/{dataset_id}/"
+        if not current_path:
+            current_path = '~'
+        dialog = RemoteDirectoryChooserDialog(self, target, current_path)
+        if dialog.exec() == QDialog.Accepted:
+            self.transfer_target_path_edit.setText(dialog.selected_path())
+
+    def _execute_data_transfer(self):
+        """执行数据传输：生成 training.yaml 并调用 start_training.sh"""
+        source_machine_id = self.transfer_source_machine_combo.currentData()
+        target_machine_id = self.transfer_target_machine_combo.currentData()
+        source_path = self.transfer_source_path_edit.text().strip()
+        target_path = self.transfer_target_path_edit.text().strip()
+        dataset_id = self.training_repo_id_edit.text().strip()
+        if not source_machine_id or not target_machine_id:
+            QMessageBox.warning(self, '输入不完整', '请选择源机器和目标机器')
+            return
+        if not source_path or not target_path:
+            QMessageBox.warning(self, '输入不完整', '请填写源路径和目标路径')
+            return
+        if not dataset_id:
+            QMessageBox.warning(self, '输入不完整', '请填写数据集 ID')
+            return
+        source_machine = self.simulation_profile_store.load()[source_machine_id]
+        target_machine = self.simulation_profile_store.load()[target_machine_id]
+        destination_server = training_server_from_profile(target_machine)
+        TRAINING_CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
+        with TRAINING_CONFIG_PATH.open('w', encoding='utf-8') as f:
+            training_yaml = {
+                'action': 'upload',
+                'dataset_is_remote': True,
+                'dataset_repo_id': dataset_id,
+                'source_server': source_machine,
+                'source_dataset_path': source_path,
+                'destination_server': destination_server,
+                'destination_dataset_path': target_path,
+                'server': destination_server,
+                'machine_profile': target_machine,
+            }
+            yaml.safe_dump(training_yaml, f, allow_unicode=True, sort_keys=False)
+        self.training_log.clear()
+        self.training_log.append(f'[数据传输] 源: {source_machine.get("name")} → 目标: {target_machine.get("name")}')
+        self.training_log.append(f'[数据传输] {source_path} → {target_path}')
+        self.training_log.append(f'[数据传输] 数据集 ID: {dataset_id}')
+        self.training_log.append('[数据传输] 正在生成配置...')
+        self.training_progress.setVisible(True)
+        self._training_process = QProcess(self)
+        self._training_process.readyReadStandardOutput.connect(self._on_training_output)
+        self._training_process.readyReadStandardError.connect(self._on_training_error)
+        self._training_process.finished.connect(self._on_training_transfer_finished)
+        env = QProcessEnvironment.systemEnvironment()
+        self._training_process.setProcessEnvironment(env)
+        self._training_process.setWorkingDirectory(str(TRAINING_START_SCRIPT.parent.parent))
+        command = ['/bin/bash', str(TRAINING_START_SCRIPT), '--config', str(TRAINING_CONFIG_PATH)]
+        self.training_log.append(f'[数据传输] 命令: {" ".join(command)}')
+        self._training_process.start(command[0], command[1:])
+        self.btn_execute_transfer.setEnabled(False)
+
+    def _on_training_transfer_finished(self, exit_code: int, exit_status):
+        """数据传输完成后的回调"""
+        self.training_progress.setVisible(False)
+        self.btn_execute_transfer.setEnabled(True)
+        if exit_code == 0:
+            self.training_log.append('[数据传输] 传输完成')
+            QMessageBox.information(self, '传输完成', '数据传输成功完成')
+        else:
+            self.training_log.append(f'[数据传输] 传输失败，退出码: {exit_code}')
+            QMessageBox.warning(self, '传输失败', f'数据传输失败，退出码: {exit_code}')

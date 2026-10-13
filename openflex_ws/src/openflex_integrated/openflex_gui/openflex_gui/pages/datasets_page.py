@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from ..main_window import (
+    QComboBox,
     QFont,
     QFrame,
     QGridLayout,
@@ -14,6 +15,7 @@ from ..main_window import (
     _WORKSPACE_DIR,
     os
 )
+from ..machine_selector import populate_machine_combo, selected_machine_profile
 
 
 def build(self) -> QWidget:
@@ -47,24 +49,42 @@ def build(self) -> QWidget:
     path_layout.setContentsMargins(20, 18, 20, 18)
     path_layout.setHorizontalSpacing(10)
     path_layout.setVerticalSpacing(10)
-    path_layout.addWidget(QLabel('数据集根目录'), 0, 0)
-    self.edit_manage_root = QLineEdit(os.path.join(_WORKSPACE_DIR, 'datasets'))
+    path_layout.addWidget(QLabel('执行机器'), 0, 0)
+    self.dataset_machine_combo = QComboBox()
+    self.dataset_machine_combo.setObjectName('datasetExecutionMachineCombo')
+    populate_machine_combo(
+        self.dataset_machine_combo,
+        self.simulation_profile_store,
+        roles=('simulation',),
+        default_id='workstation-6000ada',
+    )
+    initial_machine = selected_machine_profile(
+        self.dataset_machine_combo, self.simulation_profile_store
+    )
+    path_layout.addWidget(self.dataset_machine_combo, 0, 1, 1, 3)
+    path_layout.addWidget(QLabel('数据集根目录'), 1, 0)
+    self.edit_manage_root = QLineEdit(
+        initial_machine.get('dataset_root') or os.path.join(_WORKSPACE_DIR, 'datasets')
+    )
     self.edit_manage_root.setObjectName('datasetManagementRoot')
-    path_layout.addWidget(self.edit_manage_root, 0, 1, 1, 2)
+    path_layout.addWidget(self.edit_manage_root, 1, 1, 1, 2)
     browse_root = self._button('浏览', 'secondary')
-    browse_root.clicked.connect(self._on_choose_manage_root)
-    path_layout.addWidget(browse_root, 0, 3)
-    path_layout.addWidget(QLabel('数据集名称'), 1, 0)
+    browse_root.clicked.connect(self._on_choose_manage_root_for_machine)
+    path_layout.addWidget(browse_root, 1, 3)
+    path_layout.addWidget(QLabel('数据集名称'), 2, 0)
     self.edit_manage_repo = QLineEdit('')
     self.edit_manage_repo.setPlaceholderText('例如 pick_cube，或填写绝对路径')
     self.edit_manage_repo.setObjectName('datasetManagementRepo')
-    path_layout.addWidget(self.edit_manage_repo, 1, 1, 1, 2)
+    path_layout.addWidget(self.edit_manage_repo, 2, 1, 1, 2)
     browse_dataset = self._button('选择数据集', 'secondary')
-    browse_dataset.clicked.connect(self._on_choose_manage_dataset)
-    path_layout.addWidget(browse_dataset, 1, 3)
+    browse_dataset.clicked.connect(self._on_choose_manage_dataset_for_machine)
+    path_layout.addWidget(browse_dataset, 2, 3)
     use_current = self._button('使用当前采集数据集', 'secondary')
     use_current.clicked.connect(self._use_current_collection_dataset)
-    path_layout.addWidget(use_current, 2, 1, 1, 2)
+    path_layout.addWidget(use_current, 3, 1, 1, 2)
+    self.dataset_machine_combo.currentIndexChanged.connect(
+        self._on_dataset_machine_changed
+    )
     root_layout.addWidget(path_card)
 
     view_card = QGroupBox('查看')

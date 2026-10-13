@@ -1,0 +1,48 @@
+camera_config_name: openflex_arena_cameras_30fps
+version: 1
+
+defaults:
+  use_compressed: true
+  jpeg_quality: 90
+  fps: 30
+  color_mode: RGB
+  rotation: NO_ROTATION
+  qos_reliability: best_effort
+  raw_rgb_qos: SENSOR_DATA
+  queue_size: 1
+  depth_visualization_channels: 3
+  depth_use_compressed: false
+
+cameras:
+  right_wrist:
+    launch_name: cam_right
+    rgb_topic: /cam_right/color/image/compressed
+    raw_rgb_topic: /cam_right/color/image
+    depth_topic: /cam_right/depth/image
+    depth_compressed_topic: /cam_right/depth/image/compressedDepth
+    width: 320
+    height: 240
+  left_wrist:
+    launch_name: cam_left
+    rgb_topic: /cam_left/color/image/compressed
+    raw_rgb_topic: /cam_left/color/image
+    depth_topic: /cam_left/depth/image
+    depth_compressed_topic: /cam_left/depth/image/compressedDepth
+    width: 320
+    height: 240
+  head:
+    launch_name: cam_head
+    rgb_topic: /cam_head/color/image/compressed
+    raw_rgb_topic: /cam_head/color/image
+    depth_topic: /cam_head/depth/image
+    depth_compressed_topic: /cam_head/depth/image/compressedDepth
+    width: 640
+    height: 480
+  base:
+    launch_name: cam_base
+    rgb_topic: /cam_base/color/image/compressed
+    raw_rgb_topic: /cam_base/color/image
+    depth_topic: /cam_base/depth/image
+    depth_compressed_topic: /cam_base/depth/image/compressedDepth
+    width: 320
+    height: 240

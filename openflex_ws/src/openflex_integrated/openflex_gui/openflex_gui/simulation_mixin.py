@@ -316,6 +316,8 @@ class SimulationMixin:
         self.simulation_target_combo = QComboBox()
         self.simulation_target_combo.setObjectName('simulationTarget')
         for target_id, target in self.simulation_targets.items():
+            if target.get('role') == 'training':
+                continue
             self.simulation_target_combo.addItem(target['name'], target_id)
         saved_target = self.settings.value('simulation/target', 'local', type=str)
         target_index = self.simulation_target_combo.findData(saved_target)
@@ -2216,6 +2218,15 @@ class SimulationMixin:
 
 
 
+    def _simulation_capture_camera_config(self) -> str:
+        if self.simulation_backend == ARENA_BACKEND:
+            return os.path.join(
+                WORKSPACE_DIR, 'src', 'openflex_vla', 'config', 'cameras',
+                'cameras_config_arena_30fps.yaml',
+            )
+        return self.edit_data_camera.text().strip()
+
+
     def _simulation_runtime_files(
         self, *paths: str | None, config=None
     ) -> tuple[tuple[str, str], ...]:
@@ -2399,7 +2410,10 @@ class SimulationMixin:
             if not selected_cameras:
                 raise ValueError('至少选择一路相机作为采集观测。')
             compressed_suffix = (
-                '/compressed' if self._camera_config_uses_compressed() else ''
+                '/compressed'
+                if self.simulation_backend == ARENA_BACKEND
+                or self._camera_config_uses_compressed()
+                else ''
             )
             camera_topics = tuple(
                 f'/cam_{name}/color/image{compressed_suffix}'
@@ -2422,7 +2436,7 @@ class SimulationMixin:
                 config,
                 schema_path=self._simulation_vla_path(schema_path, config=config),
                 camera_path=self._simulation_vla_path(
-                    self.edit_data_camera.text().strip(), config=config
+                    self._simulation_capture_camera_config(), config=config
                 ),
                 dataset_path=collection_settings['dataset_path'],
                 camera_topics=camera_topics,
@@ -2541,7 +2555,7 @@ class SimulationMixin:
             )
             schema_config_path = self._simulation_vla_path(schema_path, config=config)
             camera_config_path = self._simulation_vla_path(
-                self.edit_data_camera.text().strip(), config=config
+                self._simulation_capture_camera_config(), config=config
             )
             tactile_config_path = (
                 self._simulation_vla_path(tactile_path, config=config)
@@ -2821,16 +2835,16 @@ class SimulationMixin:
             try:
                 config = self._inference_task_config()
                 task_id = self.arena_inference_task_id_edit.text().strip()
-                target = self.simulation_targets.get(
-                    self.simulation_target_combo.currentData(), {}
-                )
+                target = self._selected_inference_machine_profile()
                 remote = not bool(target.get('local', True))
                 checkpoint = self._inference_selected_model_path
                 result_path = self.arena_inference_result_edit.text().strip()
+                arena_root = target.get('arena_repo_root') or self.arena_control_panel.repo_root
+                arena_python = target.get('arena_python_path') or self.arena_control_panel.python_path
                 arena_config = {
                     'action': 'arena_evaluation',
-                    'arena_root': self.arena_control_panel.repo_root,
-                    'python_path': self.arena_control_panel.python_path,
+                    'arena_root': arena_root,
+                    'python_path': arena_python,
                     'task_id': task_id,
                     'checkpoint': checkpoint,
                     'episodes': self.inference_episodes_spin.value(),
@@ -2838,6 +2852,7 @@ class SimulationMixin:
                     'result_path': result_path,
                     'device': self.sim_gpu_combo.currentText().split('·', 1)[0].strip()
                     if self.sim_gpu_combo.currentData() is not None else 'cuda:0',
+                    'machine_profile': target,
                     'remote_profile': target if remote else None,
                 }
                 command = self._inference_script_command(
@@ -2944,6 +2959,7 @@ class SimulationMixin:
             )
             inference_config = {
                 'action': 'simulation_inference' if simulation_mode else 'real_inference',
+                'machine_profile': self._selected_inference_machine_profile(),
                 'task_config': asdict(builder_config),
                 'inference': {
                     **inference_args,

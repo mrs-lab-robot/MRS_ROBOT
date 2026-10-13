@@ -12,7 +12,9 @@ import re
 import signal
 import shlex
 import shutil
-from pathlib import Path
+from pathlib import Path, PurePosixPath
+
+import yaml
 
 from PySide6.QtWidgets import QWidget, QMessageBox, QFileDialog, QDialog, QVBoxLayout
 from PySide6.QtCore import QProcess, QSignalBlocker, QTimer
@@ -20,6 +22,7 @@ from PySide6.QtGui import QTextCursor
 
 from .constants import WORKSPACE_DIR, SRC_DIR, CAMERA_CONFIG, TACTILE_CONFIG
 from .helpers import dataset_directory_name, management_episode_json
+from .machine_selector import selected_machine_profile
 
 # Backward compatibility aliases
 _WORKSPACE_DIR = WORKSPACE_DIR
@@ -31,6 +34,7 @@ _DATASET_MANAGER_SCRIPT = os.path.join(
 )
 _TACTILE_CONFIG = TACTILE_CONFIG
 FORCE_STOP_TIMEOUT_MS = 8000
+DATASET_MANAGEMENT_CONFIG_PATH = Path(__file__).parent / 'runtime' / 'dataset_management.yaml'
 
 
 class DataCollectionMixin:
@@ -196,6 +200,55 @@ class DataCollectionMixin:
             self.edit_manage_repo.setText(self._dataset_directory_name(self.edit_data_repo.text()))
 
 
+    def _on_dataset_machine_changed(self, _index: int):
+        profile = selected_machine_profile(
+            self.dataset_machine_combo, self.simulation_profile_store
+        )
+        self.edit_manage_root.setText(profile.get('dataset_root', ''))
+
+
+    def _on_choose_manage_root_for_machine(self):
+        profile = selected_machine_profile(
+            self.dataset_machine_combo, self.simulation_profile_store
+        )
+        if profile.get('local'):
+            path = QFileDialog.getExistingDirectory(
+                self, '选择数据集根目录', self.edit_manage_root.text() or _WORKSPACE_DIR
+            )
+            if path:
+                self.edit_manage_root.setText(path)
+            return
+        from .remote_dir_browse import RemoteDirectoryChooserDialog
+        dialog = RemoteDirectoryChooserDialog(
+            self, profile, self.edit_manage_root.text() or '~'
+        )
+        if dialog.exec() == QDialog.Accepted:
+            self.edit_manage_root.setText(dialog.selected_path())
+
+
+    def _on_choose_manage_dataset_for_machine(self):
+        profile = selected_machine_profile(
+            self.dataset_machine_combo, self.simulation_profile_store
+        )
+        if profile.get('local'):
+            path = QFileDialog.getExistingDirectory(
+                self, '选择数据集目录', self.edit_manage_root.text() or _WORKSPACE_DIR
+            )
+            if not path:
+                return
+            selected_path = Path(path)
+        else:
+            from .remote_dir_browse import RemoteDirectoryChooserDialog
+            dialog = RemoteDirectoryChooserDialog(
+                self, profile, self.edit_manage_root.text() or '~'
+            )
+            if dialog.exec() != QDialog.Accepted:
+                return
+            selected_path = PurePosixPath(dialog.selected_path())
+        self.edit_manage_root.setText(str(selected_path.parent))
+        self.edit_manage_repo.setText(selected_path.name)
+
+
 
 # Method: _on_choose_manage_dataset (lines 2511-2517)
     def _on_choose_manage_dataset(self):
@@ -233,10 +286,15 @@ class DataCollectionMixin:
         if self._process_running(self._proc_data_management):
             self._append_data_management_log('已有数据管理操作正在运行。')
             return
-        if not os.path.isfile(_DATASET_MANAGER_SCRIPT):
+        machine_profile = selected_machine_profile(
+            self.dataset_machine_combo, self.simulation_profile_store
+        )
+        if machine_profile.get('local') and not os.path.isfile(_DATASET_MANAGER_SCRIPT):
             self._append_data_management_log(f'错误：数据集管理脚本不存在：{_DATASET_MANAGER_SCRIPT}')
             return
-        root = os.path.expanduser(self.edit_manage_root.text().strip())
+        root = self.edit_manage_root.text().strip()
+        if machine_profile.get('local'):
+            root = os.path.expanduser(root)
         repo = self.edit_manage_repo.text().strip()
         if not root:
             self._append_data_management_log('错误：请选择数据集根目录。')
@@ -252,7 +310,15 @@ class DataCollectionMixin:
             )
             if answer != QMessageBox.Yes:
                 return
-        args = [_DATASET_MANAGER_SCRIPT, command, '--root', root]
+        script = (
+            _DATASET_MANAGER_SCRIPT
+            if machine_profile.get('local')
+            else str(
+                PurePosixPath(machine_profile.get('vla_workspace', ''))
+                / 'src/openflex_vla/lerobot_scripts/lerobot-edit-dataset.sh'
+            )
+        )
+        args = [script, command, '--root', root]
         if command != 'merge':
             args += ['--repo_id', repo]
         if command == 'modify-task':
@@ -286,16 +352,54 @@ class DataCollectionMixin:
             if not output_repo or len(repo_ids) < 2:
                 self._append_data_management_log('错误：合并需要输出名称和至少两个输入数据集。')
                 return
-            args = [_DATASET_MANAGER_SCRIPT, 'merge', '--root', root,
+            args = [script, 'merge', '--root', root,
                     '--new_repo_id', output_repo, '--repo_ids', json.dumps(repo_ids)]
+        DATASET_MANAGEMENT_CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
+        with DATASET_MANAGEMENT_CONFIG_PATH.open('w', encoding='utf-8') as stream:
+            yaml.safe_dump(
+                {
+                    'action': command,
+                    'arguments': args[1:],
+                    'machine_profile': machine_profile,
+                },
+                stream,
+                allow_unicode=True,
+                sort_keys=False,
+            )
         self._append_data_management_log('')
-        self._append_data_management_log('$ ' + ' '.join(shlex.quote(str(arg)) for arg in args))
         proc = QProcess(self)
         proc.setProcessChannelMode(QProcess.MergedChannels)
         proc.readyReadStandardOutput.connect(lambda: self._on_data_management_output(proc))
         proc.finished.connect(lambda code, status: self._on_data_management_finished(code, status, proc))
         proc.setProcessEnvironment(self._ros_process_environment())
-        proc.start('bash', args)
+        if machine_profile.get('local'):
+            program = 'bash'
+            process_args = args
+        else:
+            ssh_args = [
+                '-p', str(machine_profile.get('port', 22)),
+                '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=8',
+            ]
+            key_path = str(machine_profile.get('key_path', '')).strip()
+            if key_path:
+                ssh_args.extend(('-i', os.path.expanduser(key_path)))
+            workspace = str(machine_profile.get('vla_workspace', '')).strip()
+            remote_command = shlex.join(['bash', *args])
+            if workspace:
+                remote_command = f'cd {shlex.quote(workspace)} && {remote_command}'
+            lerobot_python = str(machine_profile.get('lerobot_python', '')).strip()
+            if lerobot_python:
+                remote_command = f'LEROBOT_PYTHON={shlex.quote(lerobot_python)} {remote_command}'
+            ssh_args.extend((
+                f"{machine_profile.get('user', '')}@{machine_profile.get('host', '')}",
+                f'bash -lc {shlex.quote(remote_command)}',
+            ))
+            program = 'ssh'
+            process_args = ssh_args
+        self._append_data_management_log(
+            '$ ' + shlex.join([program, *process_args])
+        )
+        proc.start(program, process_args)
         if not proc.waitForStarted(5000):
             self._append_data_management_log('错误：无法启动数据管理进程。')
             return
