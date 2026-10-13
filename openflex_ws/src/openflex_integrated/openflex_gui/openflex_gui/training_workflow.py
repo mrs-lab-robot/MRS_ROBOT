@@ -280,7 +280,10 @@ class TrainingCommandBuilder:
             else:
                 command = 'torchrun --nproc_per_node=1 "$TRAIN_BIN" ' + shlex.join(args)
             if train_runner:
-                command = shlex.join(("bash", train_runner, runmon_task_name)) + " " + command
+                # RunMon exports its Python 3.10 PYTHONPATH; the training env must not inherit it.
+                command = shlex.join((
+                    "bash", train_runner, runmon_task_name, "env", "-u", "PYTHONPATH",
+                )) + " " + command
             gpu_export = ""
             if gpu_id != "":
                 gpu_export = f"export CUDA_VISIBLE_DEVICES={shlex.quote(str(gpu_id))}; "
