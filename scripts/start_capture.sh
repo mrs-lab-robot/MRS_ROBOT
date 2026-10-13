@@ -189,6 +189,7 @@ if [[ "$IS_REMOTE" == 1 ]]; then
 fi
 
 test -f "$ROS_SETUP" || { echo "ROS setup.bash 不存在：$ROS_SETUP" >&2; exit 2; }
+set +u
 source "$ROS_SETUP"
 if [[ -n "$ISAAC_ROS2_UTILS_SETUP" ]]; then
     test -f "$ISAAC_ROS2_UTILS_SETUP" || { echo "Isaac ROS 工具 underlay setup.bash 不存在：$ISAAC_ROS2_UTILS_SETUP" >&2; exit 2; }
@@ -226,6 +227,7 @@ fi
 WORKSPACE_SETUP="$ARENA_ROOT/install/setup.bash"
 test -f "$WORKSPACE_SETUP" || { echo "OpenFlex VLA 工作区 install/setup.bash 不存在：$WORKSPACE_SETUP" >&2; exit 6; }
 source "$WORKSPACE_SETUP"
+set -u
 if [[ -n "$LEROBOT_PYTHONPATH" ]]; then
     export PYTHONPATH="$LEROBOT_PYTHONPATH:${PYTHONPATH:-}"
 fi
