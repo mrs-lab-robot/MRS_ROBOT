@@ -13,8 +13,10 @@ import signal
 import sys
 import subprocess
 import time
-from dataclasses import replace
+from dataclasses import asdict, replace
 from pathlib import Path
+
+import yaml
 
 from PySide6.QtWidgets import (
     QMessageBox, QWidget, QFileDialog, QLineEdit, QDialog
@@ -24,7 +26,7 @@ from PySide6.QtGui import QTextCursor
 
 from .helpers import bounded_int
 from .simulation_tasks import SimulationTaskConfig
-from .training_workflow import TrainingConfig, TrainingCommandBuilder
+from .training_workflow import CommandSpec, TrainingConfig, TrainingCommandBuilder
 from .config_dialogs import TrainingServerDialog
 from .runtime_modes import SIM_MODE
 from .constants import (
@@ -36,6 +38,8 @@ from .constants import (
 _WORKSPACE_DIR = WORKSPACE_DIR
 _SRC_DIR = SRC_DIR
 FORCE_STOP_TIMEOUT_MS = 8000
+TRAINING_CONFIG_PATH = Path(__file__).parent / 'runtime' / 'training.yaml'
+TRAINING_START_SCRIPT = Path(__file__).resolve().parents[5] / 'scripts' / 'start_training.sh'
 
 
 class TrainingMixin:
@@ -919,8 +923,16 @@ class TrainingMixin:
 # Method: _start_training_environment_check (lines 4227-4263)
     def _start_training_environment_check(self, server: dict, *, action: str):
         try:
-            spec = TrainingCommandBuilder.build_environment_check(
-                server, self.training_local_environment_edit.text().strip()
+            local_environment = self.training_local_environment_edit.text().strip()
+            spec = self._training_script_spec(
+                {
+                    'action': 'environment_check',
+                    'server': server,
+                    'local_environment': local_environment,
+                },
+                lambda: TrainingCommandBuilder.build_environment_check(
+                    server, local_environment
+                ),
             )
         except (ValueError, OSError) as exc:
             self.training_connection_status.setText('配置无效')
@@ -1017,6 +1029,19 @@ class TrainingMixin:
             pretrained_path=self.training_pretrained_path_edit.text().strip(),
             tokenizer_path=self.training_tokenizer_path_edit.text().strip(),
             dataset_is_remote=self.training_dataset_remote_check.isChecked(),
+        )
+
+
+    def _training_script_spec(self, config: dict, legacy_command_factory) -> CommandSpec:
+        if os.environ.get('MRS_TRAINING_LEGACY_COMMANDS') == '1':
+            return legacy_command_factory()
+        TRAINING_CONFIG_PATH.parent.mkdir(exist_ok=True)
+        with TRAINING_CONFIG_PATH.open('w', encoding='utf-8') as stream:
+            yaml.safe_dump(config, stream, allow_unicode=True, sort_keys=False)
+        return CommandSpec(
+            '/usr/bin/setsid',
+            ('/bin/bash', str(TRAINING_START_SCRIPT), '--config', str(TRAINING_CONFIG_PATH)),
+            working_directory=_WORKSPACE_DIR,
         )
 
 
@@ -1144,9 +1169,18 @@ class TrainingMixin:
             return
         try:
             config = self._training_config()
-            spec = TrainingCommandBuilder.build_upload(
-                server, config.dataset_path, config.dataset_repo_id,
-                dataset_is_remote=config.dataset_is_remote,
+            spec = self._training_script_spec(
+                {
+                    'action': 'upload',
+                    'server': server,
+                    'dataset_path': config.dataset_path,
+                    'dataset_repo_id': config.dataset_repo_id,
+                    'dataset_is_remote': config.dataset_is_remote,
+                },
+                lambda: TrainingCommandBuilder.build_upload(
+                    server, config.dataset_path, config.dataset_repo_id,
+                    dataset_is_remote=config.dataset_is_remote,
+                ),
             )
         except (ValueError, OSError) as exc:
             self.training_log.append(f'[上传数据] {exc}')
@@ -1176,10 +1210,17 @@ class TrainingMixin:
             )
         config = self._training_config()
         try:
-            spec = TrainingCommandBuilder.build_training(
-                server,
-                self.training_local_environment_edit.text().strip(),
-                config,
+            local_environment = self.training_local_environment_edit.text().strip()
+            spec = self._training_script_spec(
+                {
+                    'action': 'train',
+                    'server': server,
+                    'local_environment': local_environment,
+                    'training': asdict(config),
+                },
+                lambda: TrainingCommandBuilder.build_training(
+                    server, local_environment, config
+                ),
             )
         except (ValueError, OSError) as exc:
             self.training_log.append(f'[开始训练] {exc}')
@@ -1275,7 +1316,17 @@ class TrainingMixin:
         if not destination:
             return
         try:
-            spec = TrainingCommandBuilder.build_download(server, output_dir, destination)
+            spec = self._training_script_spec(
+                {
+                    'action': 'download',
+                    'server': server,
+                    'remote_path': output_dir,
+                    'local_destination': destination,
+                },
+                lambda: TrainingCommandBuilder.build_download(
+                    server, output_dir, destination
+                ),
+            )
         except (ValueError, OSError) as exc:
             self.training_log.append(f'[下载模型] {exc}')
             return

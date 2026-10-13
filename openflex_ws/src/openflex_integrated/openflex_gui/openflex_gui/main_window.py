@@ -37,10 +37,10 @@ from PySide6.QtWidgets import (
     QToolButton, QStyle, QStackedWidget, QScrollArea, QSplitter, QButtonGroup,
     QGridLayout, QInputDialog, QLineEdit, QSpinBox, QComboBox, QFileDialog, QMessageBox,
     QDialog, QDialogButtonBox, QFormLayout, QListWidget, QListWidgetItem,
-    QProgressBar, QAbstractSpinBox, QDoubleSpinBox
+    QProgressBar, QAbstractSpinBox, QDoubleSpinBox, QPlainTextEdit
 )
-from PySide6.QtCore import Qt, QProcess, QProcessEnvironment, QSettings, Signal, QObject, QTimer, QSignalBlocker, QRectF
-from PySide6.QtGui import QFont, QColor, QPalette, QTextCursor, QIcon, QImage, QPixmap, QPainter, QPen
+from PySide6.QtCore import Qt, QProcess, QProcessEnvironment, QSettings, Signal, QObject, QTimer, QSignalBlocker, QRectF, QEvent
+from PySide6.QtGui import QFont, QColor, QPalette, QTextCursor, QIcon, QImage, QPixmap, QPainter, QPen, QKeyEvent
 
 from .motor_manager_adapter import MotorManagerAdapter
 from .deployment_runner import DeploymentCommandBuilder, DeploymentRunner, DEPLOYMENT_TASKS
@@ -121,6 +121,29 @@ _CAMERA_CONFIG = CAMERA_CONFIG
 _CAMERA_CONFIG_15FPS = CAMERA_CONFIG_15FPS
 _TACTILE_CONFIG = TACTILE_CONFIG
 _TACTILE_DRIVER_CONFIG = TACTILE_DRIVER_CONFIG
+
+# 采集模式（观测/状态维度）→ schema 模板映射。
+# 动作恒为 22 维（19 关节 + 3 底盘速度）；差异只在观测是否含 6 维 LIO。
+COLLECTION_SCHEMA_DIR = os.path.join(
+    _SRC_DIR, 'openflex_vla', 'config', 'schemas'
+)
+COLLECTION_MODES = (
+    ('no_chassis_lio', '无底盘 LIO（19 维状态 / 22 动作）'),
+    ('chassis_lio', '含底盘 LIO（25 维状态 / 22 动作）'),
+)
+_COLLECTION_MODE_SCHEMAS = {
+    'no_chassis_lio': os.path.join(
+        COLLECTION_SCHEMA_DIR, 'no_chassis_lio_act_vel_base.yaml'
+    ),
+    'chassis_lio': os.path.join(
+        COLLECTION_SCHEMA_DIR, 'chassis_lio_act_vel_base.yaml'
+    ),
+}
+_COLLECTION_MODE_HINT = (
+    '采集模式决定观测/状态维度（动作恒为 22 维：19 关节 + 3 底盘速度）。\n'
+    '· 无底盘 LIO：观测不含 LIO 位姿/速度（19 维）；动作仍含底盘速度，并非不用底盘。\n'
+    '· 含底盘 LIO：观测额外包含 6 维 LIO 位姿/速度（25 维）。'
+)
 
 # ─── 项目路径 ──────────────────────────────────────────────────────
 _SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -499,6 +522,8 @@ class MainWindow(SceneArenaMixin, SensorMixin, MotorMixin, DataCollectionMixin, 
         self._apply_theme()
         # Reapply the desktop-sized window after building the tall scrollable collection page.
         self.resize(1360, 820)
+        self._last_episode_switch_key_at = 0.0
+        QApplication.instance().installEventFilter(self)
 
     # ── UI 构建 ──────────────────────────────────────────────────
     def _build_ui(self):
@@ -1323,6 +1348,10 @@ class MainWindow(SceneArenaMixin, SensorMixin, MotorMixin, DataCollectionMixin, 
                 hasattr(self, 'simulation_rviz_optional_check')
                 and self.simulation_rviz_optional_check.isChecked()
             ),
+            enable_rerun=bool(
+                hasattr(self, 'collection_rerun_check')
+                and self.collection_rerun_check.isChecked()
+            ),
         )
         return replace(
             config,
@@ -1355,12 +1384,55 @@ class MainWindow(SceneArenaMixin, SensorMixin, MotorMixin, DataCollectionMixin, 
             self.single_entry_session_status.setText('仿真未在运行。')
         self._refresh_simulation_task_buttons()
 
+    def eventFilter(self, watched, event):
+        if (
+            event.type() != QEvent.KeyPress
+            or event.key() not in (Qt.Key_Right, Qt.Key_Left)
+            or self.runtime_mode != SIM_MODE
+            or not self._arena_capture_status.get('recording')
+        ):
+            return super().eventFilter(watched, event)
+
+        focus_widget = (
+            watched if isinstance(watched, QWidget) else QApplication.focusWidget()
+        )
+        while isinstance(focus_widget, QWidget):
+            if isinstance(
+                focus_widget,
+                (QLineEdit, QTextEdit, QPlainTextEdit, QAbstractSpinBox),
+            ):
+                return super().eventFilter(watched, event)
+            if isinstance(focus_widget, QComboBox) and focus_widget.isEditable():
+                return super().eventFilter(watched, event)
+            focus_widget = focus_widget.parentWidget()
+
+        if event.isAutoRepeat():
+            return True
+        now = time.monotonic()
+        if now - self._last_episode_switch_key_at < 0.3:
+            return True
+        self._last_episode_switch_key_at = now
+
+        if event.key() == Qt.Key_Right:
+            switch_path = '/api/v1/episode/save'
+            status = '→ 已提交保存并开始下一集'
+        else:
+            switch_path = '/api/v1/episode/discard'
+            status = '← 已提交丢弃并开始重录'
+
+        if not self._post_isaaclab_worker_command(switch_path):
+            return True
+        if not self._on_single_entry_episode_start():
+            return True
+        self.single_entry_episode_status.setText(status)
+        return True
+
     def _on_single_entry_episode_start(self):
         if self.single_entry_teleop_combo.currentData() == 'simulated_vr':
             input_source = 'simulated_vr'
         else:
             input_source = str(self.single_entry_teleop_combo.currentData() or 'keyboard')
-        self._post_isaaclab_worker_command(
+        return self._post_isaaclab_worker_command(
             '/api/v1/episode/start',
             {'metadata': {'input_source': input_source}},
         )
@@ -1379,8 +1451,10 @@ class MainWindow(SceneArenaMixin, SensorMixin, MotorMixin, DataCollectionMixin, 
             self.single_entry_episode_status.setText(
                 f"已提交 {result.get('command', path)}；等待 Worker 执行。"
             )
+            return True
         except (OSError, urllib.error.URLError, json.JSONDecodeError) as exc:
             self.single_entry_episode_status.setText(f'控制请求失败：{exc}')
+            return False
 
     def _poll_isaaclab_worker_status(self):
         if not self.isaaclab_worker_runner.is_running:
@@ -1985,6 +2059,42 @@ class MainWindow(SceneArenaMixin, SensorMixin, MotorMixin, DataCollectionMixin, 
         )
         if path:
             self.edit_data_schema.setText(path)
+
+    def _current_collection_mode(self) -> str | None:
+        combo = getattr(self, 'combo_data_mode', None)
+        if combo is None:
+            combo = getattr(self, 'collection_mode_combo', None)
+        return combo.currentData() if combo is not None else None
+
+    def _on_data_collection_mode_changed(self, mode: str) -> None:
+        """采集模式为准：写 schema 路径，并同步两个模式下拉与 FAST-LIO 勾选。"""
+        schema_path = _COLLECTION_MODE_SCHEMAS.get(mode, '')
+        if schema_path:
+            self.edit_data_schema.setText(schema_path)
+        for attribute in ('combo_data_mode', 'collection_mode_combo'):
+            combo = getattr(self, attribute, None)
+            if combo is None:
+                continue
+            index = combo.findData(mode)
+            if index >= 0 and combo.currentIndex() != index:
+                blocker = QSignalBlocker(combo)
+                combo.setCurrentIndex(index)
+                del blocker
+        control = getattr(self, 'data_source_controls', {}).get('fast_lio')
+        if control is not None:
+            checkbox = control['checkbox']
+            want_lio = mode == 'chassis_lio'
+            if checkbox.isChecked() != want_lio:
+                blocker = QSignalBlocker(checkbox)
+                checkbox.setChecked(want_lio)
+                del blocker
+        self._invalidate_data_preflight()
+
+    def _on_fast_lio_toggled(self, checked: bool) -> None:
+        target = 'chassis_lio' if checked else 'no_chassis_lio'
+        if self._current_collection_mode() == target:
+            return
+        self._on_data_collection_mode_changed(target)
 
     def _on_choose_data_output_dir(self):
         path = QFileDialog.getExistingDirectory(

@@ -3,6 +3,8 @@ from __future__ import annotations
 
 from ..main_window import (
     DATA_COLLECTION_PROFILES,
+    COLLECTION_MODES,
+    _COLLECTION_MODE_HINT,
     QAbstractSpinBox,
     QCheckBox,
     QComboBox,
@@ -65,6 +67,25 @@ def build_real(self) -> QWidget:
     profile_row.addWidget(profile_label)
     profile_row.addWidget(self.combo_data_profile, 1)
     frequency_layout.addLayout(profile_row)
+
+    mode_row = QHBoxLayout()
+    mode_label = QLabel('采集模式')
+    self.combo_data_mode = QComboBox()
+    self.combo_data_mode.setObjectName('dataCollectionMode')
+    for mode_id, mode_text in COLLECTION_MODES:
+        self.combo_data_mode.addItem(mode_text, mode_id)
+    self.combo_data_mode.setCurrentIndex(
+        self.combo_data_mode.findData('chassis_lio')
+    )
+    self.combo_data_mode.setToolTip(_COLLECTION_MODE_HINT)
+    self.combo_data_mode.currentIndexChanged.connect(
+        lambda _index: self._on_data_collection_mode_changed(
+            self.combo_data_mode.currentData()
+        )
+    )
+    mode_row.addWidget(mode_label)
+    mode_row.addWidget(self.combo_data_mode, 1)
+    frequency_layout.addLayout(mode_row)
     config_layout.addWidget(frequency_card)
 
     source_card = QFrame()
@@ -452,6 +473,7 @@ def build_real(self) -> QWidget:
     self.chk_data_lidar = self.data_source_controls['lidar']['checkbox']
     self.chk_data_fast_lio = self.data_source_controls['fast_lio']['checkbox']
     self.chk_data_tactile = self.data_source_controls['tactile_l_l_inner']['checkbox']
+    self.chk_data_fast_lio.toggled.connect(self._on_fast_lio_toggled)
     self._update_data_output_preview()
     self.spin_data_episodes.valueChanged.connect(self._reset_data_collection_progress)
     for edit in (self.edit_data_schema, self.edit_data_camera, self.edit_data_repo, self.edit_data_task, self.edit_data_output_dir):

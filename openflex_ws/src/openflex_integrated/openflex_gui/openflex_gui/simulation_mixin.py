@@ -12,7 +12,7 @@ import re
 import signal
 import subprocess
 import time
-from dataclasses import replace
+from dataclasses import asdict, replace
 from pathlib import Path, PurePosixPath
 
 import yaml
@@ -50,6 +50,8 @@ _WORKSPACE_DIR = WORKSPACE_DIR
 SIMULATION_BACKEND_SETTING_KEY = 'simulation/backend'
 GPU_QUERY_TIMEOUT_MS = 5000
 COMBINED_VR_START_DELAY_MS = 4000
+INFERENCE_CONFIG_PATH = Path(__file__).parent / 'runtime' / 'inference.yaml'
+INFERENCE_START_SCRIPT = Path(__file__).resolve().parents[5] / 'scripts' / 'start_inference.sh'
 _SIMULATION_RECORDER_PID_RE = re.compile(
     r"\bkill\s+-SIGUSR1\s+([1-9][0-9]{0,6})(?=\D|$)"
 )
@@ -2278,6 +2280,7 @@ class SimulationMixin:
     def _set_simulation_record_settings_enabled(self, enabled: bool) -> None:
         controls = (
             'collection_format_combo',
+            'collection_mode_combo',
             'simulation_target_combo',
             'collection_storage_path_edit',
             'collection_storage_browse_button',
@@ -2793,6 +2796,18 @@ class SimulationMixin:
                 card.setEnabled(enabled)
 
 
+    def _inference_script_command(self, config: dict, legacy_command_factory):
+        if os.environ.get('MRS_INFERENCE_LEGACY_COMMANDS') == '1':
+            return legacy_command_factory()
+        INFERENCE_CONFIG_PATH.parent.mkdir(exist_ok=True)
+        with INFERENCE_CONFIG_PATH.open('w', encoding='utf-8') as stream:
+            yaml.safe_dump(config, stream, allow_unicode=True, sort_keys=False)
+        return IsaacSimCommand(
+            '/usr/bin/setsid',
+            ['--wait', '/bin/bash', str(INFERENCE_START_SCRIPT), '--config', str(INFERENCE_CONFIG_PATH)],
+        )
+
+
 
     def _on_start_simulation_inference(self):
         simulation_mode = self.runtime_mode == 'sim'
@@ -2812,17 +2827,32 @@ class SimulationMixin:
                 remote = not bool(target.get('local', True))
                 checkpoint = self._inference_selected_model_path
                 result_path = self.arena_inference_result_edit.text().strip()
-                command = ArenaEvaluationCommandBuilder.build(
-                    arena_root=self.arena_control_panel.repo_root,
-                    python_path=self.arena_control_panel.python_path,
-                    task_id=task_id,
-                    checkpoint=checkpoint,
-                    episodes=self.inference_episodes_spin.value(),
-                    seed_start=self.arena_inference_seed_start_spin.value(),
-                    result_path=result_path,
-                    device=self.sim_gpu_combo.currentText().split('·', 1)[0].strip()
+                arena_config = {
+                    'action': 'arena_evaluation',
+                    'arena_root': self.arena_control_panel.repo_root,
+                    'python_path': self.arena_control_panel.python_path,
+                    'task_id': task_id,
+                    'checkpoint': checkpoint,
+                    'episodes': self.inference_episodes_spin.value(),
+                    'seed_start': self.arena_inference_seed_start_spin.value(),
+                    'result_path': result_path,
+                    'device': self.sim_gpu_combo.currentText().split('·', 1)[0].strip()
                     if self.sim_gpu_combo.currentData() is not None else 'cuda:0',
-                    remote_profile=target if remote else None,
+                    'remote_profile': target if remote else None,
+                }
+                command = self._inference_script_command(
+                    arena_config,
+                    lambda: ArenaEvaluationCommandBuilder.build(
+                        arena_root=arena_config['arena_root'],
+                        python_path=arena_config['python_path'],
+                        task_id=task_id,
+                        checkpoint=checkpoint,
+                        episodes=arena_config['episodes'],
+                        seed_start=arena_config['seed_start'],
+                        result_path=result_path,
+                        device=arena_config['device'],
+                        remote_profile=arena_config['remote_profile'],
+                    ),
                 )
                 self._reset_inference_progress()
                 self._inference_paused = False
@@ -2906,19 +2936,32 @@ class SimulationMixin:
                 'save_data': self.inference_save_checkbox.isChecked(),
                 'run_name': self.inference_name_edit.text(),
             }
-            if simulation_mode:
-                command = SimulationTaskCommandBuilder.build_inference(
-                    config, **inference_args
+            builder_config = (
+                config if simulation_mode else replace(
+                    config,
+                    simulation=replace(config.simulation, repo_root=_WORKSPACE_DIR),
                 )
-            else:
-                command = SimulationTaskCommandBuilder.build_real_inference(
-                    replace(
-                        config,
-                        simulation=replace(config.simulation, repo_root=_WORKSPACE_DIR),
-                    ),
+            )
+            inference_config = {
+                'action': 'simulation_inference' if simulation_mode else 'real_inference',
+                'task_config': asdict(builder_config),
+                'inference': {
+                    **inference_args,
+                    **({} if simulation_mode else {
+                        'prepared_config_path': requirements['plan_path'],
+                    }),
+                },
+            }
+            command = self._inference_script_command(
+                inference_config,
+                lambda: SimulationTaskCommandBuilder.build_inference(
+                    builder_config, **inference_args
+                ) if simulation_mode else SimulationTaskCommandBuilder.build_real_inference(
+                    builder_config,
                     **inference_args,
                     prepared_config_path=requirements['plan_path'],
-                )
+                ),
+            )
             self._reset_inference_progress()
             self._inference_paused = False
             self._set_simulation_inference_config_enabled(False)

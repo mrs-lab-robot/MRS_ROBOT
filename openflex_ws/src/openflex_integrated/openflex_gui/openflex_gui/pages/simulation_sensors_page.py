@@ -432,7 +432,7 @@ def build(self) -> QWidget:
         '柔电触觉',
         'simulationTactileStatus',
         status_text='● 未配置',
-        checked=True,
+        checked=False,
     )
     tactile_row_layout = tactile_row.layout()
     if tactile_row_layout is not None:

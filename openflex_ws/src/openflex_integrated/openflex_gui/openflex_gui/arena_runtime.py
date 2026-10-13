@@ -2,8 +2,14 @@
 
 import os
 from pathlib import Path, PurePosixPath
+from types import SimpleNamespace
 
-from .arena_teleop import ArenaTeleopCommandBuilder
+import yaml
+
+
+REPO_ROOT = Path(__file__).resolve().parents[5]
+ARENA_START_SCRIPT = REPO_ROOT / "scripts" / "start_sim.sh"
+RUN_CONFIG_PATH = Path(__file__).parent / "runtime" / "run.yaml"
 
 
 class ArenaRuntimeController:
@@ -116,7 +122,7 @@ class ArenaRuntimeController:
         if self._kit_runner.is_running or self._ros_runner.is_running:
             self._log('[Arena] 已有 Arena 或 VR ROS 桥在运行。')
             return
-        self.start_kit(synthetic_vr=synthetic_vr)
+        self.start_kit(synthetic_vr=synthetic_vr, script_mode=True)
         if enable_vr_udp and self._kit_runner.is_running:
             self.start_ros()
 
@@ -134,7 +140,9 @@ class ArenaRuntimeController:
             self._settings.sync()
         return path
 
-    def start_kit(self, *, synthetic_vr: bool | None = None) -> None:
+    def start_kit(
+        self, *, synthetic_vr: bool | None = None, script_mode: bool = False
+    ) -> None:
         try:
             arena_root = self.repo_root()
             python_path = self.python_path()
@@ -193,70 +201,93 @@ class ArenaRuntimeController:
             record_dir = (
                 self._record_dir_getter() if self._record_dir_getter is not None else None
             )
-            command = ArenaTeleopCommandBuilder.build_arena_capture(
-                arena_root,
-                python_path=python_path,
-                task_yaml_path=task_yaml_path,
-                scene_yaml_path=scene_yaml_path,
-                enable_cameras=(
+            run_config = {
+                "arena_root": arena_root,
+                "python_path": python_path,
+                "task_yaml_path": task_yaml_path,
+                "scene_yaml_path": scene_yaml_path,
+                "task_id": task_id,
+                "scene_id": scene_id,
+                "enable_cameras": (
                     bool(self._enable_cameras_getter())
-                    if self._enable_cameras_getter is not None
-                    else False
+                    if self._enable_cameras_getter is not None else False
                 ),
-                synthetic_vr=(
+                "synthetic_vr": (
                     bool(self._synthetic_vr_getter())
                     if synthetic_vr is None and self._synthetic_vr_getter is not None
                     else True if synthetic_vr is None else bool(synthetic_vr)
                 ),
-                record_image_hz=(
+                "record_image_hz": (
                     float(self._record_image_hz_getter())
-                    if self._record_image_hz_getter is not None
-                    else 15.0
+                    if self._record_image_hz_getter is not None else 15.0
                 ),
-                headless=(
+                "headless": (
                     bool(self._headless_getter())
                     if self._headless_getter is not None else False
                 ),
-                enable_webrtc=(
+                "enable_webrtc": (
                     bool(self._webrtc_getter())
                     if self._webrtc_getter is not None else False
                 ),
-                render_hz=(
+                "render_hz": (
                     int(self._render_hz_getter())
                     if self._render_hz_getter is not None else 30
                 ),
-                physics_hz=(
+                "physics_hz": (
                     int(self._physics_hz_getter())
                     if self._physics_hz_getter is not None else 120
                 ),
-                record_dir=str(record_dir).strip() if record_dir else None,
-                arena_client_address=(
+                "record_dir": str(record_dir).strip() if record_dir else None,
+                "arena_client_address": (
                     str(self._client_address_getter()).strip()
                     if self._client_address_getter is not None else ''
                 ),
-                remote_profile=remote_profile,
-                reset_randomization=(
+                "remote_profile": remote_profile,
+                "reset_randomization": (
                     self._reset_randomization_getter()
                     if self._reset_randomization_getter is not None else {}
                 ),
-                task_id=task_id,
-                scene_id=scene_id,
-                random_seed=(
-                    int(random_seed) if random_seed is not None else None
-                ),
-                episodes=(
+                "random_seed": int(random_seed) if random_seed is not None else None,
+                "episodes": (
                     int(self._episodes_getter())
                     if self._episodes_getter is not None else 1
                 ),
-                session_metadata_path=(
+                "session_metadata_path": (
                     str(self._session_metadata_path_getter()).strip()
                     if self._session_metadata_path_getter is not None else None
                 ),
-            )
-            if remote_profile:
-                self._kit_runner.start_remote(command)
+            }
+            if script_mode:
+                RUN_CONFIG_PATH.parent.mkdir(exist_ok=True)
+                with RUN_CONFIG_PATH.open('w', encoding='utf-8') as stream:
+                    yaml.safe_dump(run_config, stream, allow_unicode=True, sort_keys=False)
+                command = SimpleNamespace(
+                    program="bash",
+                    arguments=[str(ARENA_START_SCRIPT), "--config", str(RUN_CONFIG_PATH)],
+                )
+                self._kit_runner.start_local(command, str(REPO_ROOT))
             else:
-                self._kit_runner.start_local(command, arena_root)
+                from .arena_teleop import ArenaTeleopCommandBuilder
+
+                command = ArenaTeleopCommandBuilder.build_arena_capture(
+                    arena_root,
+                    python_path=python_path,
+                    **{
+                        key: run_config[key]
+                        for key in (
+                            "task_yaml_path", "scene_yaml_path", "enable_cameras",
+                            "synthetic_vr", "record_image_hz", "headless",
+                            "enable_webrtc", "render_hz", "physics_hz", "record_dir",
+                            "arena_client_address", "remote_profile", "reset_randomization",
+                            "task_id", "scene_id", "random_seed", "episodes",
+                            "session_metadata_path",
+                        )
+                    },
+                )
+                if remote_profile:
+                    self._kit_runner.start_remote(command)
+                else:
+                    self._kit_runner.start_local(command, arena_root)
         except (ValueError, RuntimeError, OSError) as exc:
             if self._runtime_state_changed is not None:
                 self._runtime_state_changed("kit", "error")
@@ -295,6 +326,8 @@ class ArenaRuntimeController:
             )
             if remote and not local_bind_host:
                 raise ValueError('远端 Arena 控制需要在机器配置中填写本机 UDP 回连地址')
+            from .arena_teleop import ArenaTeleopCommandBuilder
+
             command = ArenaTeleopCommandBuilder.build_ros_bridge(
                 arena_root,
                 openflex_setup,

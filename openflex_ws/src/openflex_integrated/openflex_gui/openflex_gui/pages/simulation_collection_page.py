@@ -5,6 +5,8 @@ from PySide6.QtCore import QSignalBlocker
 
 from ..main_window import (
     DATA_COLLECTION_PROFILES,
+    COLLECTION_MODES,
+    _COLLECTION_MODE_HINT,
     QAbstractSpinBox,
     QCheckBox,
     QComboBox,
@@ -215,6 +217,23 @@ def build_simulation(self) -> QWidget:
         self.arena_control_panel.episode_count_spin.valueChanged.connect(
             _sync_rounds_from_arena
         )
+
+    # 采集方式（观测维度）：与真机页 combo_data_mode 双向同步，写入共享 schema
+    form.addWidget(QLabel('采集方式'), 5, 0)
+    self.collection_mode_combo = QComboBox()
+    self.collection_mode_combo.setObjectName('collectionMode')
+    for mode_id, mode_text in COLLECTION_MODES:
+        self.collection_mode_combo.addItem(mode_text, mode_id)
+    self.collection_mode_combo.setCurrentIndex(
+        self.collection_mode_combo.findData('chassis_lio')
+    )
+    self.collection_mode_combo.setToolTip(_COLLECTION_MODE_HINT)
+    self.collection_mode_combo.currentIndexChanged.connect(
+        lambda _index: self._on_data_collection_mode_changed(
+            self.collection_mode_combo.currentData()
+        )
+    )
+    form.addWidget(self.collection_mode_combo, 5, 1, 1, 3)
 
     config_layout.addLayout(form)
     self.collection_format_destination_hint = QLabel()
