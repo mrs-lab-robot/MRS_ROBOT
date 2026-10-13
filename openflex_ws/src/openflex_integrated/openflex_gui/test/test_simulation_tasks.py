@@ -74,7 +74,7 @@ class SimulationTaskCommandBuilderTest(unittest.TestCase):
 
     def test_arena_capture_command_uses_existing_kit_episode_panel(self):
         command = ArenaTeleopCommandBuilder.build_arena_capture(
-            "/workspace/MRS_ROBOT_arena", device="cuda:0"
+            "/workspace/MRS_ROBOT_arena", device="cuda:0", enable_cameras=True
         )
 
         self.assertEqual(command.program, "/usr/bin/setsid")
@@ -84,6 +84,7 @@ class SimulationTaskCommandBuilderTest(unittest.TestCase):
         self.assertIn("--control-host 127.0.0.1 --control-port 24105", command.arguments[-1])
         self.assertIn("--record-image-hz 15", command.arguments[-1])
         self.assertIn("--synthetic-vr", command.arguments[-1])
+        self.assertIn("--enable_cameras", command.arguments[-1])
         self.assertNotIn("gui_launcher", command.arguments[-1])
 
     def test_arena_capture_command_can_select_external_vr_without_synthetic_input(self):
@@ -92,13 +93,6 @@ class SimulationTaskCommandBuilderTest(unittest.TestCase):
         )
 
         self.assertNotIn("--synthetic-vr", command.arguments[-1])
-
-    def test_arena_capture_command_can_enable_camera_streaming(self):
-        command = ArenaTeleopCommandBuilder.build_arena_capture(
-            "/workspace/MRS_ROBOT_arena", enable_cameras=True
-        )
-
-        self.assertIn("--enable_cameras", command.arguments[-1])
 
     def test_remote_arena_capture_applies_shared_runtime_options_and_private_udp_routes(self):
         command = ArenaTeleopCommandBuilder.build_arena_capture(
@@ -565,18 +559,13 @@ class SimulationTaskCommandBuilderTest(unittest.TestCase):
     def test_live_topic_probe_is_bounded_and_checks_topics_in_small_parallel_batches(self):
         script = "\n".join(SimulationTaskCommandBuilder._live_topic_checks((
             "/joint_states", "/pico_left_controller/pose", "/cmd_vel",
+            "/cam_head/color/image", "/cam_left/color/image",
         )))
 
         self.assertIn("xargs -P 4 -n 1 sh -c", script)
         self.assertIn('timeout 8s ros2 topic echo --once "$0"', script)
         self.assertIn('MISSING_LIVE_STREAMS="$(printf', script)
-
-    def test_live_topic_probe_allows_slow_simulated_camera_streams_to_warm_up(self):
-        script = "\n".join(SimulationTaskCommandBuilder._live_topic_checks((
-            "/cam_head/color/image", "/cam_left/color/image",
-        )))
-
-        self.assertIn('timeout 8s ros2 topic echo --once "$0"', script)
+        self.assertIn("/cam_head/color/image", script)
 
     def test_record_preflight_remote_script_has_valid_bash_syntax(self):
         command = SimulationTaskCommandBuilder.build_record_preflight(

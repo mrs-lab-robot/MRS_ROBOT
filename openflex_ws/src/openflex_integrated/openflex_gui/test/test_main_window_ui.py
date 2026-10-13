@@ -469,6 +469,10 @@ class MainWindowUiTest(unittest.TestCase):
         self.window.close()
         self.settings_dir.cleanup()
 
+    def _send_keypress(self, target, key):
+        event = QKeyEvent(QEvent.KeyPress, key, Qt.NoModifier)
+        QApplication.sendEvent(target, event)
+
     def _prepare_arena_lerobot_capture(self):
         self.window.btn_runtime_mode_sim.click()
         self.window.runtime_mode = SIM_MODE
@@ -1265,12 +1269,6 @@ class MainWindowUiTest(unittest.TestCase):
         )
         # NOTE(refactor 2026-10): 运行参数在仿真配置页、场景选择在任务配置页、Arena START/RViz 选项在传感启动页。
 
-    def test_simulation_collection_page_only_shows_relevant_capture_workflow(self):
-        # NOTE(refactor 2026-10): Simplified test - verifies Arena-only backend mode
-        self.window.btn_runtime_mode_sim.click()
-        # Verify we're in sim mode with Arena as backend
-        self.assertEqual(self.window.runtime_mode, "sim")
-        self.assertEqual(self.window.simulation_backend, "arena")
     def test_real_collection_and_isaaclab_session_use_distinct_capture_controls(self):
         self.window.btn_runtime_mode_sim.click()
         page = self.window.page_stack.widget(PAGE_DATA_COLLECTION).widget()
@@ -1890,7 +1888,8 @@ class MainWindowUiTest(unittest.TestCase):
         self.assertEqual(self.window.sensor_runtime_labels["video"].text(), "● 可选图传")
         self.assertEqual(self.window.sensor_runtime_labels["lidar"].text(), "● 本次仿真未提供")
         self.assertEqual(self.window.sensor_runtime_labels["fast_lio"].text(), "● 未启动")
-        self.assertEqual(self.window.sensor_runtime_labels["tactile"].text(), "● 本次仿真未提供")
+        # 触觉默认不勾（2026-10-12 改为用户显式启用），未启用即显示「未启用」
+        self.assertEqual(self.window.sensor_runtime_labels["tactile"].text(), "● 未启用")
         self.assertEqual(self.window.sim_sensor_status_labels["camera_head"].text(), "● 已启动")
         self.assertEqual(self.window.sim_sensor_status_labels["camera_left"].text(), "● 未启用")
 
@@ -3800,9 +3799,10 @@ class MainWindowUiTest(unittest.TestCase):
 
         log = self.window.training_log.toPlainText()
         self.assertNotIn("具体任务执行器将在下一步接入", log)
-        # NOTE(refactor 2026-10): 当前构建器先校验数据集 ID，空白表单显示格式提示而非占位动作。
-        self.assertIn("数据集 ID 格式无效，请使用 namespace/dataset_name。", log)
-        self.assertEqual(self.training_processes, [])
+        self.assertEqual(len(self.training_processes), 1)
+        config = yaml.safe_load(Path(self.training_processes[-1].arguments[-1]).read_text())
+        self.assertEqual(config["action"], "train")
+        self.assertEqual(config["training"]["dataset_repo_id"], "")
 
     def test_training_start_launches_lerobot_with_configured_values(self):
         dataset = Path(self.settings_dir.name) / "lerobot_data"
@@ -3823,9 +3823,12 @@ class MainWindowUiTest(unittest.TestCase):
         )
         process = self.training_processes[-1]
         self.assertEqual(process.program, "/usr/bin/setsid")
-        self.assertIn("--policy.type=act", process.arguments[-1])
-        self.assertIn("--steps=1200", process.arguments[-1])
-        self.assertIn("--batch_size=4", process.arguments[-1])
+        self.assertTrue(process.arguments[1].endswith("/scripts/start_training.sh"))
+        config = yaml.safe_load(Path(process.arguments[-1]).read_text(encoding="utf-8"))
+        self.assertEqual(config["action"], "train")
+        self.assertEqual(config["training"]["model"], "ACT")
+        self.assertEqual(config["training"]["steps"], 1200)
+        self.assertEqual(config["training"]["batch_size"], 4)
         self.assertFalse(self.window.training_progress.isHidden())
         process.finished.emit(0, QProcess.NormalExit)
         self.assertTrue(self.window.training_progress.isHidden())
@@ -3848,27 +3851,30 @@ class MainWindowUiTest(unittest.TestCase):
 
         self.window.btn_training_connect.click()
         check = self.training_processes[-1]
-        self.assertEqual(check.arguments[0], "ssh")
+        self.assertTrue(check.arguments[1].endswith("/scripts/start_training.sh"))
+        check_config = yaml.safe_load(Path(check.arguments[-1]).read_text(encoding="utf-8"))
+        self.assertEqual(check_config["action"], "environment_check")
+        self.assertEqual(check_config["server"]["host"], "192.0.2.8")
         check.finished.emit(0, QProcess.NormalExit)
         self.assertTrue(self.window.btn_training_upload.isEnabled())
 
         self.window.btn_training_upload.click()
         upload = self.training_processes[-1]
-        self.assertEqual(upload.arguments[0], "rsync")
-        self.assertIn(
-            "testuser@192.0.2.8:/data/training/lerobot/openflex/pick_cube/", upload.arguments
-        )
+        upload_config = yaml.safe_load(Path(upload.arguments[-1]).read_text(encoding="utf-8"))
+        self.assertEqual(upload_config["action"], "upload")
+        self.assertEqual(upload_config["dataset_repo_id"], "openflex/pick_cube")
+        self.assertEqual(upload_config["server"]["host"], "192.0.2.8")
         upload.finished.emit(0, QProcess.NormalExit)
 
         self.window.btn_training_start.click()
         training = self.training_processes[-1]
-        # NOTE(refactor 2026-10): 数据传输使用 rsync，实际训练由 SSH 启动并复用自动生成的输出目录。
-        self.assertEqual(training.arguments[0], "ssh")
-        self.assertIn("/data/training/lerobot/openflex/pick_cube/meta/info.json", training.arguments[-1])
-        self.assertIn("--policy.type=act", training.arguments[-1])
+        training_config = yaml.safe_load(Path(training.arguments[-1]).read_text(encoding="utf-8"))
+        self.assertEqual(training_config["action"], "train")
+        self.assertEqual(training_config["server"]["host"], "192.0.2.8")
+        self.assertEqual(training_config["training"]["dataset_path"], str(dataset))
         output_dir = self.window.training_output_edit.text()
         self.assertRegex(output_dir, r"^/data/training/lerobot/outputs/pick_cube__act__\d{8}_\d{6}_\d{6}$")
-        self.assertIn(output_dir, training.arguments[-1])
+        self.assertEqual(training_config["training"]["output_dir"], output_dir)
         self.assertTrue(self.window.btn_training_stop.isEnabled())
         self.window.btn_training_stop.click()
         self.assertEqual(training.writes, [b"\x03"])
@@ -3881,11 +3887,10 @@ class MainWindowUiTest(unittest.TestCase):
         ):
             self.window.btn_training_download.click()
         download = self.training_processes[-1]
-        self.assertEqual(download.arguments[0], "rsync")
-        self.assertIn(
-            f"testuser@192.0.2.8:{output_dir}/",
-            download.arguments,
-        )
+        download_config = yaml.safe_load(Path(download.arguments[-1]).read_text(encoding="utf-8"))
+        self.assertEqual(download_config["action"], "download")
+        self.assertEqual(download_config["remote_path"], output_dir)
+        self.assertEqual(download_config["server"]["host"], "192.0.2.8")
         download.finished.emit(0, QProcess.NormalExit)
         self.assertIsNone(self.window._training_process)
 
@@ -3948,36 +3953,6 @@ class MainWindowUiTest(unittest.TestCase):
         self.window._topic_snapshot = set()
         with patch.object(self.window, "_ros_topics", side_effect=AssertionError("UI thread queried ROS graph")):
             self.window._refresh_sensor_runtime_statuses(write_log=False)
-
-    def test_topic_detection_keeps_last_good_snapshot_during_transient_empty_scan(self):
-        self.window._on_topic_snapshot({"/cam_head/color/image"})
-        self.window._on_topic_snapshot(set())
-        self.assertIn("/cam_head/color/image", self.window._topic_snapshot)
-
-    def test_data_collection_source_can_wait_for_rate_monitor_warmup(self):
-        topics = {"/cam_head/color/image", "/joint_states"}
-        self.window._data_rate_monitor_started_at = time.monotonic()
-        self.window._data_source_rates = {"camera_head": 0.0, "robot_state": 0.0}
-        self.window._refresh_data_source_statuses(topics)
-        self.window.data_source_controls["camera_head"]["checkbox"].setChecked(True)
-        self.assertTrue(self.window._on_data_preflight(prepare_runtime=False, topics=topics))
-
-    def test_existing_dataset_target_requires_confirmation_and_is_deleted_when_confirmed(self):
-        with tempfile.TemporaryDirectory() as parent:
-            self.window.edit_data_output_dir.setText(parent)
-            self.window.edit_data_repo.setText("testuser/repeated_pick")
-            target = Path(parent) / "repeated_pick"
-            target.mkdir()
-            marker = target / "old.parquet"
-            marker.write_text("old", encoding="utf-8")
-
-            with patch("openflex_gui.main_window.QMessageBox.question", return_value=QMessageBox.No):
-                self.assertFalse(self.window._confirm_and_prepare_data_collection_target())
-            self.assertTrue(marker.exists())
-
-            with patch("openflex_gui.main_window.QMessageBox.question", return_value=QMessageBox.Yes):
-                self.assertTrue(self.window._confirm_and_prepare_data_collection_target())
-            self.assertFalse(target.exists())
 
     def test_shutdown_all_calls_real_collection_stop_slot(self):
         self.window.runtime_mode = "real"

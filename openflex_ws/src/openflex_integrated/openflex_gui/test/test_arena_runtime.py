@@ -3,8 +3,13 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
+
+import yaml
 
 from openflex_gui.arena_runtime import ArenaRuntimeController
+
+REPO_ROOT = Path(__file__).resolve().parents[5]
 
 
 class Settings:
@@ -56,6 +61,52 @@ class Signal:
 
 
 class ArenaRuntimeControllerTest(unittest.TestCase):
+    def test_start_all_serializes_arena_options_and_runs_start_script(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir) / "arena"
+            (root / "scripts").mkdir(parents=True)
+            (root / "scripts/teleop_vr_openflex.py").touch()
+            python_path = Path(temp_dir) / "arena-python"
+            python_path.touch()
+            python_path.chmod(0o755)
+            config_path = Path(temp_dir) / "run.yaml"
+            runner = Runner()
+            controller = ArenaRuntimeController(
+                repo_path_getter=lambda: str(root),
+                python_path_getter=lambda: str(python_path),
+                settings=Settings(), kit_runner=runner, ros_runner=Runner(),
+                openflex_setup_path="/openflex/install/setup.bash",
+                ros_setup_getter=lambda: "/opt/ros/humble/setup.bash",
+                ros_domain_id_getter=lambda: 49,
+                task_id_getter=lambda: "openflex_dual_arm_box_transport",
+                random_seed_getter=lambda: 17,
+                episodes_getter=lambda: 4,
+                enable_cameras_getter=lambda: True,
+                headless_getter=lambda: True,
+                render_hz_getter=lambda: 45,
+                physics_hz_getter=lambda: 90,
+                record_dir_getter=lambda: str(Path(temp_dir) / "episodes"),
+                log=lambda _message: None, refresh_buttons=lambda: None,
+            )
+
+            with patch("openflex_gui.arena_runtime.RUN_CONFIG_PATH", config_path, create=True):
+                controller.start_all()
+
+            command, working_directory = runner.starts[0]
+            config = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+
+        self.assertEqual(command.program, "bash")
+        self.assertEqual(Path(command.arguments[0]).name, "start_sim.sh")
+        self.assertEqual(working_directory, str(REPO_ROOT))
+        self.assertEqual(config["arena_root"], str(root))
+        self.assertEqual(config["python_path"], str(python_path))
+        self.assertEqual(config["task_id"], "openflex_dual_arm_box_transport")
+        self.assertEqual(config["random_seed"], 17)
+        self.assertEqual(config["episodes"], 4)
+        self.assertEqual(config["enable_cameras"], True)
+        self.assertEqual(config["render_hz"], 45)
+        self.assertEqual(config["physics_hz"], 90)
+
     def test_remote_paths_are_validated_as_target_paths_without_local_tilde_expansion(self):
         profile = {"local": False, "host": "192.0.2.20", "user": "robot", "port": 22}
         controller = ArenaRuntimeController(

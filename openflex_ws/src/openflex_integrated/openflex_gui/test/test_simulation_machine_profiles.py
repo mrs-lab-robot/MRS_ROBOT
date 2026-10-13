@@ -217,6 +217,58 @@ class SimulationMachineProfileStoreTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "broken.yaml"):
                 load_simulation_profiles(directory)
 
+    def test_legacy_arena_paths_are_migrated_to_single_entry_names(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            directory = Path(temp_dir)
+            self._write_profile(
+                directory,
+                {
+                    "id": "local",
+                    "name": "Local",
+                    "local": True,
+                    "repo_root": "/workspace/sim",
+                    "arena_python_path": "/workspace/sim/.venv/bin/python",
+                    "arena_client_address": "198.51.100.81",
+                    "arena_hdf5_root": "/data/episodes",
+                    "dataset_root": "/data/lerobot",
+                },
+            )
+
+            profile = load_simulation_profiles(directory)["local"]
+
+        self.assertEqual(profile["isaac_lab_python"], "/workspace/sim/.venv/bin/python")
+        self.assertEqual(profile["sim_client_address"], "198.51.100.81")
+        self.assertEqual(profile["episode_root"], "/data/episodes")
+
+    def test_saved_profile_persists_single_entry_paths(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            directory = Path(temp_dir)
+            self._write_profile(
+                directory,
+                {"id": "local", "name": "Local", "local": True},
+            )
+            store = SimulationMachineProfileStore(directory)
+            store.save(
+                {
+                    "id": "local",
+                    "name": "Local",
+                    "local": True,
+                    "isaac_lab_python": "/sim/python",
+                    "episode_root": "/data/episodes",
+                    "sim_client_address": "127.0.0.1",
+                    "control_hz": 20,
+                    "gpu_id": 2,
+                }
+            )
+
+            profile = load_simulation_profiles(directory)["local"]
+
+        self.assertEqual(profile["isaac_lab_python"], "/sim/python")
+        self.assertEqual(profile["episode_root"], "/data/episodes")
+        self.assertEqual(profile["sim_client_address"], "127.0.0.1")
+        self.assertEqual(profile["control_hz"], 20)
+        self.assertEqual(profile["gpu_id"], 2)
+
 
 if __name__ == "__main__":
     unittest.main()

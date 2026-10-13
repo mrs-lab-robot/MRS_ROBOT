@@ -273,7 +273,6 @@ class IsaacSimWorkflowTest(unittest.TestCase):
 
     def test_localization_launch_rejects_unknown_mode(self):
         build_localization = getattr(IsaacSimCommandBuilder, "build_localization", None)
-        self.assertTrue(callable(build_localization), "simulation localization command builder is missing")
         with self.assertRaisesRegex(ValueError, "navigation 或 mapping"):
             build_localization(self.config(), "slam")
 

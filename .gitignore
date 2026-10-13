@@ -48,3 +48,6 @@ __pycache__/
 
 # Hermes agent 工作目录（plans/tasks/logs 均不入仓）
 /.hermes/
+
+# VLA runtime cache (lerobot py310 runtime)
+/openflex_ws/src/openflex_vla/.cache/
