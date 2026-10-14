@@ -28,7 +28,7 @@ from .constants import (
     SIMULATION_BACKENDS, ARENA_BACKEND, SENSOR_CAMERA_PROFILES,
 )
 from .runtime_modes import SIM_MODE
-from .arena_teleop import ArenaTeleopCommandBuilder
+from .arena_teleop import ArenaTeleopCommandBuilder, ENV_DOCTOR_LINE_PREFIX
 from .arena_dataset_export import ArenaDatasetExportCommandBuilder
 from .simulation_machine_profiles import ros_environment_source_command
 from .deployment_runner import DEPLOYMENT_TASKS
@@ -67,6 +67,7 @@ class SceneArenaMixin:
         if self.arena_preflight_runner.is_running:
             return
         self._arena_preflight_passed = False
+        self._arena_env_doctor_results = {}
         self.btn_simulation_preflight.setEnabled(False)
         self.btn_simulation_start.setEnabled(False)
         self.simulation_status_label.setText('Arena 环境检查中')
@@ -80,6 +81,7 @@ class SceneArenaMixin:
                 arena_root=self.simulation_machine_config_dialog.arena_repo_edit.text().strip(),
                 python_path=self.simulation_machine_config_dialog.arena_python_edit.text().strip(),
                 remote_profile=target if remote else None,
+                env_doctor=self._arena_env_doctor_spec(target),
             )
             if remote:
                 self.arena_preflight_runner.start_remote(command)
@@ -108,17 +110,33 @@ class SceneArenaMixin:
     def _on_arena_preflight_finished(self, code: int) -> None:
         self._arena_preflight_passed = code == 0
         self.btn_simulation_preflight.setEnabled(True)
-        self.simulation_status_label.setText(
-            'Arena 环境就绪' if code == 0 else 'Arena 检查失败 · 查看日志'
-        )
-        self.simulation_connection_status.setText(
-            '已连接 · Arena 环境检查通过'
-            if code == 0 else f'Arena 检查失败（退出码 {code}）· 查看日志'
-        )
-        self._append_simulation_log(
-            'Arena 远端运行环境检查通过。'
-            if code == 0 else f'Arena 运行环境检查失败（退出码 {code}）。'
-        )
+        results = dict(getattr(self, '_arena_env_doctor_results', {}) or {})
+        self._arena_env_doctor_results = {}
+        healthy, summary, missing = self._arena_env_doctor_summary(results)
+        if code == 0:
+            self.simulation_status_label.setText('Arena 环境就绪')
+            if not results:
+                self.simulation_connection_status.setText('已连接 · Arena 环境检查通过')
+                self._append_simulation_log('Arena 远端运行环境检查通过。')
+            elif healthy:
+                self.simulation_connection_status.setText(f'已连接 · 环境✅ ({summary})')
+                self._append_simulation_log(f'Arena 运行环境检查通过 · {summary}')
+            else:
+                self.simulation_connection_status.setText(
+                    '已连接 · 环境⚠️ 缺:' + ' / '.join(missing)
+                )
+                self._append_simulation_log(
+                    'Arena 运行环境检查通过（启动不受影响）· 缺:' + ' / '.join(missing)
+                )
+        else:
+            self.simulation_status_label.setText('Arena 检查失败 · 查看日志')
+            failure_text = f'Arena 检查失败（退出码 {code}）· 查看日志'
+            if results and missing:
+                failure_text += ' · 环境⚠️ 缺:' + ' / '.join(missing)
+            self.simulation_connection_status.setText(failure_text)
+            self._append_simulation_log(
+                f'Arena 运行环境检查失败（退出码 {code}）。'
+            )
         self._refresh_simulation_task_buttons()
 
 
@@ -850,6 +868,13 @@ class SceneArenaMixin:
 
     def _on_arena_task_output(self, label: str, text: str):
         for line in text.splitlines():
+            if (
+                label == 'Arena 环境检查'
+                and line.strip().startswith(ENV_DOCTOR_LINE_PREFIX)
+            ):
+                # 环境医生协议行：解析汇总，不按原始协议行记日志
+                self._arena_env_doctor_handle_line(line.strip())
+                continue
             self._append_simulation_log(f'[{label}] {line}')
 
 

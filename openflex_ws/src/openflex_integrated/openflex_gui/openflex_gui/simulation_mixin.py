@@ -27,6 +27,7 @@ from PySide6.QtGui import QPixmap, QImage, QTextCursor
 
 from .helpers import parse_cuda_devices, parse_proc_cuda_devices
 from .isaacsim_workflow import IsaacSimCommand, IsaacSimConfig, IsaacSimCommandBuilder
+from .arena_teleop import ENV_DOCTOR_LINE_PREFIX
 from .simulation_tasks import SimulationTaskConfig, SimulationTaskCommandBuilder
 from .arena_evaluation import ArenaEvaluationCommandBuilder, BatchEvaluationCommandBuilder
 from .simulation_sensor_runtime import ArenaCameraStreamReceiver, ArenaRuntimeProbe
@@ -38,6 +39,7 @@ from .constants import (
     DATA_COLLECTION_PROFILES, SENSOR_CAMERA_PROFILES,
     SIMULATION_RUNTIME_SETTING_FIELDS, SIMULATION_MACHINE_ENV_FIELDS,
     SIMULATION_PROFILE_MIGRATION_KEY, PAGE_SENSORS, PAGE_DATA_COLLECTION,
+    TRAINING_LOCAL_ENV_SETTING_KEY,
     WORKSPACE_DIR,
 )
 from .runtime_modes import SIM_MODE
@@ -876,6 +878,148 @@ class SimulationMixin:
             self._append_simulation_log(f'环境检查未启动：{exc}')
             self.simulation_status_label.setText('配置错误 · 查看日志')
             self.simulation_connection_status.setText('检查失败 · 查看日志')
+
+
+    # ─── 环境医生（preflight 附带检查：只报告，不阻塞启动）──────────
+
+    def _arena_env_doctor_spec(self, target: dict) -> dict:
+        """把当前目标机器的环境医生检查项装配成 preflight 脚本参数。
+
+        转换 env 用机器配置的 lerobot_python；训练 env：本机用训练页配置的
+        conda 环境名（未配置则探 PATH），远端仿真机用它自己的 lerobot_python。
+        """
+        profile_python = str(target.get('lerobot_python', '')).strip()
+        if target.get('local', True):
+            env_name = str(
+                self.settings.value(TRAINING_LOCAL_ENV_SETTING_KEY, '') or ''
+            ).strip()
+            training_python = f'conda:{env_name}' if env_name else 'PATH'
+        else:
+            training_python = profile_python or 'PATH'
+        dataset_paths = ['~/data', '~/datasets']
+        for field in ('dataset_root', 'episode_root'):
+            value = str(target.get(field, '')).strip()
+            if value:
+                dataset_paths.append(value)
+        dialog = getattr(self, 'simulation_machine_config_dialog', None)
+        if dialog is not None:
+            vla_workspace = dialog.vla_workspace_edit.text().strip()
+            if vla_workspace:
+                dataset_paths.append(f'{vla_workspace}/datasets')
+        ordered = []
+        for path in dataset_paths:
+            if path and path not in ordered:
+                ordered.append(path)
+        return {
+            'conversion_python': profile_python,
+            'training_python': training_python,
+            'dataset_paths': ordered,
+        }
+
+    def _arena_env_doctor_handle_line(self, line: str) -> None:
+        """解析一行 ENVDOCTOR 协议行：存结果并输出一条明细日志。"""
+        payload = line.strip()[len(ENV_DOCTOR_LINE_PREFIX):]
+        key, _, value = payload.partition('=')
+        key = key.strip()
+        value = value.strip()
+        if not key:
+            return
+        results = getattr(self, '_arena_env_doctor_results', None)
+        if results is None:
+            results = self._arena_env_doctor_results = {}
+        results[key] = value
+        self._append_simulation_log(
+            f'[环境医生] {self._arena_env_doctor_detail(key, value)}'
+        )
+
+    def _arena_env_doctor_detail(self, key: str, value: str) -> str:
+        if key == 'lerobot_convert':
+            return f'转换 env lerobot：{value}'
+        if key == 'lerobot_train':
+            return f'训练 env lerobot：{value}'
+        if key == 'which_python':
+            return f'which python：{value}'
+        if key == 'conda_prefix':
+            return f'CONDA_PREFIX：{value}'
+        if key == 'gpu':
+            name, used, total = self._arena_env_doctor_parse_gpu(value)
+            if name is None:
+                return 'GPU：未检测到（nvidia-smi 不可用或无 GPU）'
+            return f'GPU：{name} · 已用 {used} MiB / 共 {total} MiB'
+        if key == 'ffmpeg':
+            return f'ffmpeg：{value}'
+        if key == 'data_dirs':
+            if value == '（无惯常数据集目录）':
+                return '数据集目录：未发现惯常数据集目录（~/data、~/datasets、dataset_root 等）'
+            return f'数据集目录：{value}'
+        return f'{key}：{value}'
+
+    @staticmethod
+    def _arena_env_doctor_parse_gpu(value: str):
+        """'名称, 已用, 总量' → (名称, 已用, 总量)；解析失败 → (None, 0, 0)。"""
+        parts = [part.strip() for part in value.split(',')]
+        if len(parts) < 3:
+            return None, 0, 0
+        try:
+            used = int(parts[-2])
+            total = int(parts[-1])
+        except ValueError:
+            return None, 0, 0
+        return ', '.join(parts[:-2]), used, total
+
+    @staticmethod
+    def _arena_env_doctor_gpu_short_name(name: str) -> str:
+        short = name
+        for token in ('NVIDIA', 'GeForce', 'Quadro', 'Tesla', 'RTX', 'GTX', 'Generation'):
+            short = re.sub(rf'\b{re.escape(token)}\b', ' ', short)
+        short = re.sub(r'[^A-Za-z0-9._-]+', '', short)
+        return short or name.strip()
+
+    def _arena_env_doctor_summary(self, results: dict) -> tuple[bool, str, list[str]]:
+        """环境医生结果 → (全部健康, ✅ 摘要段, 缺项列表)。
+
+        results 为空（医生未运行）→ (True, '', [])，状态行维持旧文案。
+        """
+        if not results:
+            return True, '', []
+        convert = str(results.get('lerobot_convert', '')).strip()
+        train = str(results.get('lerobot_train', '')).strip()
+        gpu_value = str(results.get('gpu', '')).strip()
+        ffmpeg = str(results.get('ffmpeg', '')).strip()
+
+        def installed(version: str) -> bool:
+            return bool(version) and version != '未装'
+
+        convert_missing = not installed(convert)
+        train_missing = not installed(train)
+        missing: list[str] = []
+        if convert_missing and train_missing:
+            missing.append('lerobot未装')
+        else:
+            if convert_missing:
+                missing.append(f'lerobot {train}未装(转换env)')
+            if train_missing:
+                missing.append(f'lerobot {convert}未装(训练env)')
+
+        gpu_summary = ''
+        name, used, total = self._arena_env_doctor_parse_gpu(gpu_value)
+        if name is None:
+            missing.append('GPU未检测到')
+        else:
+            free_gib = max(0, round((total - used) / 1024))
+            gpu_summary = f'GPU[{self._arena_env_doctor_gpu_short_name(name)}] 空闲{free_gib}G'
+
+        if ffmpeg in ('', '未装'):
+            missing.append('ffmpeg未装')
+
+        if missing:
+            return False, '', missing
+
+        if convert == train:
+            lerobot_summary = f'lerobot {convert}'
+        else:
+            lerobot_summary = f'lerobot 转换{convert}/训练{train}'
+        return True, f'{lerobot_summary} · {gpu_summary} · ffmpeg✓', []
 
 
 

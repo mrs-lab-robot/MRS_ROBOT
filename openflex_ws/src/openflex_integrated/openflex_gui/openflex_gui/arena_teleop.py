@@ -9,9 +9,98 @@ from pathlib import Path, PurePosixPath
 
 from .isaacsim_workflow import IsaacSimCommand
 
+# 环境医生协议行前缀：脚本侧逐项打印，GUI 侧解析后汇总到连接状态行。
+ENV_DOCTOR_LINE_PREFIX = "ENVDOCTOR: "
+
 
 class ArenaTeleopCommandBuilder:
     """Commands for Arena Kit capture and the isolated ROS 2 VR relay."""
+
+    _ENV_DOCTOR_LEROBOT_PROBE = "import lerobot; print(lerobot.__version__)"
+
+    @classmethod
+    def _env_doctor_lerobot_probe(cls, python_spec: str) -> str | None:
+        """一条打印 lerobot 版本的 bash 探针；未配置时返回 None（直接标未装）。
+
+        spec 取值：绝对 python 路径 / 'conda:环境名' / 'PATH' / ''。
+        """
+        spec = str(python_spec or "").strip()
+        probe = cls._ENV_DOCTOR_LEROBOT_PROBE
+        if not spec:
+            return None
+        if spec.startswith("conda:"):
+            env_name = shlex.quote(spec[len("conda:"):].strip())
+            return (
+                "command -v conda >/dev/null 2>&1 "
+                f"&& conda run -n {env_name} python -c '{probe}'"
+            )
+        if spec == "PATH":
+            return (
+                "(command -v python >/dev/null 2>&1 && python -c '"
+                f"{probe}') || (command -v python3 >/dev/null 2>&1 && python3 -c '{probe}')"
+            )
+        quoted = shlex.quote(spec)
+        return f"test -x {quoted} && {quoted} -c '{probe}'"
+
+    @classmethod
+    def _env_doctor_lines(cls, spec: dict) -> list[str]:
+        """环境医生脚本段：只报告机器环境，任何缺项都不改变退出码。"""
+        lines = [
+            "# ---- 环境医生：只报告机器环境，缺项不影响检查结果 ----",
+            "set +e",
+        ]
+        for key, python_spec in (
+            ("lerobot_convert", spec.get("conversion_python", "")),
+            ("lerobot_train", spec.get("training_python", "")),
+        ):
+            probe = cls._env_doctor_lerobot_probe(python_spec)
+            if probe is None:
+                lines.append(f'echo "{ENV_DOCTOR_LINE_PREFIX}{key}=未装"')
+            else:
+                lines.append(f'__mrs_{key}="$({{ {probe} ; }} 2>/dev/null)"')
+                lines.append(
+                    f'echo "{ENV_DOCTOR_LINE_PREFIX}{key}=${{__mrs_{key}:-未装}}"'
+                )
+        lines.extend((
+            'echo "ENVDOCTOR: which_python=$(command -v python 2>/dev/null '
+            '|| command -v python3 2>/dev/null || echo 未找到)"',
+            'echo "ENVDOCTOR: conda_prefix=${CONDA_PREFIX:-（空）}"',
+            '__mrs_gpu="$(nvidia-smi --query-gpu=name,memory.used,memory.total '
+            '--format=csv,noheader,nounits 2>/dev/null | head -n 1)"',
+            'echo "ENVDOCTOR: gpu=${__mrs_gpu:-未检测到}"',
+            "if command -v ffmpeg >/dev/null 2>&1; then",
+            '  __mrs_ff="$(ffmpeg -version 2>/dev/null | head -n 1)"',
+            '  case "$__mrs_ff" in "ffmpeg version"*) '
+            '__mrs_ff="${__mrs_ff#ffmpeg version }"; __mrs_ff="${__mrs_ff%% *}";; esac',
+            '  echo "ENVDOCTOR: ffmpeg=${__mrs_ff:-在}"',
+            "else",
+            '  echo "ENVDOCTOR: ffmpeg=未装"',
+            "fi",
+        ))
+        dataset_paths = [
+            str(path).strip()
+            for path in (spec.get("dataset_paths") or ())
+            if str(path).strip()
+        ]
+        if dataset_paths:
+            quoted_paths = " ".join(shlex.quote(path) for path in dataset_paths)
+            lines.extend((
+                '__mrs_dirs=""',
+                f"for __mrs_d in {quoted_paths}; do",
+                '  __mrs_d="${__mrs_d/#\\~/$HOME}"',
+                '  if [ -d "$__mrs_d" ]; then',
+                '    __mrs_names="$(ls -1 "$__mrs_d" 2>/dev/null | head -n 8 | paste -sd, -)"',
+                '    __mrs_dirs="$__mrs_dirs $__mrs_d:[$__mrs_names]"',
+                "  fi",
+                "done",
+                'echo "ENVDOCTOR: data_dirs=${__mrs_dirs:-（无惯常数据集目录）}"',
+            ))
+        lines.extend((
+            "unset __mrs_lerobot_convert __mrs_lerobot_train __mrs_gpu "
+            "__mrs_ff __mrs_dirs __mrs_d __mrs_names",
+            "set -e",
+        ))
+        return lines
 
     @classmethod
     def build_preflight(
@@ -20,6 +109,7 @@ class ArenaTeleopCommandBuilder:
         arena_root: str,
         python_path: str,
         remote_profile: dict | None = None,
+        env_doctor: dict | None = None,
     ) -> IsaacSimCommand:
         remote = remote_profile is not None
         if remote:
@@ -32,14 +122,20 @@ class ArenaTeleopCommandBuilder:
 
         root = shlex.quote(arena_root.strip())
         python = shlex.quote(python_path.strip())
-        script = "\n".join((
+        lines = [
             "set -e",
             f"cd {root}",
             'test -f scripts/teleop_vr_openflex.py || { echo "Arena VR 入口不存在" >&2; exit 6; }',
             'test -x scripts/run_native_isaac.sh || { echo "Arena 原生启动器不存在或不可执行" >&2; exit 6; }',
             f"test -x {python} || {{ echo 'Arena Python 不存在或不可执行' >&2; exit 2; }}",
-            f"{python} -c 'import isaaclab.app; import isaaclab_arena; print(\"ARENA_PREFLIGHT_OK\")'",
-        ))
+        ]
+        if env_doctor:
+            # 环境医生放在 isaaclab 探针之前：探针失败时医生报告仍然可见。
+            lines.extend(cls._env_doctor_lines(env_doctor))
+        lines.append(
+            f"{python} -c 'import isaaclab.app; import isaaclab_arena; print(\"ARENA_PREFLIGHT_OK\")'"
+        )
+        script = "\n".join(lines)
         if not remote:
             return cls._local_command(script)
 
