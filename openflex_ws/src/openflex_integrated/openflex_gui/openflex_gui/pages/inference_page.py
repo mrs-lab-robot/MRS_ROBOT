@@ -1,7 +1,11 @@
 """UI builder for one OpenFleX control-center page."""
 from __future__ import annotations
 
+from PySide6.QtCore import QUrl
+from PySide6.QtGui import QDesktopServices
+
 from ..main_window import (
+    QAbstractItemView,
     QCheckBox,
     QComboBox,
     QFont,
@@ -10,6 +14,7 @@ from ..main_window import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
+    QListWidget,
     QProgressBar,
     QSpinBox,
     QVBoxLayout,
@@ -18,6 +23,7 @@ from ..main_window import (
     _WORKSPACE_DIR,
     os
 )
+from ..arena_evaluation import OPENFLEX_BATCH_TASKS
 
 
 def build(self) -> QWidget:
@@ -329,6 +335,121 @@ def build(self) -> QWidget:
     content_layout.addWidget(model_card)
     content_layout.addWidget(task_card)
     content_layout.addWidget(arena_card)
+
+    batch_card = QFrame()
+    self.arena_batch_evaluation_card = batch_card
+    batch_card.setObjectName('arenaBatchEvaluationCard')
+    batch_card.setProperty('workflowCard', True)
+    batch_layout = QGridLayout(batch_card)
+    batch_layout.setContentsMargins(14, 12, 14, 14)
+    batch_layout.setHorizontalSpacing(10)
+    batch_layout.setVerticalSpacing(8)
+    batch_layout.addWidget(QLabel('批量评测 · Tasks'), 0, 0)
+    self.arena_batch_task_checks = {}
+    task_row = QHBoxLayout()
+    for task_id, task_name in OPENFLEX_BATCH_TASKS:
+        task_check = QCheckBox(task_name)
+        task_check.setObjectName(f'arenaBatchTask_{task_id}')
+        task_check.setProperty('taskId', task_id)
+        task_check.stateChanged.connect(
+            lambda _state: self._refresh_simulation_task_buttons()
+        )
+        task_row.addWidget(task_check)
+        self.arena_batch_task_checks[task_id] = task_check
+    self.arena_batch_task_checks[OPENFLEX_BATCH_TASKS[0][0]].setChecked(True)
+    batch_layout.addLayout(task_row, 0, 1, 1, 5)
+
+    batch_layout.addWidget(QLabel('Checkpoints'), 1, 0)
+    self.arena_batch_checkpoint_list = QListWidget()
+    self.arena_batch_checkpoint_list.setObjectName('arenaBatchCheckpoints')
+    self.arena_batch_checkpoint_list.setSelectionMode(QAbstractItemView.ExtendedSelection)
+    self.arena_batch_checkpoint_list.setMaximumHeight(92)
+    batch_layout.addWidget(self.arena_batch_checkpoint_list, 1, 1, 1, 5)
+    self.arena_batch_checkpoint_path_edit = QLineEdit()
+    self.arena_batch_checkpoint_path_edit.setObjectName('arenaBatchCheckpointPath')
+    self.arena_batch_checkpoint_path_edit.setPlaceholderText(
+        '可填写执行机器可访问的 checkpoint 或 pretrained_model 目录'
+    )
+    batch_layout.addWidget(self.arena_batch_checkpoint_path_edit, 2, 1, 1, 4)
+    self.arena_batch_add_path_button = self._button('添加路径', 'secondary')
+    self.arena_batch_add_path_button.clicked.connect(
+        self._on_arena_batch_add_checkpoint_path
+    )
+    batch_layout.addWidget(self.arena_batch_add_path_button, 2, 5)
+    checkpoint_actions = QHBoxLayout()
+    self.arena_batch_add_selected_button = self._button('添加所选 checkpoint', 'secondary')
+    self.arena_batch_add_selected_button.clicked.connect(
+        self._on_arena_batch_add_selected_checkpoint
+    )
+    self.arena_batch_add_experiment_button = self._button('添加当前模型全部 checkpoint', 'secondary')
+    self.arena_batch_add_experiment_button.clicked.connect(
+        self._on_arena_batch_add_experiment_checkpoints
+    )
+    self.arena_batch_remove_button = self._button('移除选中项', 'secondary')
+    self.arena_batch_remove_button.clicked.connect(self._on_arena_batch_remove_checkpoints)
+    for button in (
+        self.arena_batch_add_selected_button,
+        self.arena_batch_add_experiment_button,
+        self.arena_batch_remove_button,
+    ):
+        checkpoint_actions.addWidget(button)
+    batch_layout.addLayout(checkpoint_actions, 3, 1, 1, 5)
+
+    batch_layout.addWidget(QLabel('每任务 episodes'), 4, 0)
+    self.arena_batch_episodes_spin = QSpinBox()
+    self.arena_batch_episodes_spin.setObjectName('arenaBatchEpisodesPerJob')
+    self.arena_batch_episodes_spin.setRange(1, 1000)
+    self.arena_batch_episodes_spin.setValue(1)
+    batch_layout.addWidget(self.arena_batch_episodes_spin, 4, 1)
+    batch_layout.addWidget(QLabel('seed_start'), 4, 2)
+    self.arena_batch_seed_start_spin = QSpinBox()
+    self.arena_batch_seed_start_spin.setObjectName('arenaBatchSeedStart')
+    self.arena_batch_seed_start_spin.setRange(0, 2_147_483_647)
+    self.arena_batch_seed_start_spin.setValue(1000)
+    batch_layout.addWidget(self.arena_batch_seed_start_spin, 4, 3)
+    batch_layout.addWidget(QLabel('GPU ID'), 4, 4)
+    self.arena_batch_gpu_spin = QSpinBox()
+    self.arena_batch_gpu_spin.setObjectName('arenaBatchGpuId')
+    self.arena_batch_gpu_spin.setRange(0, 7)
+    batch_layout.addWidget(self.arena_batch_gpu_spin, 4, 5)
+
+    batch_layout.addWidget(QLabel('远端结果目录'), 5, 0)
+    self.arena_batch_result_dir_edit = QLineEdit()
+    self.arena_batch_result_dir_edit.setObjectName('arenaBatchResultDirectory')
+    batch_layout.addWidget(self.arena_batch_result_dir_edit, 5, 1, 1, 5)
+    batch_layout.addWidget(QLabel('本机汇总 JSON'), 6, 0)
+    self.arena_batch_result_path_edit = QLineEdit(
+        os.path.join(_WORKSPACE_DIR, 'outputs', 'arena_batch_evaluation.json')
+    )
+    self.arena_batch_result_path_edit.setObjectName('arenaBatchResultPath')
+    batch_layout.addWidget(self.arena_batch_result_path_edit, 6, 1, 1, 5)
+    self.arena_batch_result_summary = QLabel('评测完成后显示 task × checkpoint 成功率。')
+    self.arena_batch_result_summary.setObjectName('arenaBatchResultSummary')
+    self.arena_batch_result_summary.setWordWrap(True)
+    batch_layout.addWidget(self.arena_batch_result_summary, 7, 0, 1, 6)
+    self.arena_batch_status = QLabel('批量评测就绪。')
+    self.arena_batch_status.setObjectName('arenaBatchStatus')
+    batch_layout.addWidget(self.arena_batch_status, 8, 0, 1, 6)
+    batch_actions = QHBoxLayout()
+    self.arena_batch_start_button = self._button('开始批量评测', 'primary')
+    self.arena_batch_start_button.setObjectName('arenaBatchStartButton')
+    self.arena_batch_start_button.clicked.connect(self._on_start_arena_batch_evaluation)
+    self.arena_batch_open_result_button = self._button('打开结果 JSON', 'secondary')
+    self.arena_batch_open_result_button.setObjectName('arenaBatchOpenResultButton')
+    self.arena_batch_open_result_button.setEnabled(False)
+    self.arena_batch_open_result_button.clicked.connect(
+        lambda: QDesktopServices.openUrl(
+            QUrl.fromLocalFile(self.arena_batch_result_path_edit.text().strip())
+        )
+    )
+    batch_actions.addWidget(self.arena_batch_start_button)
+    batch_actions.addWidget(self.arena_batch_open_result_button)
+    batch_layout.addLayout(batch_actions, 9, 0, 1, 6)
+    self.arena_batch_evaluation_card.setVisible(False)
+    self.inference_machine_combo.currentIndexChanged.connect(
+        self._on_arena_batch_machine_changed
+    )
+    content_layout.addWidget(batch_card)
     content_layout.addWidget(sensor_card)
 
     runtime_card = QFrame()

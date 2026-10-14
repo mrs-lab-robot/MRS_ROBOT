@@ -10,8 +10,13 @@ from ..main_window import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
+    QListWidget,
+    QListWidgetItem,
+    QProgressBar,
+    Qt,
     QVBoxLayout,
     QWidget,
+    COLLECTION_MODES,
     _WORKSPACE_DIR,
     os
 )
@@ -86,6 +91,72 @@ def build(self) -> QWidget:
         self._on_dataset_machine_changed
     )
     root_layout.addWidget(path_card)
+
+    conversion_row = QHBoxLayout()
+    convert_card = QGroupBox('HDF5 → LeRobot 转换')
+    convert_layout = QGridLayout(convert_card)
+    convert_layout.addWidget(QLabel('HDF5 数据集目录'), 0, 0)
+    self.hdf5_source_directory_edit = QLineEdit(
+        initial_machine.get('arena_hdf5_root', '')
+    )
+    self.hdf5_source_directory_edit.setObjectName('hdf5SourceDirectory')
+    convert_layout.addWidget(self.hdf5_source_directory_edit, 0, 1, 1, 2)
+    source_browse = self._button('浏览', 'secondary')
+    source_browse.clicked.connect(self._on_hdf5_source_directory_browse)
+    convert_layout.addWidget(source_browse, 0, 3)
+    source_scan = self._button('扫描 *.h5', 'secondary')
+    source_scan.clicked.connect(self._scan_hdf5_source_episodes)
+    convert_layout.addWidget(source_scan, 0, 4)
+
+    convert_layout.addWidget(QLabel('目标 repo_id'), 1, 0)
+    self.hdf5_lerobot_repo_edit = QLineEdit()
+    self.hdf5_lerobot_repo_edit.setPlaceholderText('默认使用 HDF5 源目录名')
+    self.hdf5_lerobot_repo_edit.setObjectName('hdf5LeRobotRepoId')
+    convert_layout.addWidget(self.hdf5_lerobot_repo_edit, 1, 1)
+    convert_layout.addWidget(QLabel('FPS'), 1, 2)
+    self.hdf5_lerobot_fps_combo = QComboBox()
+    for rate in (15, 30, 60):
+        self.hdf5_lerobot_fps_combo.addItem(str(rate), rate)
+    self.hdf5_lerobot_fps_combo.setCurrentIndex(1)
+    convert_layout.addWidget(self.hdf5_lerobot_fps_combo, 1, 3)
+
+    convert_layout.addWidget(QLabel('Schema'), 2, 0)
+    self.hdf5_lerobot_schema_combo = QComboBox()
+    for mode_id, mode_text in COLLECTION_MODES:
+        self.hdf5_lerobot_schema_combo.addItem(mode_text, mode_id)
+    convert_layout.addWidget(self.hdf5_lerobot_schema_combo, 2, 1, 1, 3)
+    convert_layout.addWidget(QLabel('任务描述'), 3, 0)
+    self.hdf5_lerobot_task_edit = QLineEdit('OpenFlex Arena teleoperation')
+    convert_layout.addWidget(self.hdf5_lerobot_task_edit, 3, 1, 1, 3)
+
+    self.hdf5_episode_list = QListWidget()
+    self.hdf5_episode_list.setObjectName('hdf5EpisodeSelection')
+    self.hdf5_episode_list.setMinimumHeight(150)
+    convert_layout.addWidget(self.hdf5_episode_list, 4, 0, 1, 5)
+    self.hdf5_conversion_status = QLabel('扫描 HDF5 目录后选择要转换的 Episodes。')
+    convert_layout.addWidget(self.hdf5_conversion_status, 5, 0, 1, 4)
+    self.hdf5_conversion_progress = QProgressBar()
+    self.hdf5_conversion_progress.setTextVisible(False)
+    convert_layout.addWidget(self.hdf5_conversion_progress, 6, 0, 1, 5)
+    self.hdf5_to_lerobot_button = self._button('转换为 LeRobot', 'primary')
+    self.hdf5_to_lerobot_button.clicked.connect(
+        self._start_hdf5_to_lerobot_conversion
+    )
+    convert_layout.addWidget(self.hdf5_to_lerobot_button, 7, 0, 1, 5)
+    conversion_row.addWidget(convert_card, 3)
+
+    redirect_card = QGroupBox('数据扩增（重定向）')
+    redirect_layout = QVBoxLayout(redirect_card)
+    redirect_layout.addWidget(QLabel(
+        '基于 HDF5 中的物体与末端位姿生成重定向变体 HDF5，再转换并追加为 LeRobot。'
+        '该功能开发中。'
+    ))
+    redirect_button = self._button('数据扩增（开发中）', 'secondary')
+    redirect_button.setEnabled(False)
+    redirect_layout.addWidget(redirect_button)
+    redirect_layout.addStretch(1)
+    conversion_row.addWidget(redirect_card, 1)
+    root_layout.addLayout(conversion_row)
 
     view_card = QGroupBox('查看')
     view_layout = QHBoxLayout(view_card)

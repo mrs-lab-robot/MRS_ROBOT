@@ -152,6 +152,11 @@ PYEND
     exit 1
 }
 eval "$PY_OUTPUT"
+# 快照 YAML 解析出的原始值：下方 source ROS/colcon setup.bash 会改写
+# ROS_LOCALHOST_ONLY（凌晨实测 /proc 证实 record 进程被污染成 0，与
+# ROS_LOCALHOST_ONLY=1 的 relay/driver DDS 隔离，joint_states/相机全收不到）。
+PARSED_ROS_DOMAIN_ID="$ROS_DOMAIN_ID"
+PARSED_ROS_LOCALHOST_ONLY="$ROS_LOCALHOST_ONLY"
 
 REMOTE_CONFIG="/tmp/capture-${RANDOM}-$$.yaml"
 REMOTE_SCRIPT="/tmp/start_capture-${RANDOM}-$$.sh"
@@ -209,7 +214,8 @@ for device in /dev/dri/renderD*; do
     fi
 done
 export ISAACSIM_ROBOT_ROOT="$REPO_ROOT" ISAACSIM_PATH="$ISAAC_PATH"
-export ROS_DOMAIN_ID ROS_LOCALHOST_ONLY="$([[ "$ROS_LOCALHOST_ONLY" == true ]] && echo 1 || echo 0)"
+export ROS_DOMAIN_ID="$PARSED_ROS_DOMAIN_ID"
+export ROS_LOCALHOST_ONLY="$([[ "$PARSED_ROS_LOCALHOST_ONLY" == true ]] && echo 1 || echo 0)"
 export RMW_IMPLEMENTATION=rmw_fastrtps_cpp
 unset ROS_DISCOVERY_SERVER
 cd "$REPO_ROOT"

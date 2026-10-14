@@ -16,8 +16,8 @@ from pathlib import Path, PurePosixPath
 
 import yaml
 
-from PySide6.QtWidgets import QWidget, QMessageBox, QFileDialog, QDialog, QVBoxLayout
-from PySide6.QtCore import QProcess, QSignalBlocker, QTimer
+from PySide6.QtWidgets import QWidget, QMessageBox, QFileDialog, QDialog, QVBoxLayout, QListWidgetItem
+from PySide6.QtCore import QProcess, QSignalBlocker, QTimer, Qt
 from PySide6.QtGui import QTextCursor
 
 from .constants import WORKSPACE_DIR, SRC_DIR, CAMERA_CONFIG, TACTILE_CONFIG
@@ -174,6 +174,7 @@ class DataCollectionMixin:
         root.addWidget(self.real_collection_segment)
         root.addWidget(data_log_card, 1)
         root.addStretch(1)
+        self._refresh_collection_data_mode_view()
         return page
 
 
@@ -205,6 +206,193 @@ class DataCollectionMixin:
             self.dataset_machine_combo, self.simulation_profile_store
         )
         self.edit_manage_root.setText(profile.get('dataset_root', ''))
+        self.hdf5_source_directory_edit.setText(profile.get('arena_hdf5_root', ''))
+
+
+    def _on_hdf5_source_directory_browse(self):
+        profile = selected_machine_profile(
+            self.dataset_machine_combo, self.simulation_profile_store
+        )
+        current = self.hdf5_source_directory_edit.text().strip()
+        if profile.get('local'):
+            path = QFileDialog.getExistingDirectory(
+                self, '选择 HDF5 数据集目录', current or _WORKSPACE_DIR
+            )
+            if path:
+                self.hdf5_source_directory_edit.setText(path)
+                self._scan_hdf5_source_episodes()
+            return
+        from .remote_dir_browse import RemoteDirectoryChooserDialog
+        dialog = RemoteDirectoryChooserDialog(self, profile, current or '~')
+        if dialog.exec() == QDialog.Accepted:
+            path = dialog.selected_path()
+            if path:
+                self.hdf5_source_directory_edit.setText(path)
+                self._scan_hdf5_source_episodes()
+
+
+    def _scan_hdf5_source_episodes(self):
+        from .arena_dataset_export import ArenaDatasetExportCommandBuilder
+
+        profile = selected_machine_profile(
+            self.dataset_machine_combo, self.simulation_profile_store
+        )
+        source_directory = self.hdf5_source_directory_edit.text().strip()
+        try:
+            episodes = ArenaDatasetExportCommandBuilder.list_hdf5_episodes(
+                profile, source_directory
+            )
+        except (OSError, RuntimeError, TypeError, ValueError) as error:
+            self.hdf5_conversion_status.setText(f'HDF5 扫描失败：{error}')
+            self._append_data_management_log(f'[HDF5 扫描] 失败：{error}')
+            return
+
+        self.hdf5_episode_list.clear()
+        for episode in episodes:
+            size_mib = int(episode['size']) / (1024 * 1024)
+            item = QListWidgetItem(
+                f"{episode['name']} · {episode['steps']} 步 · "
+                f"{episode['duration']:.2f} 秒 · {size_mib:.2f} MiB"
+            )
+            item.setData(Qt.UserRole, episode['name'])
+            item.setCheckState(Qt.Checked)
+            self.hdf5_episode_list.addItem(item)
+        if not self.hdf5_lerobot_repo_edit.text().strip() and source_directory:
+            directory_name = (
+                PurePosixPath(source_directory).name
+                if not profile.get('local')
+                else Path(source_directory).name
+            )
+            self.hdf5_lerobot_repo_edit.setText(directory_name)
+        self.hdf5_conversion_status.setText(
+            f'找到 {len(episodes)} 个 HDF5 Episode；勾选要转换的集。'
+        )
+        self._append_data_management_log(
+            f'[HDF5 扫描] {source_directory}：找到 {len(episodes)} 集。'
+        )
+
+
+    def _start_hdf5_to_lerobot_conversion(self):
+        from .arena_dataset_export import ArenaDatasetExportCommandBuilder
+
+        if self.hdf5_to_lerobot_runner.is_running:
+            self.hdf5_conversion_status.setText('已有 HDF5 → LeRobot 转换任务运行中。')
+            return
+        profile = selected_machine_profile(
+            self.dataset_machine_combo, self.simulation_profile_store
+        )
+        source_directory = self.hdf5_source_directory_edit.text().strip()
+        selected_names = tuple(
+            str(self.hdf5_episode_list.item(index).data(Qt.UserRole))
+            for index in range(self.hdf5_episode_list.count())
+            if self.hdf5_episode_list.item(index).checkState() == Qt.Checked
+        )
+        repo_id = self.hdf5_lerobot_repo_edit.text().strip()
+        if not repo_id and source_directory:
+            repo_id = (
+                PurePosixPath(source_directory).name
+                if not profile.get('local')
+                else Path(source_directory).name
+            )
+            self.hdf5_lerobot_repo_edit.setText(repo_id)
+        schema_id = self.hdf5_lerobot_schema_combo.currentData()
+        state_dim = 25 if schema_id == 'chassis_lio' else 19
+        output_root = self.edit_manage_root.text().strip() or str(
+            profile.get('dataset_root', '')
+        )
+        try:
+            command = ArenaDatasetExportCommandBuilder.build_append_batch(
+                machine_profile=profile,
+                source_directory=source_directory,
+                source_names=selected_names,
+                output_root=output_root,
+                repo_id=repo_id,
+                fps=int(self.hdf5_lerobot_fps_combo.currentData()),
+                task=self.hdf5_lerobot_task_edit.text().strip(),
+                state_dim=state_dim,
+            )
+            if profile.get('local'):
+                self.hdf5_to_lerobot_runner.start_local(
+                    command, str(profile['arena_repo_root'])
+                )
+            else:
+                self.hdf5_to_lerobot_runner.start_remote(command)
+        except (OSError, RuntimeError, TypeError, ValueError, KeyError) as error:
+            self.hdf5_conversion_status.setText(f'转换未启动：{error}')
+            self._append_data_management_log(f'[HDF5 → LeRobot] 未启动：{error}')
+            return
+
+        self._hdf5_conversion_episode_count = len(selected_names)
+        self._hdf5_conversion_output_buffer = ''
+        self._hdf5_conversion_destination = str(
+            (PurePosixPath(output_root) if not profile.get('local') else Path(output_root))
+            .joinpath(*repo_id.split('/'))
+        )
+        self.hdf5_conversion_progress.setRange(0, len(selected_names))
+        self.hdf5_conversion_progress.setValue(0)
+        self.hdf5_conversion_status.setText(
+            f'正在逐集追加 {len(selected_names)} 集 · observation.state {state_dim} 维'
+        )
+        self._append_data_management_log(
+            f'[HDF5 → LeRobot] 执行机器：{profile.get("name", "未知")}；'
+            f'{len(selected_names)} 集；schema={state_dim}D；FPS='
+            f'{self.hdf5_lerobot_fps_combo.currentData()}；repo_id={repo_id}'
+        )
+
+
+    def _on_hdf5_to_lerobot_output(self, text: str):
+        value = str(text)
+        self._append_data_management_log(value.rstrip())
+        buffered = getattr(self, '_hdf5_conversion_output_buffer', '') + value
+        lines = buffered.split('\n')
+        self._hdf5_conversion_output_buffer = lines.pop()
+        for line in lines:
+            line = line.rstrip('\r')
+            if line.startswith('HDF5_TO_LEROBOT_PROGRESS '):
+                fields = line.split(maxsplit=2)
+                current, total = (int(part) for part in fields[1].split('/'))
+                self.hdf5_conversion_progress.setRange(0, total)
+                self.hdf5_conversion_progress.setValue(current - 1)
+                self.hdf5_conversion_status.setText(
+                    f'正在转换第 {current}/{total} 集：{fields[2]}'
+                )
+            elif line.startswith('HDF5_TO_LEROBOT_DONE '):
+                fields = line.split(maxsplit=2)
+                current, total = (int(part) for part in fields[1].split('/'))
+                self.hdf5_conversion_progress.setValue(current)
+                self.hdf5_conversion_status.setText(
+                    f'已完成 {current}/{total} 集：{fields[2]}'
+                )
+
+
+    def _on_hdf5_to_lerobot_state_changed(self, state: str):
+        if state in {'starting', 'running'}:
+            self.hdf5_conversion_status.setText('HDF5 → LeRobot 转换运行中…')
+
+
+    def _on_hdf5_to_lerobot_finished(self, code: int):
+        remainder = getattr(self, '_hdf5_conversion_output_buffer', '').strip()
+        if remainder:
+            self._append_data_management_log(remainder)
+            self._hdf5_conversion_output_buffer = ''
+        if code == 0:
+            self.hdf5_conversion_progress.setValue(
+                self._hdf5_conversion_episode_count
+            )
+            self.hdf5_conversion_status.setText(
+                f'转换完成：{self._hdf5_conversion_episode_count} 集（重复集幂等跳过）→ '
+                f'{self._hdf5_conversion_destination}'
+            )
+            self._append_data_management_log(
+                f'[HDF5 → LeRobot] 完成：{self._hdf5_conversion_destination}'
+            )
+        else:
+            self.hdf5_conversion_status.setText(
+                f'转换失败（退出码 {code}）；请查看管理日志。'
+            )
+            self._append_data_management_log(
+                f'[HDF5 → LeRobot] 失败，退出码 {code}。'
+            )
 
 
     def _on_choose_manage_root_for_machine(self):
@@ -622,44 +810,16 @@ class DataCollectionMixin:
             self.data_collection_status.setText('数据采集已在运行中。')
             return
         if self.runtime_mode == 'sim':
-            if self.simulation_inference_runner.is_running:
-                self.data_collection_status.setText('请先停止当前仿真推理任务。')
-                return
-            source = self._arena_input_mode()
-            if source == 'simulated_vr':
-                if self.simulation_vr_runner.is_running:
-                    if self._simulation_vr_input_mode != 'simulated':
-                        self.data_collection_status.setText(
-                            '当前运行的是外部 VR；请先停止它，再选择模拟 VR 采集。'
-                        )
-                        return
-                    if self._simulation_record_preflight_passed:
-                        self._begin_simulation_data_collection()
-                    elif self._simulation_vr_input_ready:
-                        self._simulation_record_start_pending = True
-                        self._on_simulation_data_preflight()
-                    else:
-                        self._simulation_record_start_pending = True
-                        self.data_collection_status.setText(
-                            '模拟 VR 输入正在就绪；就绪后会自动检查并开始采集。'
-                        )
-                    return
-                self._simulation_record_start_pending = True
-                self._on_simulated_vr_start()
-                return
-            if (
-                self.simulation_vr_runner.is_running
-                and self._simulation_vr_input_mode == 'simulated'
-            ):
-                self.data_collection_status.setText(
-                    '当前运行的是模拟 VR；请先停止它，再切换到真实 Pico VR。'
+            if self.data_mode_combo.currentData() != 'ros2_direct':
+                message = (
+                    '仿真采集请在本页按集保存 HDF5。'
+                    'ROS 2 直采仅用于仿真-真机一致性评估。'
                 )
+                self.data_collection_status.setText(message)
+                self._append_data_collection_log(message)
                 return
-            if self._simulation_record_preflight_passed:
-                self._begin_simulation_data_collection()
-            else:
-                self._simulation_record_start_pending = True
-                self._on_simulation_data_preflight()
+            self._simulation_record_start_pending = True
+            self._on_simulation_data_preflight()
             return
         control_issue = self._real_control_process_issue()
         if control_issue:

@@ -289,7 +289,7 @@ class MainWindow(SceneArenaMixin, SensorMixin, MotorMixin, DataCollectionMixin, 
         self.arena_ros_runner.report_starting = True
         self._arena_component_states = {"kit": "idle", "ros": "idle"}
         self.arena_preflight_runner = SimulationTaskRunner()
-        self.arena_export_runner = SimulationTaskRunner()
+        self.hdf5_to_lerobot_runner = SimulationTaskRunner()
         isaaclab_runner_factory = isaaclab_worker_runner_factory or SimulationTaskRunner
         self.isaaclab_preflight_runner = isaaclab_runner_factory()
         self.isaaclab_worker_runner = isaaclab_runner_factory()
@@ -309,9 +309,6 @@ class MainWindow(SceneArenaMixin, SensorMixin, MotorMixin, DataCollectionMixin, 
         self._arena_running_selection = None
         self._arena_restart_pending = False
         self._arena_restart_enable_vr_udp = False
-        self._arena_export_destination = None
-        self._arena_export_repo_id = ''
-        self._arena_export_is_remote = False
         self._isaacsim_optional_services_started = False
         self._simulation_sensor_operation = None
         self._simulation_sensor_output = ''
@@ -403,13 +400,11 @@ class MainWindow(SceneArenaMixin, SensorMixin, MotorMixin, DataCollectionMixin, 
         self.arena_preflight_runner.finished.connect(
             self._on_arena_preflight_finished
         )
-        self.arena_export_runner.output.connect(
-            lambda text: self._on_arena_task_output('Arena LeRobot 导出', text)
+        self.hdf5_to_lerobot_runner.output.connect(self._on_hdf5_to_lerobot_output)
+        self.hdf5_to_lerobot_runner.state_changed.connect(
+            self._on_hdf5_to_lerobot_state_changed
         )
-        self.arena_export_runner.state_changed.connect(
-            lambda state: self._on_arena_export_state_changed(state)
-        )
-        self.arena_export_runner.finished.connect(self._on_arena_export_finished)
+        self.hdf5_to_lerobot_runner.finished.connect(self._on_hdf5_to_lerobot_finished)
         self.isaaclab_preflight_runner.output.connect(self._on_isaaclab_preflight_output)
         self.isaaclab_preflight_runner.state_changed.connect(
             self._on_isaaclab_preflight_state_changed
@@ -1420,6 +1415,13 @@ class MainWindow(SceneArenaMixin, SensorMixin, MotorMixin, DataCollectionMixin, 
             switch_path = '/api/v1/episode/discard'
             status = '← 已提交丢弃并开始重录'
 
+        if self.simulation_backend == ARENA_BACKEND:
+            if event.key() == Qt.Key_Right:
+                self._on_arena_capture_save()
+            else:
+                self._on_arena_capture_discard()
+            return True
+
         if not self._post_isaaclab_worker_command(switch_path):
             return True
         if not self._on_single_entry_episode_start():
@@ -1484,7 +1486,6 @@ class MainWindow(SceneArenaMixin, SensorMixin, MotorMixin, DataCollectionMixin, 
             'recording': 'Episode 录制中',
             'saving': '正在保存 Episode…',
             'qc': '正在执行质量检查…',
-            'exporting': '正在导出 LeRobot…',
             'stopping': '正在停止 Worker…',
             'failed': f"启动失败：{status.get('failure_reason') or status.get('message', '')}",
         }
@@ -1499,12 +1500,7 @@ class MainWindow(SceneArenaMixin, SensorMixin, MotorMixin, DataCollectionMixin, 
         self.simulation_status_label.setText(label)
         saved_path = str(status.get('last_saved_path', '')).strip()
         quarantined_path = str(status.get('last_quarantined_path', '')).strip()
-        export_error = str(status.get('last_export_error', '')).strip()
-        if export_error and saved_path:
-            self.single_entry_episode_status.setText(
-                f'HDF5 已保存；LeRobot 导出失败，可重试：{saved_path}（{export_error}）'
-            )
-        elif quarantined_path:
+        if quarantined_path:
             qc_reasons = status.get('last_qc_failure_reasons', [])
             if not isinstance(qc_reasons, list):
                 qc_reasons = []
@@ -1528,9 +1524,6 @@ class MainWindow(SceneArenaMixin, SensorMixin, MotorMixin, DataCollectionMixin, 
             self._isaaclab_session_ready and not recording
         )
         self.btn_single_entry_episode_save.setEnabled(recording)
-        self.btn_single_entry_episode_export_retry.setEnabled(
-            self._isaaclab_session_ready and not recording and bool(export_error) and bool(saved_path)
-        )
         self.btn_single_entry_episode_discard.setEnabled(recording)
         self.btn_single_entry_environment_reset.setEnabled(
             self._isaaclab_session_ready and not recording
@@ -1619,7 +1612,6 @@ class MainWindow(SceneArenaMixin, SensorMixin, MotorMixin, DataCollectionMixin, 
         for button in (
             self.btn_single_entry_episode_start,
             self.btn_single_entry_episode_save,
-            self.btn_single_entry_episode_export_retry,
             self.btn_single_entry_episode_discard,
             self.btn_single_entry_environment_reset,
             self.btn_single_entry_session_stop,

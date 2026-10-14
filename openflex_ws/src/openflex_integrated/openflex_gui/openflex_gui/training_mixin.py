@@ -373,6 +373,9 @@ class TrainingMixin:
                 'Arena 评测会使用所选 OpenFlex task、seed range 和 checkpoint，结果写入 JSON。'
                 if arena_mode else 'Arena 后端未选择'
             )
+        if hasattr(self, 'arena_batch_evaluation_card'):
+            self.arena_batch_evaluation_card.setVisible(arena_mode)
+            self._on_arena_batch_machine_changed()
         topology.setEnabled(simulation)
         self.inference_server_host_edit.setVisible(simulation and topology.currentData() != 'sync_local')
         self.inference_server_host_label.setVisible(simulation and topology.currentData() != 'sync_local')

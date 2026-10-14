@@ -31,6 +31,7 @@ import json
 import os
 import shlex
 import sys
+from pathlib import PurePosixPath
 
 import yaml
 
@@ -41,6 +42,15 @@ arena_root = str(config.get("arena_root", "")).strip()
 python_path = str(config.get("python_path", "")).strip()
 record_dir = str(config.get("record_dir") or "outputs/datasets").strip()
 remote_target = bool(remote.get("host") and remote.get("user") and remote.get("port"))
+openflex_ros2_workspace = str(
+    config.get("openflex_ros2_workspace")
+    or remote.get("openflex_ros2_workspace")
+    or ""
+).strip()
+if not openflex_ros2_workspace and remote.get("underlay_setup"):
+    openflex_ros2_workspace = str(
+        PurePosixPath(str(remote["underlay_setup"])).parent.parent
+    )
 command_host = "0.0.0.0" if remote_target else "127.0.0.1"
 client_address = str(config.get("arena_client_address", "")).strip()
 if remote_target and not client_address:
@@ -70,6 +80,13 @@ command.extend((
 ))
 if config.get("enable_cameras", False):
     command.extend(("--enable_cameras", "--camera-stream-port", "24104"))
+if config.get("enable_lidar", False):
+    command.append("--enable-lidar")
+    # RTX lidar render products only get GMO data in a rendering app; the
+    # lidar path therefore needs --enable_cameras even without camera streams.
+    if not config.get("enable_cameras", False):
+        command.append("--enable_cameras")
+command.extend(("--data-mode", str(config.get("data_mode", "ground_truth"))))
 if config.get("synthetic_vr", False):
     command.append("--synthetic-vr")
 for key, option in (("task_yaml_path", "--task-yaml"), ("scene_yaml_path", "--scene-yaml"),
@@ -99,6 +116,8 @@ for name, value in {
     "COMMAND_TEXT": shlex.join(command),
 }.items():
     print(assignment(name, value))
+if openflex_ros2_workspace:
+    print("export " + assignment("OPENFLEX_ROS2_WORKSPACE", openflex_ros2_workspace))
 print("COMMAND=(" + " ".join(shlex.quote(str(value)) for value in command) + ")")
 PYEND
 )"

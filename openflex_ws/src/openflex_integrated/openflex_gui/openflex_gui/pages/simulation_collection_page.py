@@ -73,6 +73,7 @@ def build_simulation(self) -> QWidget:
     # ========== 卡片 1：采集参数 ==========
     config_card = QFrame()
     config_card.setObjectName('collectionFrequencyCard')
+    self.collection_parameters_card = config_card
     config_layout = QVBoxLayout(config_card)
     config_layout.setContentsMargins(12, 10, 12, 10)
     config_layout.setSpacing(5)
@@ -104,18 +105,8 @@ def build_simulation(self) -> QWidget:
     self.collection_clock_sync_combo.addItem('仿真时钟', 'simulation')
     form.addWidget(self.collection_clock_sync_combo, 0, 3)
 
-    # 第二行：采集格式 + 存放路径
-    form.addWidget(QLabel('采集格式'), 1, 0)
-    self.collection_format_combo = QComboBox()
-    self.collection_format_combo.setObjectName('collectionFormat')
-    self.collection_format_combo.addItem('LeRobot', 'lerobot')
-    self.collection_format_combo.addItem('HDF5', 'hdf5')
-    hdf5_index = self.collection_format_combo.findData('hdf5')
-    if hdf5_index >= 0:
-        self.collection_format_combo.setCurrentIndex(hdf5_index)
-    form.addWidget(self.collection_format_combo, 1, 1)
-
-    form.addWidget(QLabel('存放路径'), 1, 2)
+    # 仿真采集固定写入 HDF5；LeRobot 转换统一在数据管理页执行。
+    form.addWidget(QLabel('存放路径'), 1, 0)
     storage_row = QHBoxLayout()
     initial_storage_path = ''
     storage_targets = getattr(self, 'simulation_targets', None)
@@ -146,7 +137,7 @@ def build_simulation(self) -> QWidget:
     self.collection_storage_browse_button.clicked.connect(
         self._on_collection_storage_browse
     )
-    form.addLayout(storage_row, 1, 3)
+    form.addLayout(storage_row, 1, 1, 1, 3)
 
     # 第三行：采集集数 + 单集最大时长 + 休息最大时长
     form.addWidget(QLabel('采集集数'), 2, 0)
@@ -236,21 +227,13 @@ def build_simulation(self) -> QWidget:
     form.addWidget(self.collection_mode_combo, 5, 1, 1, 3)
 
     config_layout.addLayout(form)
-    self.collection_format_destination_hint = QLabel()
-    self.collection_format_destination_hint.setObjectName('collectionFormatDestinationHint')
+    self.collection_format_destination_hint = QLabel(
+        '仿真采集固定保存为 HDF5；需要训练格式时，请到“数据管理”页转换为 LeRobot。'
+    )
+    self.collection_format_destination_hint.setObjectName('collectionHdf5Hint')
     self.collection_format_destination_hint.setWordWrap(True)
     self.collection_format_destination_hint.setStyleSheet('color: #6b7280;')
     config_layout.addWidget(self.collection_format_destination_hint)
-    self.collection_format_combo.currentIndexChanged.connect(
-        self._update_collection_format_destination
-    )
-    self.collection_storage_path_edit.textChanged.connect(
-        self._update_collection_format_destination
-    )
-    if hasattr(self, 'sim_dataset_root_edit'):
-        self.sim_dataset_root_edit.textChanged.connect(
-            self._update_collection_format_destination
-        )
 
     # 采集内容开关（从真机页搬过来的 source_specs）
     source_label = QLabel('采集内容')
@@ -355,6 +338,9 @@ def build_simulation(self) -> QWidget:
     self.collection_status_label = QLabel('尚未开始')
     self.collection_status_label.setObjectName('collectionStatus')
     controls_layout.addWidget(self.collection_status_label)
+    self.collection_data_mode_status = QLabel('数据模式：标准采集（真值）')
+    self.collection_data_mode_status.setObjectName('collectionDataModeStatus')
+    controls_layout.addWidget(self.collection_data_mode_status)
 
     self.collection_progress_label = QLabel()
     self.collection_progress_label.setObjectName('collectionProgress')
@@ -374,11 +360,14 @@ def build_simulation(self) -> QWidget:
     self.btn_collection_start.setToolTip('环境启动后可开始采集')
     self.btn_collection_start.clicked.connect(self._on_arena_capture_start)
 
-    self.btn_collection_stop = self._button('停止采集', 'danger')
+    self.btn_collection_stop = self._button('保存本集 →', 'secondary')
     self.btn_collection_stop.setObjectName('collectionStopButton')
     self.btn_collection_stop.setEnabled(False)
     self.btn_collection_stop.clicked.connect(self._on_arena_capture_save)
-    # NOTE: 停止采集 = 结束并保存当前 Episode（如需改为丢弃只换 handler 为 _on_arena_capture_discard）
+    self.btn_collection_discard = self._button('丢弃重录 ←', 'secondary')
+    self.btn_collection_discard.setObjectName('collectionDiscardButton')
+    self.btn_collection_discard.setEnabled(False)
+    self.btn_collection_discard.clicked.connect(self._on_arena_capture_discard)
 
     self.btn_shutdown_all = self._button('全部关闭', 'danger')
     self.btn_shutdown_all.setObjectName('shutdownAllButton')
@@ -387,6 +376,7 @@ def build_simulation(self) -> QWidget:
 
     actions.addWidget(self.btn_collection_start)
     actions.addWidget(self.btn_collection_stop)
+    actions.addWidget(self.btn_collection_discard)
     actions.addStretch(1)
     actions.addWidget(self.btn_shutdown_all)
     controls_layout.addLayout(actions)
@@ -396,7 +386,7 @@ def build_simulation(self) -> QWidget:
     self.single_entry_dataset_root_edit = self.collection_storage_path_edit
     self.single_entry_output_fps_combo = self.collection_output_fps_combo
     self.data_collection_subtitle = subtitle
-    # 隐藏兼容载体：后端（Worker 轮询 / 配置持久化 / LeRobot 导出）仍读写这些
+    # 隐藏兼容载体：旧 Worker 配置持久化仍读写这些字段。
     # 字段与状态文本，但当前布局未提供对应控件；用不可见控件承载，界面无变化。
     self.single_entry_episode_status = QLabel('', page)
     self.single_entry_episode_status.setObjectName('singleEntryEpisodeStatus')
@@ -404,27 +394,6 @@ def build_simulation(self) -> QWidget:
     self.single_entry_dataset_id_edit = QLineEdit('', page)
     self.single_entry_dataset_id_edit.setObjectName('singleEntryDatasetId')
     self.single_entry_dataset_id_edit.setVisible(False)
-    self.single_entry_dataset_id_edit.textChanged.connect(
-        self._update_collection_format_destination
-    )
-    self.arena_export_repo_id_edit = QLineEdit('', page)
-    self.arena_export_repo_id_edit.setObjectName('arenaExportRepoId')
-    self.arena_export_repo_id_edit.setVisible(False)
-    self.arena_export_status = QLabel('', page)
-    self.arena_export_status.setObjectName('arenaExportStatus')
-    self.arena_export_status.setVisible(False)
-    self.arena_export_button = self._button('导出 LeRobot', 'secondary')
-    self.arena_export_button.setObjectName('arenaExportLeRobotButton')
-    self.arena_export_button.setVisible(False)
-    self.arena_export_button.clicked.connect(
-        lambda: self._on_arena_export_lerobot()
-    )
-    self.btn_single_entry_episode_export_retry = self._button('重试 LeRobot 导出', 'secondary')
-    self.btn_single_entry_episode_export_retry.setObjectName('singleEntryEpisodeExportRetryButton')
-    self.btn_single_entry_episode_export_retry.setVisible(False)
-    self.btn_single_entry_episode_export_retry.clicked.connect(
-        lambda: self._post_isaaclab_worker_command('/api/v1/episode/export')
-    )
     self.btn_single_entry_episode_start = self._button('开始采集', 'primary')
     self.btn_single_entry_episode_start.setObjectName('singleEntryEpisodeStartButton')
     self.btn_single_entry_episode_start.setVisible(False)
@@ -449,7 +418,6 @@ def build_simulation(self) -> QWidget:
     self.btn_single_entry_environment_reset.clicked.connect(
         lambda: self._post_isaaclab_worker_command('/api/v1/environment/reset')
     )
-    self._update_collection_format_destination()
 
     # 就绪检查定时器（从旧代码移过来）
     def _sync_collection_readiness():

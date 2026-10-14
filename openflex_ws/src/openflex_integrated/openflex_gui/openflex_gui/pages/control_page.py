@@ -127,6 +127,10 @@ def build(self) -> QWidget:
         record_dir_getter=lambda: self.simulation_targets.get(
             self.simulation_target_combo.currentData(), {}
         ).get('arena_hdf5_root', '') or None,
+        data_mode_getter=lambda: self.data_mode_combo.currentData(),
+        lidar_enabled_getter=lambda: self.sim_sensor_configuration_controls[
+            'lidar'
+        ]['enabled'].isChecked(),
         client_address_getter=lambda: self.simulation_targets.get(
             self.simulation_target_combo.currentData(), {}
         ).get('arena_client_address') or self.simulation_targets.get(

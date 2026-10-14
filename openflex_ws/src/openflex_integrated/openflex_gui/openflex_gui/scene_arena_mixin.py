@@ -133,6 +133,11 @@ class SceneArenaMixin:
             return '请先切换到仿真模式；Arena 后端不会在真机模式下启动。'
         if self.simulation_backend != ARENA_BACKEND:
             return '当前选择的是 Isaac Sim · ROS 2；请先选择 IsaacLab-Arena 后端。'
+        if (
+            self.data_mode_combo.currentData() == 'lidar_lio'
+            and not self.sim_sensor_configuration_controls['lidar']['enabled'].isChecked()
+        ):
+            return '雷达 LIO 模式需要先启用 MID360 传感器'
         if self._isaacsim_launch_is_active():
             return '请先停止上方经典 Isaac Sim，再启动 Arena，避免同时占用 GPU/Kit。'
         if any(runner.is_running for runner in (
@@ -145,10 +150,56 @@ class SceneArenaMixin:
             self.simulation_video_runner,
             self.simulation_sensor_runner,
             self.scene_task_runner,
-            self.arena_export_runner,
+            self.hdf5_to_lerobot_runner,
         )):
             return '请先停止上方仿真遥操作、采集、推理、传感器或数据导出任务。'
         return None
+
+
+    def _refresh_collection_data_mode_view(self) -> None:
+        mode = (
+            self.data_mode_combo.currentData()
+            if hasattr(self, 'data_mode_combo') else 'ground_truth'
+        )
+        labels = {
+            'ground_truth': '标准采集（真值）',
+            'lidar_lio': '雷达 LIO（实验性）',
+            'ros2_direct': 'ROS2 直采（一致性验证）',
+        }
+        direct = self.runtime_mode == SIM_MODE and mode == 'ros2_direct'
+        if hasattr(self, 'collection_data_mode_status'):
+            self.collection_data_mode_status.setText(
+                f'数据模式：{labels.get(mode, mode)}'
+            )
+        if hasattr(self, 'collection_parameters_card'):
+            self.collection_parameters_card.setVisible(not direct)
+        if hasattr(self, 'btn_collection_start'):
+            self.btn_collection_start.setVisible(not direct)
+            self.btn_collection_stop.setVisible(not direct)
+            self.btn_collection_discard.setVisible(not direct)
+        if hasattr(self, 'real_collection_segment'):
+            self.real_collection_segment.setVisible(
+                self.runtime_mode != SIM_MODE or direct
+            )
+        if hasattr(self, 'sim_collection_segment'):
+            self.sim_collection_segment.setVisible(self.runtime_mode == SIM_MODE)
+        if direct and hasattr(self, 'btn_data_collection_start'):
+            self.btn_data_collection_start.setEnabled(
+                self.arena_kit_runner.is_running
+                and self.arena_ros_runner.is_running
+                and not self.simulation_record_runner.is_running
+                and not self.simulation_record_preflight_runner.is_running
+                and not self._simulation_record_start_pending
+            )
+        if direct and hasattr(self, 'collection_status_label'):
+            if self.simulation_record_runner.is_running:
+                self.collection_status_label.setText('ROS2 直采（LeRobot）运行中')
+            elif self.simulation_record_preflight_runner.is_running:
+                self.collection_status_label.setText('正在检查 ROS2 直采链路…')
+            else:
+                self.collection_status_label.setText(
+                    '一致性验证模式：使用下方 LeRobot ROS2 直采入口。'
+                )
 
 
     # The VR input selector was renamed from arena_capture_vr_input_combo
@@ -188,6 +239,21 @@ class SceneArenaMixin:
 
     def _on_arena_start_all(self):
         self._reload_simulation_profiles_from_disk()
+        data_mode = self.data_mode_combo.currentData()
+        if data_mode == 'ros2_direct':
+            answer = QMessageBox.question(
+                self,
+                '确认 ROS2 直采模式',
+                '该模式用于仿真-真机一致性验证，日常采集请用标准模式。是否继续？',
+                QMessageBox.Yes | QMessageBox.No,
+                QMessageBox.No,
+            )
+            if answer != QMessageBox.Yes:
+                return
+        block_reason = self._arena_start_block_reason()
+        if block_reason == '雷达 LIO 模式需要先启用 MID360 传感器':
+            QMessageBox.warning(self, '无法启动仿真', block_reason)
+            return
         teleop_enabled = self._arena_teleop_enabled()
         external_input = self._arena_external_input() and teleop_enabled
         synthetic_vr = teleop_enabled and self._arena_synthetic_input()
@@ -196,8 +262,10 @@ class SceneArenaMixin:
             self.arena_control_panel.arena_vr_udp_optional_check.setChecked(True)
             del blocker
         self.arena_runtime_controller.start_all(
-            self._arena_start_block_reason(),
-            enable_vr_udp=external_input or synthetic_vr,
+            block_reason,
+            enable_vr_udp=(
+                external_input or synthetic_vr or data_mode == 'ros2_direct'
+            ),
             synthetic_vr=synthetic_vr,
         )
         if self.arena_kit_runner.is_running:
@@ -296,6 +364,7 @@ class SceneArenaMixin:
         proposed_selection = self._arena_capture_current_selection()
         enable_vr_udp = bool(
             require_vr_udp
+            or self.data_mode_combo.currentData() == 'ros2_direct'
             or self.arena_control_panel.arena_vr_udp_optional_check.isChecked()
             or (
                 self._arena_teleop_enabled()
@@ -384,45 +453,6 @@ class SceneArenaMixin:
         if not has_old_status and not has_new_status:
             return
 
-        if self._simulation_page_lerobot_selected():
-            recording = bool(self.simulation_record_runner.is_running)
-            checking = bool(
-                getattr(self, '_simulation_record_start_pending', False)
-                or self.simulation_record_preflight_runner.is_running
-            )
-            environment_running = bool(
-                self.arena_kit_runner.is_running or self.isaacsim_runner.is_running
-            )
-            settings_snapshot = getattr(
-                self, '_simulation_record_collection_settings_snapshot', None
-            )
-            settings = dict(
-                settings_snapshot
-                if settings_snapshot is not None
-                else self._simulation_record_collection_settings()
-            )
-            if recording:
-                status = (
-                    'LeRobot 录制中 · Right 保存并进入下一集，'
-                    'Left 丢弃并重录，Escape 停止并丢弃当前集'
-                )
-            elif checking:
-                status = 'LeRobot 正在检查并准备录制…'
-            elif environment_running:
-                status = (
-                    'LeRobot 就绪 · 点击开始执行采集检查'
-                    f" · 输出目录：{settings['dataset_path']}"
-                )
-            else:
-                status = 'LeRobot · 等待仿真环境启动'
-            self.collection_status_label.setText(status)
-            self.btn_collection_start.setEnabled(
-                environment_running and not recording and not checking
-            )
-            self.btn_collection_stop.setEnabled(recording)
-            self._update_collection_format_destination()
-            return
-
         # 异常情况：运行时不符合条件
         if (
             self.runtime_mode != SIM_MODE
@@ -440,6 +470,9 @@ class SceneArenaMixin:
                     self.btn_collection_start.setEnabled(False)
                 if hasattr(self, 'btn_collection_stop'):
                     self.btn_collection_stop.setEnabled(False)
+                if hasattr(self, 'btn_collection_discard'):
+                    self.btn_collection_discard.setEnabled(False)
+            self._refresh_collection_data_mode_view()
             return
 
         # 调用 API 获取采集状态
@@ -475,20 +508,22 @@ class SceneArenaMixin:
         ready = bool(payload.get('ready'))
         recording = bool(payload.get('recording'))
         steps = int(payload.get('steps', 0) or 0)
+        duration = float(payload.get('duration_seconds', 0.0) or 0.0)
         message = str(payload.get('message', '')).strip() or 'Arena 已就绪。'
         saved_path = str(payload.get('last_saved_path', '')).strip()
 
-        # 检测 HDF5 保存完成信号并触发 LeRobot 自动转换
-        prev_recording = getattr(self, '_arena_prev_recording_state', None)
-        if (
-            prev_recording is True
-            and recording is False
-            and saved_path
-            and self._simulation_page_lerobot_selected()
-            and hasattr(self, '_lerobot_capture_auto_convert_params')
-        ):
-            self._auto_convert_hdf5_to_lerobot(saved_path)
-        self._arena_prev_recording_state = recording
+        if self.data_mode_combo.currentData() == 'ros2_direct':
+            if has_new_status:
+                self.collection_status_label.setText(
+                    'ROS2 直采（LeRobot）运行中'
+                    if self.simulation_record_runner.is_running
+                    else '一致性验证模式：使用下方 LeRobot ROS2 直采入口。'
+                )
+                self.btn_collection_start.setEnabled(False)
+                self.btn_collection_stop.setEnabled(False)
+                self.btn_collection_discard.setEnabled(False)
+            self._refresh_collection_data_mode_view()
+            return
 
         # 更新旧控件（保持兼容性）
         if has_old_status:
@@ -504,335 +539,171 @@ class SceneArenaMixin:
                 self.arena_capture_discard_button.setEnabled(ready and recording)
             if saved_path and hasattr(self, 'arena_last_episode_path'):
                 self.arena_last_episode_path.setText(saved_path)
-            if saved_path and hasattr(self, 'arena_export_button'):
-                self.arena_export_button.setEnabled(
-                    self._arena_hdf5_path_is_valid(saved_path)
-                    and not self.arena_export_runner.is_running
-                )
 
         # 更新新控件（数据采集页）
         if has_new_status:
-            status_text = (
-                f'{"就绪" if ready else "初始化中"} · {message}'
-                + (f' · 已采集 {steps} 步' if recording else '')
-            )
+            active = bool(getattr(self, '_data_collection_active', False))
+            current = int(getattr(self, '_data_collection_current_episode', 0))
+            total = int(getattr(self, '_data_collection_total_episodes', 0))
+            saved = int(getattr(self, '_data_collection_saved_episodes', 0))
+            discarded = int(getattr(self, '_data_collection_discarded_episodes', 0))
+        pending = getattr(self, '_arena_episode_action_pending', None)
+        if (pending == 'recording' and recording and steps == 0) or (
+            pending == 'idle' and not recording
+        ):
+            self._arena_episode_action_pending = None
+            pending = None
+            status_text = f'{"就绪" if ready else "初始化中"} · {message}'
+            if recording:
+                status_text = (
+                    f'第 {current}/{total} 集 · 录制中 · {steps} 步 / {duration:.1f} 秒'
+                )
             self.collection_status_label.setText(status_text)
             if hasattr(self, 'btn_collection_start'):
-                self.btn_collection_start.setEnabled(ready and not recording)
+                self.btn_collection_start.setEnabled(ready and not recording and not active)
             if hasattr(self, 'btn_collection_stop'):
-                self.btn_collection_stop.setEnabled(ready and recording and steps > 0)
-
-            # 更新进度显示标签
+                self.btn_collection_stop.setEnabled(
+                    ready and recording and steps > 0 and pending is None
+                )
+            if hasattr(self, 'btn_collection_discard'):
+                self.btn_collection_discard.setEnabled(
+                    ready and recording and pending is None
+                )
             if saved_path and hasattr(self, 'collection_progress_label'):
-                self.collection_progress_label.setText(f'最近保存：{os.path.basename(saved_path)}')
+                self.collection_progress_label.setText(
+                    f'第 {current}/{total} 集 · 已保存 {saved} · 丢弃 {discarded} · '
+                    f'最近保存：{os.path.basename(saved_path)}'
+                )
+            elif hasattr(self, 'collection_progress_label'):
+                self.collection_progress_label.setText(
+                    f'第 {current}/{total} 集 · 已保存 {saved} · 丢弃 {discarded}'
+                    if active else '尚未开始'
+                )
+            if hasattr(self, 'collection_progress_bar'):
+                self.collection_progress_bar.setRange(0, max(total, 1))
+                self.collection_progress_bar.setValue(min(saved, max(total, 1)))
 
 
 
-    def _send_arena_capture_command(self, action: str) -> None:
+    def _send_arena_capture_command(self, action: str, metadata: dict | None = None) -> bool:
+        """Send episode-level capture command to Arena backend.
+
+        Args:
+            action: one of 'start', 'save', 'discard'
+            metadata: optional metadata to attach (e.g., {'input_source': 'keyboard'})
+
+        Returns:
+            True if command succeeded, False otherwise
+        """
         if action not in {'start', 'save', 'discard'}:
             raise ValueError(f'unsupported Arena capture action: {action}')
+
+        payload = {'metadata': metadata} if metadata else {}
+        body = json.dumps(payload).encode('utf-8')
+
         request = urllib.request.Request(
-            f'http://{ARENA_CAPTURE_API_HOST}:{ARENA_CAPTURE_API_PORT}/api/v1/recording/{action}',
-            data=b'{}',
+            f'http://{ARENA_CAPTURE_API_HOST}:{ARENA_CAPTURE_API_PORT}/api/v1/episode/{action}',
+            data=body,
             headers={'Content-Type': 'application/json'},
             method='POST',
         )
         try:
             with urllib.request.urlopen(request, timeout=0.5) as response:
-                payload = json.loads(response.read().decode('utf-8'))
-            if response.status != 202 or not payload.get('accepted'):
-                raise RuntimeError(f'Arena 未接受采集命令：{payload}')
+                result = json.loads(response.read().decode('utf-8'))
+            if response.status != 202 or not result.get('accepted'):
+                raise RuntimeError(f'Arena 未接受采集命令：{result}')
+            return True
         except (OSError, urllib.error.URLError, TimeoutError, ValueError, RuntimeError) as exc:
             # The capture card was removed from the current layout; keep this
             # helper callable for backend/tests by guarding the status label.
             status_label = getattr(self, 'arena_capture_status', None)
             if status_label is not None:
                 status_label.setText(f'采集命令失败：{exc}')
-
-
-    def _simulation_page_lerobot_selected(self) -> bool:
-        return bool(
-            self.runtime_mode == SIM_MODE
-            and (
-                getattr(self, '_simulation_record_active_format', None) == 'lerobot'
-                or (
-                    getattr(self, 'collection_format_combo', None) is not None
-                    and self.collection_format_combo.currentData() == 'lerobot'
-                )
-            )
-        )
-
-
-    def _update_collection_format_destination(self, *_args) -> None:
-        hint = getattr(self, 'collection_format_destination_hint', None)
-        if hint is None:
-            return
-        settings_snapshot = getattr(
-            self, '_simulation_record_collection_settings_snapshot', None
-        )
-        active_lerobot = (
-            getattr(self, '_simulation_record_active_format', None) == 'lerobot'
-        )
-        format_id = (
-            'lerobot' if active_lerobot else self.collection_format_combo.currentData()
-        )
-        if format_id == 'lerobot':
-            if active_lerobot and settings_snapshot is not None:
-                dataset_id = settings_snapshot['dataset_repo_id']
-                destination = settings_snapshot['dataset_path'] or '未配置'
-            else:
-                dataset_root = self.sim_dataset_root_edit.text().strip()
-                dataset_id = self.single_entry_dataset_id_edit.text().strip()
-                dataset_name = self._dataset_directory_name(dataset_id) if dataset_id else ''
-                destination = (
-                    os.path.join(dataset_root, dataset_name)
-                    if dataset_root and dataset_name
-                    else '未配置'
-                )
-            hint.setText(
-                f'LeRobot 输出目录：{destination} · 数据集 ID：{dataset_id or "未配置"}'
-            )
-        else:
-            hdf5_root = self.collection_storage_path_edit.text().strip() or '未配置'
-            hint.setText(f'HDF5 输出目录：{hdf5_root}')
+            return False
 
 
     def _on_arena_capture_start(self):
-        if self._simulation_page_lerobot_selected():
-            # LeRobot 格式选中 → 使用 HDF5 采集，保存后自动转换为 LeRobot
-            # 获取并存储采集参数以便后续自动转换使用
-            try:
-                arena_root, arena_python, lerobot_python, output_root, profile, remote = (
-                    self._arena_dataset_settings()
-                )
-                self._lerobot_capture_auto_convert_params = {
-                    'arena_root': arena_root,
-                    'arena_python': arena_python,
-                    'lerobot_python': lerobot_python,
-                    'output_root': output_root,
-                    'profile': profile,
-                    'remote': remote,
-                    'repo_id': self.arena_export_repo_id_edit.text().strip() or 'openflex/auto',
-                    'fps': int(self.arena_export_fps_combo.currentData()),
-                    'task': self._arena_export_task_description(),
-                }
-            except (OSError, RuntimeError, TypeError, ValueError) as exc:
-                self._append_arena_simulation_log(
-                    f'[LeRobot 采集] 采集参数获取失败，无法启动：{exc}'
-                )
-                return
-            self._send_arena_capture_command('start')
-            self._append_arena_simulation_log(
-                '[LeRobot 采集] 启动 HDF5 采集，保存后将自动转换为 LeRobot 格式'
-            )
-            return
-        self._send_arena_capture_command('start')
-
+        """Start a fixed-size HDF5 collection batch."""
+        total_episodes = getattr(self, 'collection_episodes_spin', None)
+        self._data_collection_total_episodes = total_episodes.value() if total_episodes else 1
+        self._data_collection_current_episode = 1
+        self._data_collection_saved_episodes = 0
+        self._data_collection_discarded_episodes = 0
+        self._data_collection_active = True
+        self._set_data_collection_progress(
+            saved=0, current=1, total=self._data_collection_total_episodes,
+            phase='HDF5 录制中',
+        )
+        if not self._start_arena_episode():
+            self._data_collection_active = False
 
     def _on_arena_capture_save(self):
-        if self._simulation_page_lerobot_selected():
-            # LeRobot 格式选中 → 保存 HDF5，保存完成后自动转换为 LeRobot
-            self._send_arena_capture_command('save')
+        """Save this HDF5 episode and advance after Arena resets the environment."""
+        if not self._send_arena_capture_command('save'):
             return
-        self._send_arena_capture_command('save')
-
+        self._arena_episode_action_pending = 'idle'
+        self._data_collection_saved_episodes += 1
+        total = self._data_collection_total_episodes
+        self._append_arena_simulation_log(
+            f'[HDF5 采集] 第 {self._data_collection_current_episode}/{total} 集已保存'
+        )
+        if self._data_collection_saved_episodes < total:
+            self._data_collection_current_episode = self._data_collection_saved_episodes + 1
+            self._set_data_collection_progress(
+                saved=self._data_collection_saved_episodes,
+                current=self._data_collection_current_episode,
+                total=total,
+                phase='环境复位并开始下一集',
+            )
+            if not self._start_arena_episode():
+                self._data_collection_active = False
+        else:
+            self._data_collection_active = False
+            self._set_data_collection_progress(phase='completed')
+            self._append_arena_simulation_log(
+                f'[采集完成] HDF5 已保存（{self._data_collection_saved_episodes} 集）。'
+                '如需训练格式（LeRobot），请到数据管理页转换。'
+            )
 
     def _on_arena_capture_discard(self):
-        self._send_arena_capture_command('discard')
-
-
-    def _arena_export_task_description(self) -> str:
-        task = self.arena_control_panel.selected_task_profile
-        if task is not None:
-            return task.description or task.name
-        scene = self.arena_control_panel.selected_scene_profile
-        return f'{scene.name} · NoTask' if scene is not None else 'OpenFlex Arena teleoperation'
-
-
-    def _arena_machine_profile(self) -> dict:
-        target_id = self.simulation_target_combo.currentData()
-        return dict(self.simulation_targets.get(target_id, {}))
-
-
-    def _arena_hdf5_path_is_valid(self, source: str) -> bool:
-        value = str(source).strip()
-        if not value or PurePosixPath(value).suffix.lower() not in {'.h5', '.hdf5'}:
-            return False
-        profile = self._arena_machine_profile()
-        if not bool(profile.get('local', True)):
-            root = PurePosixPath(str(profile.get('arena_hdf5_root', '')).strip())
-            candidate = PurePosixPath(value)
-            return root.is_absolute() and candidate.is_absolute() and candidate.is_relative_to(root)
-        return Path(value).expanduser().is_file()
-
-
-    def _auto_convert_hdf5_to_lerobot(self, saved_hdf5_path: str) -> None:
-        """自动触发 HDF5 → LeRobot 转换，在保存完成后调用。"""
-        if not hasattr(self, '_lerobot_capture_auto_convert_params'):
+        """Discard this attempt and re-record the same episode index."""
+        if not self._send_arena_capture_command('discard'):
             return
-
-        try:
-            params = self._lerobot_capture_auto_convert_params
-            arena_root = params.get('arena_root')
-            arena_python = params.get('arena_python')
-            lerobot_python = params.get('lerobot_python')
-            output_root = params.get('output_root')
-            profile = params.get('profile')
-            remote = params.get('remote')
-            repo_id = params.get('repo_id')
-            fps = params.get('fps', 30)
-            task = params.get('task', '')
-
-            if not all([arena_root, output_root, repo_id]):
-                return
-
-            # 更新采集页状态显示
-            if hasattr(self, 'collection_status_label'):
-                self.collection_status_label.setText(
-                    f'HDF5 已保存 → 正在转换为 LeRobot 中…'
-                )
-
-            # 构建转换命令
-            from .arena_dataset_export_command_builder import ArenaDatasetExportCommandBuilder
-
-            common = dict(
-                source_hdf5=saved_hdf5_path,
-                output_root=output_root,
-                repo_id=repo_id,
-                fps=int(fps),
-                task=task,
-            )
-
-            if remote:
-                command = ArenaDatasetExportCommandBuilder.build_remote(
-                    remote_profile=profile, **common
-                )
-                destination = str(
-                    PurePosixPath(output_root).joinpath(*repo_id.split('/'))
-                )
-            else:
-                command = ArenaDatasetExportCommandBuilder.build(**common)
-                destination = Path(output_root).expanduser() / Path(*repo_id.split('/'))
-
-            # 记录转换状态
-            self._arena_export_destination = destination
-            self._arena_export_is_remote = remote
-            self._arena_export_repo_id = repo_id
-            self._is_auto_convert = True
-
-            # 启动转换
-            if remote:
-                self.arena_export_runner.start_remote(command)
-            else:
-                self.arena_export_runner.start_local(command, arena_root)
-
-        except (OSError, RuntimeError, TypeError, ValueError, AttributeError) as exc:
-            if hasattr(self, 'collection_status_label'):
-                self.collection_status_label.setText(f'LeRobot 转换启动失败：{exc}')
-
-
-    def _on_arena_export_lerobot(self):
-        source = str(self._arena_capture_status.get('last_saved_path', '')).strip()
-        repo_id = self.arena_export_repo_id_edit.text().strip()
-        if not repo_id and source:
-            repo_id = f'openflex/{Path(source).stem}'
-            self.arena_export_repo_id_edit.setText(repo_id)
-        try:
-            if self.arena_export_runner.is_running:
-                raise RuntimeError('已有 LeRobot 导出任务正在运行。')
-            if not self._arena_hdf5_path_is_valid(source):
-                raise ValueError('HDF5 文件不存在或不在当前机器配置的 Arena HDF5 目录下。')
-            arena_root, arena_python, lerobot_python, output_root, profile, remote = (
-                self._arena_dataset_settings()
-            )
-            common = dict(
-                arena_root=arena_root,
-                python_path=lerobot_python,
-                hdf5_python_path=arena_python,
-                source_hdf5=source,
-                output_root=output_root,
-                repo_id=repo_id,
-                fps=int(self.arena_export_fps_combo.currentData()),
-                task=self._arena_export_task_description(),
-            )
-            if remote:
-                command = ArenaDatasetExportCommandBuilder.build_remote(
-                    remote_profile=profile, **common
-                )
-                self._arena_export_destination = str(
-                    PurePosixPath(output_root).joinpath(*repo_id.split('/'))
-                )
-            else:
-                command = ArenaDatasetExportCommandBuilder.build(**common)
-                self._arena_export_destination = (
-                    Path(output_root).expanduser() / Path(*repo_id.split('/'))
-                )
-            self._arena_export_is_remote = remote
-            self._arena_export_repo_id = repo_id
-            self.arena_export_button.setEnabled(False)
-            self.arena_export_status.setText(f'正在导出：{self._arena_export_destination}')
-            if remote:
-                self.arena_export_runner.start_remote(command)
-            else:
-                self.arena_export_runner.start_local(command, arena_root)
-        except (OSError, RuntimeError, TypeError, ValueError) as exc:
-            self.arena_export_status.setText(f'未启动导出：{exc}')
-
-
-    def _on_arena_export_state_changed(self, state: str) -> None:
-        if hasattr(self, 'arena_export_status') and state in {'running', 'stopping'}:
-            self.arena_export_status.setText('LeRobot 导出运行中…')
-
-
-    def _on_arena_export_finished(self, code: int) -> None:
-        destination = self._arena_export_destination
-        local_dataset_valid = (
-            not self._arena_export_is_remote
-            and isinstance(destination, Path)
-            and (destination / 'meta' / 'info.json').is_file()
+        self._data_collection_discarded_episodes += 1
+        current = self._data_collection_current_episode
+        total = self._data_collection_total_episodes
+        self._set_data_collection_progress(
+            saved=self._data_collection_saved_episodes,
+            current=current,
+            total=total,
+            phase='丢弃并重录本集',
         )
-        remote_dataset_valid = self._arena_export_is_remote and isinstance(destination, str)
-        is_auto_convert = getattr(self, '_is_auto_convert', False)
+        self._append_arena_simulation_log(
+            f'[HDF5 采集] 第 {current}/{total} 集已丢弃；环境复位后重录本集'
+        )
+        self._set_data_collection_progress(
+            saved=self._data_collection_saved_episodes,
+            current=current,
+            total=total,
+            phase='环境复位并重录本集',
+        )
+        if not self._start_arena_episode():
+            self._data_collection_active = False
 
-        if code == 0 and (local_dataset_valid or remote_dataset_valid):
-            destination_path = (
-                str(destination.resolve()) if isinstance(destination, Path) else destination
-            )
-
-            if is_auto_convert and hasattr(self, 'collection_status_label'):
-                # 自动转换完成
-                self.collection_status_label.setText(
-                    f'HDF5 已保存 → 正在转换为 LeRobot → 完成，路径 {destination_path}'
-                )
-            else:
-                # 手动转换完成
-                self.training_dataset_edit.setText(destination_path)
-                self.training_repo_id_edit.setText(self._arena_export_repo_id)
-                training_server = self._simulation_training_server()
-                server_index = self.training_server_combo.findData(training_server)
-                if server_index < 0:
-                    self.training_server_combo.addItem(training_server['name'], training_server)
-                    server_index = self.training_server_combo.count() - 1
-                self.training_server_combo.setCurrentIndex(server_index)
-                self.training_dataset_remote_check.setChecked(not bool(training_server.get('local')))
-                self.arena_export_status.setText(
-                    f'导出并验证成功：{destination_path}；已填入”模型训练”页。'
-                )
-        else:
-            details = f'（退出码 {code}）' if code else '（LeRobot info.json 未生成）'
-            if is_auto_convert and hasattr(self, 'collection_status_label'):
-                self.collection_status_label.setText(f'LeRobot 转换失败 {details}，请查看仿真运行日志。')
-            else:
-                self.arena_export_status.setText(f'LeRobot 导出失败 {details}，请查看仿真运行日志。')
-
-        if not is_auto_convert:
-            self.arena_export_button.setEnabled(
-                self._arena_hdf5_path_is_valid(
-                    str(self._arena_capture_status.get('last_saved_path', ''))
-                )
-            )
-
-        self._is_auto_convert = False
+    def _start_arena_episode(self) -> bool:
+        input_source = 'keyboard'
+        teleop_combo = getattr(getattr(self, 'arena_control_panel', None), 'teleop_mode_combo', None)
+        if teleop_combo is not None:
+            input_source = str(teleop_combo.currentData() or input_source)
+        if not self._send_arena_capture_command('start', metadata={'input_source': input_source}):
+            return False
+        current = self._data_collection_current_episode
+        total = self._data_collection_total_episodes
+        self._append_arena_simulation_log(
+            f'[HDF5 采集] 启动第 {current}/{total} 集（Arena 自动复位）'
+        )
+        self._arena_episode_action_pending = 'recording'
+        return True
 
 
     def _on_arena_import_to_classic_sim(self):

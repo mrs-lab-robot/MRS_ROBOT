@@ -48,6 +48,8 @@ class ArenaRuntimeController:
         render_hz_getter=None,
         physics_hz_getter=None,
         record_dir_getter=None,
+        data_mode_getter=None,
+        lidar_enabled_getter=None,
         client_address_getter=None,
         reset_randomization_getter=None,
         runtime_state_changed=None,
@@ -80,6 +82,8 @@ class ArenaRuntimeController:
         self._render_hz_getter = render_hz_getter
         self._physics_hz_getter = physics_hz_getter
         self._record_dir_getter = record_dir_getter
+        self._data_mode_getter = data_mode_getter
+        self._lidar_enabled_getter = lidar_enabled_getter
         self._client_address_getter = client_address_getter
         self._reset_randomization_getter = reset_randomization_getter
         self._runtime_state_changed = runtime_state_changed
@@ -170,7 +174,13 @@ class ArenaRuntimeController:
                 self._random_seed_getter()
                 if self._random_seed_getter is not None else None
             )
-            remote_profile = self._machine_profile() if self._is_remote() else None
+            machine_profile = self._machine_profile()
+            remote_profile = machine_profile if self._is_remote() else None
+            underlay_setup = str(machine_profile.get('underlay_setup') or '').strip()
+            openflex_ros2_workspace = (
+                str(PurePosixPath(underlay_setup).parent.parent)
+                if underlay_setup else ''
+            )
             configured_client_address = (
                 str(self._client_address_getter()).strip()
                 if self._client_address_getter is not None else ""
@@ -248,6 +258,15 @@ class ArenaRuntimeController:
                     if self._physics_hz_getter is not None else 120
                 ),
                 "record_dir": str(record_dir).strip() if record_dir else None,
+                "openflex_ros2_workspace": openflex_ros2_workspace,
+                "data_mode": (
+                    str(self._data_mode_getter())
+                    if self._data_mode_getter is not None else "ground_truth"
+                ),
+                "enable_lidar": (
+                    bool(self._lidar_enabled_getter())
+                    if self._lidar_enabled_getter is not None else False
+                ),
                 "arena_client_address": arena_client_address,
                 "remote_profile": remote_profile,
                 "reset_randomization": (

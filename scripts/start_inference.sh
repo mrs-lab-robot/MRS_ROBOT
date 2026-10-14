@@ -42,7 +42,10 @@ if sys.argv[2]:
     print("config: " + json.dumps(config, ensure_ascii=False, sort_keys=True))
     sys.exit(0)
 
-from openflex_gui.arena_evaluation import ArenaEvaluationCommandBuilder
+from openflex_gui.arena_evaluation import (
+    ArenaEvaluationCommandBuilder,
+    BatchEvaluationCommandBuilder,
+)
 from openflex_gui.isaacsim_workflow import IsaacSimConfig
 from openflex_gui.simulation_tasks import (
     SimulationTaskCommandBuilder,
@@ -59,6 +62,16 @@ if config["action"] == "arena_evaluation":
         seed_start=config["seed_start"],
         result_path=config["result_path"],
         device=config["device"],
+        remote_profile=config.get("remote_profile"),
+    )
+elif config["action"] == "arena_batch_evaluation":
+    spec = BatchEvaluationCommandBuilder.build(
+        script_path=config["batch_script_path"],
+        config_path=config["eval_config_path"],
+        result_dir=config["result_dir"],
+        run_id=config["run_id"],
+        result_path=config["result_path"],
+        python_path=config.get("python_path", ""),
         remote_profile=config.get("remote_profile"),
     )
 else:

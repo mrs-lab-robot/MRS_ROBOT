@@ -12,6 +12,7 @@ import re
 import signal
 import subprocess
 import time
+import uuid
 from dataclasses import asdict, replace
 from pathlib import Path, PurePosixPath
 
@@ -27,7 +28,7 @@ from PySide6.QtGui import QPixmap, QImage, QTextCursor
 from .helpers import parse_cuda_devices, parse_proc_cuda_devices
 from .isaacsim_workflow import IsaacSimCommand, IsaacSimConfig, IsaacSimCommandBuilder
 from .simulation_tasks import SimulationTaskConfig, SimulationTaskCommandBuilder
-from .arena_evaluation import ArenaEvaluationCommandBuilder
+from .arena_evaluation import ArenaEvaluationCommandBuilder, BatchEvaluationCommandBuilder
 from .simulation_sensor_runtime import ArenaCameraStreamReceiver, ArenaRuntimeProbe
 from .training_workflow import TrainingCommandBuilder
 from .config_dialogs import SimulationMachineConfigDialog
@@ -946,7 +947,7 @@ class SimulationMixin:
             self.arena_kit_runner,
             self.arena_ros_runner,
             self.arena_preflight_runner,
-            self.arena_export_runner,
+            self.hdf5_to_lerobot_runner,
             self.isaaclab_preflight_runner,
             self.isaaclab_worker_runner,
         )
@@ -1673,7 +1674,13 @@ class SimulationMixin:
             getattr(self, 'data_collection_controls_card', None),
         ):
             if widget is not None:
-                widget.setVisible(not simulation_mode)
+                widget.setVisible(
+                    not simulation_mode
+                    or (
+                        getattr(self, 'data_mode_combo', None) is not None
+                        and self.data_mode_combo.currentData() == 'ros2_direct'
+                    )
+                )
         data_collection_log = getattr(self, 'data_collection_log_card', None)
         if data_collection_log is not None:
             data_collection_log.setVisible(True)
@@ -1707,6 +1714,13 @@ class SimulationMixin:
         arena_kit_running = self.arena_kit_runner.is_running
         arena_ros_running = self.arena_ros_runner.is_running
         arena_running = arena_kit_running or arena_ros_running
+        data_mode = (
+            self.data_mode_combo.currentData()
+            if hasattr(self, 'data_mode_combo') else 'ground_truth'
+        )
+        if hasattr(self, 'data_mode_combo'):
+            self.data_mode_combo.setEnabled(not arena_running)
+            self._refresh_collection_data_mode_view()
         data_runtime_active = simulation_active if simulation_mode else True
         task_busy = (
             record_running or record_checking or inference_running
@@ -1732,7 +1746,6 @@ class SimulationMixin:
         for button in (
             getattr(self, 'btn_single_entry_episode_start', None),
             getattr(self, 'btn_single_entry_episode_save', None),
-            getattr(self, 'btn_single_entry_episode_export_retry', None),
             getattr(self, 'btn_single_entry_episode_discard', None),
             getattr(self, 'btn_single_entry_environment_reset', None),
         ):
@@ -1798,7 +1811,7 @@ class SimulationMixin:
                 self.simulation_sensor_runner,
                 self.scene_task_runner,
                 self.arena_preflight_runner,
-                self.arena_export_runner,
+            self.hdf5_to_lerobot_runner,
             ))
             arena_allowed = (
                 arena_mode
@@ -1826,7 +1839,13 @@ class SimulationMixin:
             )
         if hasattr(self, 'btn_data_collection_start'):
             self.btn_data_collection_start.setEnabled(
-                not simulation_mode and data_runtime_active
+                (
+                    not simulation_mode and data_runtime_active
+                    or simulation_mode and arena_mode
+                    and data_mode == 'ros2_direct'
+                    and arena_kit_running and arena_ros_running
+                    and not self._simulation_record_start_pending
+                )
                 and not record_running and not record_checking
                 and not inference_running and not inference_checking and not scene_loading
                 and not (vr_running and self._simulation_record_start_pending)
@@ -1877,7 +1896,11 @@ class SimulationMixin:
             )
             self.inference_stop_button.setEnabled(inference_running)
             if not inference_running and not inference_checking:
-                if not checkpoint_selected:
+                if arena_mode and self._arena_evaluation_conflicts_with_collection(
+                    self._selected_inference_machine_profile()
+                ):
+                    status = '同机正在采集，不能启动评测。'
+                elif not checkpoint_selected:
                     status = '请选择模型和 checkpoint。'
                 elif arena_mode:
                     status = 'Arena 评测条件已满足，可以开始。'
@@ -1892,6 +1915,27 @@ class SimulationMixin:
                 self.inference_runtime_status.setText(
                     f"{'仿真模式：' if simulation_mode else ''}{status}"
                 )
+        if hasattr(self, 'arena_batch_start_button'):
+            target = self._selected_inference_machine_profile()
+            batch_conflict = self._arena_evaluation_conflicts_with_collection(target)
+            batch_has_tasks = any(
+                checkbox.isChecked()
+                for checkbox in self.arena_batch_task_checks.values()
+            )
+            batch_ready = (
+                self.arena_batch_checkpoint_list.count() > 0
+                and batch_has_tasks
+                and not batch_conflict
+            )
+            self.arena_batch_start_button.setEnabled(
+                arena_mode and batch_ready and not inference_running
+                and not inference_checking and not record_checking
+            )
+            self.arena_batch_status.setText(
+                '同机正在采集，不能启动评测。'
+                if batch_conflict else '批量评测运行中。'
+                if getattr(self, '_arena_batch_eval_active', False) else '批量评测就绪。'
+            )
         if hasattr(self, 'simulation_vr_status'):
             if not simulation_mode:
                 status = '仿真模式可用'
@@ -1951,7 +1995,7 @@ class SimulationMixin:
             or arena_kit_running
             or arena_ros_running
             or self.arena_preflight_runner.is_running
-            or self.arena_export_runner.is_running
+            or self.hdf5_to_lerobot_runner.is_running
             or self._simulation_tasks_busy()
         )
         for button in getattr(self, 'simulation_backend_buttons', {}).values():
@@ -2245,52 +2289,19 @@ class SimulationMixin:
 
     def _simulation_record_collection_settings(self) -> dict:
         """Return the active simulation recorder settings without altering real-page fields."""
-        page_lerobot = (
-            self.runtime_mode == SIM_MODE
-            and getattr(self, 'collection_format_combo', None) is not None
-            and self.collection_format_combo.currentData() == 'lerobot'
-        )
-        if not page_lerobot:
-            return {
-                'dataset_repo_id': self.edit_data_repo.text().strip(),
-                'dataset_path': self._data_collection_dataset_root(),
-                'task': self.edit_data_task.text(),
-                'episodes': self.spin_data_episodes.value(),
-                'fps': self.spin_data_fps.value(),
-                'episode_time_s': self.spin_data_episode_time.value(),
-                'reset_time_s': self.spin_data_reset_time.value(),
-            }
-
-        dataset_repo_id = self.single_entry_dataset_id_edit.text().strip()
-        if not dataset_repo_id:
-            dataset_repo_id = self.edit_data_repo.text().strip()
-        dataset_root = self.sim_dataset_root_edit.text().strip()
-        dataset_name = self._dataset_directory_name(dataset_repo_id)
-        dataset_path = os.path.join(dataset_root, dataset_name) if dataset_name else dataset_root
-        fps_profile_id = str(self.collection_output_fps_combo.currentData() or '')
-        fps = next(
-            (
-                int(profile['fps'])
-                for profile in DATA_COLLECTION_PROFILES
-                if profile['id'] == fps_profile_id
-            ),
-            30,
-        )
         return {
-            'dataset_repo_id': dataset_repo_id,
-            'dataset_path': dataset_path,
-            'task': self._arena_export_task_description().strip()
-            or 'OpenFlex Arena teleoperation',
-            'episodes': self.collection_episodes_spin.value(),
-            'fps': fps,
-            'episode_time_s': self.collection_episode_duration_spin.value(),
-            'reset_time_s': self.collection_rest_duration_spin.value(),
+            'dataset_repo_id': self.edit_data_repo.text().strip(),
+            'dataset_path': self._data_collection_dataset_root(),
+            'task': self.edit_data_task.text(),
+            'episodes': self.spin_data_episodes.value(),
+            'fps': self.spin_data_fps.value(),
+            'episode_time_s': self.spin_data_episode_time.value(),
+            'reset_time_s': self.spin_data_reset_time.value(),
         }
 
 
     def _set_simulation_record_settings_enabled(self, enabled: bool) -> None:
         controls = (
-            'collection_format_combo',
             'collection_mode_combo',
             'simulation_target_combo',
             'collection_storage_path_edit',
@@ -2338,22 +2349,14 @@ class SimulationMixin:
             for widget, was_enabled in previous_states:
                 widget.setEnabled(was_enabled)
             del self._simulation_record_controls_enabled_before_lock
-        if hasattr(self, '_update_collection_format_destination'):
-            self._update_collection_format_destination()
 
 
     def _clear_simulation_record_collection_route(self) -> None:
-        self._simulation_record_active_format = None
         self._simulation_record_collection_settings_snapshot = None
         self._simulation_record_task_config_snapshot = None
         self._simulation_record_start_pending = False
         self._set_simulation_record_settings_enabled(True)
-        if (
-            self.runtime_mode == SIM_MODE
-            and getattr(self, 'collection_format_combo', None) is not None
-            and self.collection_format_combo.currentData() == 'lerobot'
-            and hasattr(self, '_refresh_arena_capture_status')
-        ):
+        if self.runtime_mode == SIM_MODE and hasattr(self, '_refresh_arena_capture_status'):
             self._refresh_arena_capture_status()
 
 
@@ -2362,13 +2365,6 @@ class SimulationMixin:
         if self.simulation_record_preflight_runner.is_running:
             return False
 
-        active_format = getattr(self, '_simulation_record_active_format', None)
-        if active_format is None and (
-            getattr(self, 'collection_format_combo', None) is not None
-            and self.collection_format_combo.currentData() == 'lerobot'
-        ):
-            active_format = 'lerobot'
-            self._simulation_record_active_format = active_format
         if getattr(self, '_simulation_record_collection_settings_snapshot', None) is None:
             self._simulation_record_collection_settings_snapshot = dict(
                 self._simulation_record_collection_settings()
@@ -2376,9 +2372,6 @@ class SimulationMixin:
         collection_settings = dict(
             self._simulation_record_collection_settings_snapshot
         )
-        if active_format == 'lerobot':
-            self._set_simulation_record_settings_enabled(False)
-
         arena_runner = getattr(self, 'arena_kit_runner', None)
         arena_runtime_active = bool(
             self.runtime_mode == SIM_MODE
@@ -2803,7 +2796,8 @@ class SimulationMixin:
     def _set_simulation_inference_config_enabled(self, enabled: bool):
         for card_name in (
             'inference_model_card', 'inference_inputs_card', 'inference_task_card',
-            'inference_sensors_card',
+            'inference_sensors_card', 'arena_inference_card',
+            'arena_batch_evaluation_card',
         ):
             card = getattr(self, card_name, None)
             if card is not None:
@@ -2823,6 +2817,232 @@ class SimulationMixin:
 
 
 
+    def _on_arena_batch_add_selected_checkpoint(self):
+        checkpoint = self.inference_checkpoint_combo.currentData()
+        if not checkpoint:
+            return
+        existing = {
+            self.arena_batch_checkpoint_list.item(index).text()
+            for index in range(self.arena_batch_checkpoint_list.count())
+        }
+        if checkpoint not in existing:
+            self.arena_batch_checkpoint_list.addItem(str(checkpoint))
+            self._refresh_simulation_task_buttons()
+
+
+    def _on_arena_batch_add_checkpoint_path(self):
+        checkpoint = self.arena_batch_checkpoint_path_edit.text().strip()
+        if not checkpoint:
+            return
+        existing = {
+            self.arena_batch_checkpoint_list.item(index).text()
+            for index in range(self.arena_batch_checkpoint_list.count())
+        }
+        if checkpoint not in existing:
+            self.arena_batch_checkpoint_list.addItem(checkpoint)
+        self.arena_batch_checkpoint_path_edit.clear()
+        self._refresh_simulation_task_buttons()
+
+
+    def _on_arena_batch_add_experiment_checkpoints(self):
+        experiment = getattr(self, '_inference_selected_experiment', None)
+        if experiment is None:
+            return
+        existing = {
+            self.arena_batch_checkpoint_list.item(index).text()
+            for index in range(self.arena_batch_checkpoint_list.count())
+        }
+        for checkpoint in experiment['checkpoints']:
+            checkpoint_path = str(checkpoint)
+            if checkpoint_path not in existing:
+                self.arena_batch_checkpoint_list.addItem(checkpoint_path)
+                existing.add(checkpoint_path)
+        self._refresh_simulation_task_buttons()
+
+
+    def _on_arena_batch_remove_checkpoints(self):
+        for item in self.arena_batch_checkpoint_list.selectedItems():
+            self.arena_batch_checkpoint_list.takeItem(
+                self.arena_batch_checkpoint_list.row(item)
+            )
+        self._refresh_simulation_task_buttons()
+
+
+    def _on_arena_batch_machine_changed(self, *_args):
+        if not hasattr(self, 'arena_batch_result_dir_edit'):
+            return
+        target = self._selected_inference_machine_profile()
+        self.arena_batch_gpu_spin.setValue(int(target.get('gpu_id', 0)))
+        arena_root = str(
+            target.get('arena_repo_root')
+            or getattr(getattr(self, 'arena_control_panel', None), 'repo_root', '')
+        ).strip()
+        default_result_dir = str(
+            PurePosixPath(arena_root) / 'outputs' / 'evaluations' / 'batches'
+        ) if arena_root else ''
+        current = self.arena_batch_result_dir_edit.text().strip()
+        previous_default = getattr(self, '_arena_batch_default_result_dir', '')
+        if not current or current == previous_default:
+            self.arena_batch_result_dir_edit.setText(default_result_dir)
+        self._arena_batch_default_result_dir = default_result_dir
+
+
+    def _arena_evaluation_conflicts_with_collection(self, profile: dict) -> bool:
+        collecting = (
+            self.simulation_record_runner.is_running
+            or self._process_running(self._proc_data_collection)
+        )
+        if not collecting:
+            return False
+        config = getattr(self, '_simulation_record_task_config_snapshot', None)
+        capture_id = (
+            config.simulation.target_id if config is not None
+            else getattr(self, '_active_simulation_target_id', None)
+        )
+        capture_id = capture_id or self.simulation_target_combo.currentData()
+        evaluation_id = self.inference_machine_combo.currentData()
+        capture_profile = self.simulation_targets.get(capture_id, {})
+        return (
+            capture_id == evaluation_id
+            or (
+                bool(capture_profile.get('host'))
+                and capture_profile.get('host') == profile.get('host')
+            )
+        )
+
+
+    def _load_arena_batch_evaluation_summary(self):
+        result_path = Path(self._arena_batch_result_path).expanduser()
+        result = json.loads(result_path.read_text(encoding='utf-8'))
+        rows = ['task_id | checkpoint | success_count / episodes | success_rate']
+        for job in result['jobs']:
+            checkpoint_path = Path(job['checkpoint'])
+            checkpoint = checkpoint_path.parent.parent.name
+            rows.append(
+                f"{job['task_id']} | {checkpoint} | "
+                f"{job['success_count']} / {job['num_episodes']} | "
+                f"{job['success_rate']:.1%}"
+            )
+        self.arena_batch_result_summary.setText('\n'.join(rows))
+        self.arena_batch_open_result_button.setEnabled(result_path.is_file())
+
+
+    def _on_start_arena_batch_evaluation(self):
+        if self.simulation_inference_runner.is_running:
+            return
+        profile = self._selected_inference_machine_profile()
+        if self._arena_evaluation_conflicts_with_collection(profile):
+            message = '同机正在采集，不能启动评测。'
+            self.inference_runtime_status.setText(message)
+            self.inference_log.append(f'[Arena 批量评测] {message}')
+            return
+        checkpoints = [
+            self.arena_batch_checkpoint_list.item(index).text()
+            for index in range(self.arena_batch_checkpoint_list.count())
+        ]
+        tasks = [
+            task_id for task_id, checkbox in self.arena_batch_task_checks.items()
+            if checkbox.isChecked()
+        ]
+        if not checkpoints or not tasks:
+            self.inference_runtime_status.setText('请至少选择一个 checkpoint 和一个 task。')
+            return
+        try:
+            machine_id = self.inference_machine_combo.currentData()
+            remote = not bool(profile.get('local', True))
+            arena_root = str(
+                profile.get('arena_repo_root') or self.arena_control_panel.repo_root
+            ).strip()
+            python_path = str(
+                profile.get('arena_python_path') or self.arena_control_panel.python_path
+            ).strip()
+            result_dir = self.arena_batch_result_dir_edit.text().strip()
+            if not arena_root or not python_path or not result_dir:
+                raise ValueError('请配置 Arena 项目目录、Python 环境和结果目录。')
+            if remote and not PurePosixPath(arena_root).is_absolute():
+                raise ValueError('远端 Arena 项目目录必须是绝对路径。')
+            if remote and not PurePosixPath(result_dir).is_absolute():
+                raise ValueError('远端结果目录必须是绝对路径。')
+            if not remote:
+                result_dir = str(Path(result_dir).expanduser().resolve())
+                self.arena_batch_result_dir_edit.setText(result_dir)
+            result_path_text = self.arena_batch_result_path_edit.text().strip()
+            if not result_path_text:
+                raise ValueError('请配置本机汇总 JSON 路径。')
+            result_path = str(
+                Path(result_path_text).expanduser().resolve()
+            )
+            self.arena_batch_result_path_edit.setText(result_path)
+            gpu_id = self.arena_batch_gpu_spin.value()
+            run_id = time.strftime('%Y%m%dT%H%M%S') + '-' + uuid.uuid4().hex[:8]
+            profile_for_config = {'id': machine_id, **profile}
+            batch_config = {
+                'tasks': tasks,
+                'checkpoints': checkpoints,
+                'episodes_per_job': self.arena_batch_episodes_spin.value(),
+                'seed_start': self.arena_batch_seed_start_spin.value(),
+                'device': 'cuda:0',
+                'workers': [{
+                    'machine_profile': profile_for_config,
+                    'gpu_id': gpu_id,
+                }],
+                'result_dir': result_dir,
+                'gpu_id': gpu_id,
+                'arena_root': arena_root,
+                'python_path': python_path,
+                'run_id': run_id,
+            }
+            eval_config_path = INFERENCE_CONFIG_PATH.parent / 'eval.yaml'
+            eval_config_path.parent.mkdir(exist_ok=True)
+            with eval_config_path.open('w', encoding='utf-8') as stream:
+                yaml.safe_dump(batch_config, stream, allow_unicode=True, sort_keys=False)
+            batch_script_path = Path(__file__).resolve().parents[5] / 'scripts' / 'batch_eval.sh'
+            launcher_config = {
+                'action': 'arena_batch_evaluation',
+                'batch_script_path': str(batch_script_path),
+                'eval_config_path': str(eval_config_path),
+                'result_dir': result_dir,
+                'run_id': run_id,
+                'result_path': result_path,
+                'python_path': python_path,
+                'remote_profile': profile if remote else None,
+            }
+            command = self._inference_script_command(
+                launcher_config,
+                lambda: BatchEvaluationCommandBuilder.build(
+                    script_path=str(batch_script_path),
+                    config_path=str(eval_config_path),
+                    result_dir=result_dir,
+                    run_id=run_id,
+                    result_path=result_path,
+                    python_path=python_path,
+                    remote_profile=profile if remote else None,
+                ),
+            )
+            config = self._simulation_task_config()
+            self._arena_batch_result_path = result_path
+            self._arena_batch_eval_active = True
+            self.arena_batch_open_result_button.setEnabled(False)
+            self.arena_batch_result_summary.setText(f'批次 {run_id} 运行中…')
+            self.arena_batch_status.setText('批量评测运行中。')
+            self._set_simulation_inference_config_enabled(False)
+            self.simulation_inference_runner.start(config, command)
+        except (ValueError, RuntimeError, OSError) as exc:
+            self._arena_batch_eval_active = False
+            self._set_simulation_inference_config_enabled(True)
+            message = f'Arena 批量评测未启动：{exc}'
+            self.inference_runtime_status.setText(message)
+            self.inference_log.append(message)
+            return
+        self.inference_runtime_status.setText('Arena 批量评测运行中；所有 job 将串行执行。')
+        self.inference_log.append(
+            f'[Arena 批量评测] machine={machine_id} gpu={gpu_id} '
+            f'jobs={len(checkpoints) * len(tasks)} episodes_per_job='
+            f'{self.arena_batch_episodes_spin.value()} seed_start='
+            f'{self.arena_batch_seed_start_spin.value()}'
+        )
+
+
     def _on_start_simulation_inference(self):
         simulation_mode = self.runtime_mode == 'sim'
         arena_mode = simulation_mode and self.simulation_backend == ARENA_BACKEND
@@ -2833,9 +3053,14 @@ class SimulationMixin:
             if self.simulation_inference_runner.is_running:
                 return
             try:
+                target = self._selected_inference_machine_profile()
+                if self._arena_evaluation_conflicts_with_collection(target):
+                    message = '同机正在采集，不能启动评测。'
+                    self.inference_runtime_status.setText(message)
+                    self.inference_log.append(f'[Arena 评测] {message}')
+                    return
                 config = self._inference_task_config()
                 task_id = self.arena_inference_task_id_edit.text().strip()
-                target = self._selected_inference_machine_profile()
                 remote = not bool(target.get('local', True))
                 checkpoint = self._inference_selected_model_path
                 result_path = self.arena_inference_result_edit.text().strip()
@@ -3011,17 +3236,33 @@ class SimulationMixin:
 
 
     def _on_simulation_inference_finished(self, code: int):
+        batch_eval_active = getattr(self, '_arena_batch_eval_active', False)
         self._inference_paused = False
         if code == 0:
             self._set_inference_progress('已完成')
         elif code in (130, -2):
             self._set_inference_progress('已停止')
         self._set_simulation_inference_config_enabled(True)
-        self.inference_runtime_status.setText(
-            ('仿真' if self.runtime_mode == 'sim' else '真机') + '推理已停止。'
-            if code in (0, 130, -2)
-            else f"{'仿真' if self.runtime_mode == 'sim' else '真机'}推理失败或退出（退出码 {code}）；请检查日志。"
-        )
+        if batch_eval_active:
+            self._arena_batch_eval_active = False
+            if code == 0:
+                try:
+                    self._load_arena_batch_evaluation_summary()
+                    status = 'Arena 批量评测完成。'
+                except (OSError, ValueError, KeyError) as exc:
+                    status = f'Arena 批量评测结束，但汇总 JSON 读取失败：{exc}'
+            elif code in (130, -2):
+                status = 'Arena 批量评测已停止。'
+            else:
+                status = f'Arena 批量评测失败或退出（退出码 {code}）；请检查日志。'
+            self.arena_batch_status.setText(status)
+        else:
+            status = (
+                ('仿真' if self.runtime_mode == 'sim' else '真机') + '推理已停止。'
+                if code in (0, 130, -2)
+                else f"{'仿真' if self.runtime_mode == 'sim' else '真机'}推理失败或退出（退出码 {code}）；请检查日志。"
+            )
+        self.inference_runtime_status.setText(status)
         self.inference_log.append(self.inference_runtime_status.text())
         self._continue_simulation_shutdown()
         self._refresh_simulation_task_buttons()

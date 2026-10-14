@@ -122,6 +122,23 @@ def _build_single_entry_session_cards(self, page: QWidget) -> None:
     start_title.setObjectName('cardTitle')
     start_layout.addWidget(start_title)
 
+    data_mode_row = QHBoxLayout()
+    data_mode_row.addWidget(QLabel('数据模式'))
+    self.data_mode_combo = QComboBox()
+    self.data_mode_combo.setObjectName('dataModeCombo')
+    self.data_mode_combo.addItem('标准采集（真值+噪声随机化）', 'ground_truth')
+    self.data_mode_combo.addItem('雷达 LIO（模拟雷达+FAST-LIO，实验性）', 'lidar_lio')
+    self.data_mode_combo.addItem('ROS2 直采（一致性验证）', 'ros2_direct')
+    self.data_mode_combo.currentIndexChanged.connect(
+        lambda _index: self._refresh_collection_data_mode_view()
+    )
+    self.data_mode_combo.currentIndexChanged.connect(
+        lambda _index: self._refresh_simulation_task_buttons()
+    )
+    data_mode_row.addWidget(self.data_mode_combo)
+    data_mode_row.addStretch(1)
+    start_layout.addLayout(data_mode_row)
+
     start_row = QHBoxLayout()
     start_row.setSpacing(10)
     start_row.addWidget(QLabel('遥操作方式'))
