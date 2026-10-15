@@ -41,17 +41,11 @@
 ## 使用方法
 
 ```bash
-# 编译
-
----
-cd ~/openflex_all/openflex_ws
-colcon build --packages-select openflex_gui
-
-# 运行
-
----
-ros2 run openflex_gui openflex_gui
+# 从仓库根目录启动
+./openflex_ws/launch_gui.sh
 ```
+
+启动脚本会按 `ROS_SETUP` / `ROS_DISTRO` 选择并 source ROS 环境。机器 profile 的目录、字段和仿真依赖见[配置指南](../../../../docs/configuration.md)。
 
 ### 真机 / 仿真运行模式
 
@@ -77,7 +71,7 @@ ros2 run openflex_gui openflex_gui
 
 Arena 区域用于浏览和启动上游 YAML 场景/任务：留空任务会以 `NoTask` 载入所选场景，选择任务则载入该任务 YAML 定义的完整场景/任务图。切换配置前先停止当前 Arena Kit 与 ROS 桥，避免在运行中的 Stage 上叠加场景。Arena 的 Episode 操作及其数据输出仍由 Arena Kit 自身负责；它不是 Isaac Sim/真机共用的 LeRobot 数据采集后端。Arena 与经典 Isaac Sim 互斥，使用仿真页的 ROS Domain ID，不启动实体机器人 bringup。
 
-改完代码后，从现有桌面图标正常关闭并重新打开 GUI，或在已 source ROS Humble 与 OpenFleX 工作区后运行 `ros2 run openflex_gui openflex_gui`。
+改完代码后，可从仓库根目录重新运行 `./openflex_ws/launch_gui.sh`。启动环境变量与机器配置说明见[配置指南](../../../../docs/configuration.md)。
 
 切换模式后请重启对应的传感器和推理任务，避免复用另一模式的运行进程。模型推理页会根据所选 checkpoint 自动解析输入传感器；只有当前模式所需的 ROS 话题就绪后，“开始推理”才会启用。
 
@@ -98,7 +92,7 @@ Arena 区域用于浏览和启动上游 YAML 场景/任务：留空任务会以 
 
 版权所有 (c) 2026 成都长数机器人有限公司 (Chengdu Changshu Robot Co., Ltd.)
 
-详情请参阅 [LICENSE_CN.md](LICENSE) 文件或访问：http://creativecommons.org/licenses/by-nc-sa/4.0/
+详情请参阅 [LICENSE](LICENSE) 文件或访问：http://creativecommons.org/licenses/by-nc-sa/4.0/
 
 ## 致谢
 

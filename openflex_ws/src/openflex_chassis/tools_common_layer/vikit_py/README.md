@@ -22,7 +22,7 @@ This package provides Python utility modules for computer vision and robotics re
 This is an `ament_python` package:
 
 ```bash
-cd ~/openflex_all/openflex_ws
+cd /path/to/MRS_ROBOT/openflex_ws
 colcon build --packages-select vikit_py
 source install/setup.bash
 ```

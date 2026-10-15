@@ -19,7 +19,7 @@ Two launch variants are provided:
 ### Build
 
 ```bash
-cd ~/openflex_ws
+cd /path/to/MRS_ROBOT/openflex_ws
 colcon build --packages-select openarmx_preview_bringup
 source install/setup.bash
 ```

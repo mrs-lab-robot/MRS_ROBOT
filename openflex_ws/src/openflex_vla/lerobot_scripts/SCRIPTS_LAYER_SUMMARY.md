@@ -1,6 +1,6 @@
 # OpenFlex VLA lerobot_scripts 脚本分层与使用手册
 
-本文档是 `/home/openarmx/openflex_all/openflex_ws/src/openflex_vla/lerobot_scripts` 的主说明。该目录是 OpenFlex VLA 的脚本维护位置，服务底盘数据录制、回放、在线推理、异步策略部署、数据集处理、定位检查、相机诊断和配置校验。
+本文档是 `/path/to/MRS_ROBOT/openflex_ws/src/openflex_vla/lerobot_scripts` 的主说明。该目录是 OpenFlex VLA 的脚本维护位置，服务底盘数据录制、回放、在线推理、异步策略部署、数据集处理、定位检查、相机诊断和配置校验。
 
 需要先说明一点：这个目录里的文件并不都是“VLA 主推理脚本”本身。
 
@@ -13,7 +13,7 @@
 所有命令默认在工作空间根目录执行：
 
 ```bash
-cd /home/openarmx/openflex_all/openflex_ws
+cd /path/to/MRS_ROBOT/openflex_ws
 source install/setup.bash
 ```
 
@@ -74,7 +74,7 @@ source install/setup.bash
 | 模型准备层 | `prepare_pi0_openflex_exec_copy.py` | 是 | 为 PI0 checkpoint 生成执行副本，不改原始训练目录。 |
 | 起点对齐层 | `record_start_pose.sh` | 是 | 记录当前定位起点，用于保证录制、回放和评估起点一致。 |
 | 起点对齐层 | `compare_pose.sh` | 是 | 计算当前位姿与记录起点的 x/y/yaw 差异。 |
-| 启动快捷层 | `run_stage8_infer_local.sh` | 视情况 | 本地 stage8 模型的固定参数推理快捷入口。 |
+| 启动快捷层 | `run_stage8_infer_local.sh` | 视情况 | 依据必需的 `MODEL_PATH` 和可选环境变量配置的 stage8 推理快捷入口。 |
 | 启动快捷层 | `openarmx_vr_control_launcher.sh` | 视情况 | 启动 OpenArmX VR 控制 GUI，服务人工示教录制。 |
 
 结论：`scripts` 目录内文件整体都和 OpenFlex VLA 工作流有关，但不是全部都属于“VLA 核心推理逻辑”。
@@ -138,14 +138,14 @@ source install/setup.bash
 
 ```bash
 source /opt/ros/humble/setup.bash
-source /home/openarmx/MID_360_nav/Openflex/install/setup.bash
+source $HOME/MID_360_nav/Openflex/install/setup.bash
 ```
 
 必要构建产物：
 
 ```text
-/home/openarmx/MID_360_nav/Openflex/install/setup.bash
-/home/openarmx/MID_360_nav/Openflex/install/swerve_navigation/share/swerve_navigation/launch/vla_replay.launch.py
+$HOME/MID_360_nav/Openflex/install/setup.bash
+$HOME/MID_360_nav/Openflex/install/swerve_navigation/share/swerve_navigation/launch/vla_replay.launch.py
 ```
 
 ### 核心 topic 和 TF
@@ -166,9 +166,9 @@ odom -> base_link
 默认路径：
 
 ```text
-/home/openarmx/anaconda3/envs/lerobot/bin/python
-/home/openarmx/anaconda3/envs/lerobot/bin/lerobot-record
-/home/openarmx/anaconda3/envs/lerobot/bin/lerobot-replay
+$HOME/anaconda3/envs/lerobot/bin/python
+$HOME/anaconda3/envs/lerobot/bin/lerobot-record
+$HOME/anaconda3/envs/lerobot/bin/lerobot-replay
 ```
 
 可用环境变量覆盖：
@@ -215,7 +215,7 @@ start_vla_replay.sh
 终端 1：启动机器人、传感器、定位和相机。
 
 ```bash
-cd /home/openarmx/MID_360_nav/Openflex
+cd $HOME/MID_360_nav/Openflex
 source install/setup.bash
 ros2 launch openarmx_lerobot wholebody_vla_record.launch.py
 ```
@@ -231,9 +231,9 @@ ros2 launch openarmx_lerobot wholebody_vla_record.launch.py enable_camera_depth:
 ```bash
 ros2 launch openarmx_lerobot wholebody_vla_record.launch.py \
   enable_camera_depth:=true \
-  camera_config:=/home/openarmx/MID_360_nav/Openflex/src/openflex_vla/config/cameras/cameras_config.yaml \
-  pcd_path:="$HOME/openflex_all/openflex_maps/3d/map.pcd" \
-  map_yaml:="$HOME/openflex_all/openflex_maps/2d/map.yaml" \
+  camera_config:=$HOME/MID_360_nav/Openflex/src/openflex_vla/config/cameras/cameras_config.yaml \
+  pcd_path:="${OPENFLEX_MAPS:?Set OPENFLEX_MAPS}/3d/map.pcd" \
+  map_yaml:="${OPENFLEX_MAPS:?Set OPENFLEX_MAPS}/2d/map.yaml" \
   initial_pose:="[0.0,0.0,0.0,0.0,0.0,0.0]"
 ```
 
@@ -242,7 +242,7 @@ ros2 launch openarmx_lerobot wholebody_vla_record.launch.py \
 终端 2：启动 VR 遥控输入。
 
 ```bash
-cd /home/openarmx/MID_360_nav/Openflex
+cd $HOME/MID_360_nav/Openflex
 source install/setup.bash
 ros2 launch openarmx_lerobot wholebody_vr_teleop.launch.py
 ```
@@ -250,7 +250,7 @@ ros2 launch openarmx_lerobot wholebody_vr_teleop.launch.py
 终端 3：检查配置和定位输出。
 
 ```bash
-cd /home/openarmx/MID_360_nav/Openflex
+cd $HOME/MID_360_nav/Openflex
 source install/setup.bash
 python3 src/openflex_vla/lerobot_scripts/check_openflex_vla_base_config.py
 ./src/openflex_vla/lerobot_scripts/check_odom.sh
@@ -259,10 +259,10 @@ python3 src/openflex_vla/lerobot_scripts/check_openflex_vla_base_config.py
 终端 4：录制 LeRobot dataset。
 
 ```bash
-cd /home/openarmx/MID_360_nav/Openflex
+cd $HOME/MID_360_nav/Openflex
 ./src/openflex_vla/lerobot_scripts/lerobot-record-openflex.sh \
-  --schema_config=/home/openarmx/MID_360_nav/Openflex/src/openflex_vla/config/schemas/chassis_lio_act_vel.yaml \
-  --camera_config=/home/openarmx/MID_360_nav/Openflex/src/openflex_vla/config/cameras/cameras_config.yaml \
+  --schema_config=$HOME/MID_360_nav/Openflex/src/openflex_vla/config/schemas/chassis_lio_act_vel.yaml \
+  --camera_config=$HOME/MID_360_nav/Openflex/src/openflex_vla/config/cameras/cameras_config.yaml \
   --robot.type=openarmx_follower_ros2 \
   --robot.skip_send_action=true \
   --teleop.type=openarmx_leader_ros2 \
@@ -275,8 +275,8 @@ cd /home/openarmx/MID_360_nav/Openflex
 录制 depth 时，启动端必须已加 `enable_camera_depth:=true`，录制端 schema 也必须改成带 `depth: true` 的配置，并传入同一份 `--camera_config`，例如：
 
 ```bash
---schema_config=/home/openarmx/MID_360_nav/Openflex/src/openflex_vla/config/schemas/obs_all_act_all.yaml
---camera_config=/home/openarmx/MID_360_nav/Openflex/src/openflex_vla/config/cameras/cameras_config.yaml
+--schema_config=$HOME/MID_360_nav/Openflex/src/openflex_vla/config/schemas/obs_all_act_all.yaml
+--camera_config=$HOME/MID_360_nav/Openflex/src/openflex_vla/config/cameras/cameras_config.yaml
 ```
 
 ### 2. 回放数据
@@ -284,7 +284,7 @@ cd /home/openarmx/MID_360_nav/Openflex
 终端 1：启动机器人、定位和相机。保持 `wholebody_vr_teleop.launch.py` 不运行。
 
 ```bash
-cd /home/openarmx/MID_360_nav/Openflex
+cd $HOME/MID_360_nav/Openflex
 source install/setup.bash
 ros2 launch openarmx_lerobot wholebody_vla_record.launch.py
 ```
@@ -292,7 +292,7 @@ ros2 launch openarmx_lerobot wholebody_vla_record.launch.py
 终端 2：启动底盘目标跟踪支持链路。
 
 ```bash
-cd /home/openarmx/MID_360_nav/Openflex
+cd $HOME/MID_360_nav/Openflex
 source install/setup.bash
 ./src/openflex_vla/lerobot_scripts/start_vla_replay.sh
 ```
@@ -300,10 +300,10 @@ source install/setup.bash
 终端 3：执行 LeRobot replay。
 
 ```bash
-cd /home/openarmx/MID_360_nav/Openflex
+cd $HOME/MID_360_nav/Openflex
 ./src/openflex_vla/lerobot_scripts/lerobot-replay-openflex.sh \
-  --schema_config=/home/openarmx/MID_360_nav/Openflex/src/openflex_vla/config/schemas/chassis_lio_act_vel.yaml \
-  --camera_config=/home/openarmx/MID_360_nav/Openflex/src/openflex_vla/config/cameras/cameras_config.yaml \
+  --schema_config=$HOME/MID_360_nav/Openflex/src/openflex_vla/config/schemas/chassis_lio_act_vel.yaml \
+  --camera_config=$HOME/MID_360_nav/Openflex/src/openflex_vla/config/cameras/cameras_config.yaml \
   --robot.type=openarmx_follower_ros2 \
   --dataset.repo_id=local/openflex_base_vla_test \
   --dataset.episode=0
@@ -320,7 +320,7 @@ cd /home/openarmx/MID_360_nav/Openflex
 终端 1：启动机器人、定位和相机。保持 `wholebody_vr_teleop.launch.py` 不运行。
 
 ```bash
-cd /home/openarmx/MID_360_nav/Openflex
+cd $HOME/MID_360_nav/Openflex
 source install/setup.bash
 ros2 launch openarmx_lerobot wholebody_vla_record.launch.py
 ```
@@ -328,7 +328,7 @@ ros2 launch openarmx_lerobot wholebody_vla_record.launch.py
 终端 2：启动底盘目标跟踪支持链路。
 
 ```bash
-cd /home/openarmx/MID_360_nav/Openflex
+cd $HOME/MID_360_nav/Openflex
 source install/setup.bash
 ./src/openflex_vla/lerobot_scripts/start_vla_replay.sh
 ```
@@ -336,10 +336,10 @@ source install/setup.bash
 终端 3：运行 policy。
 
 ```bash
-cd /home/openarmx/MID_360_nav/Openflex
+cd $HOME/MID_360_nav/Openflex
 python3 src/openflex_vla/lerobot_scripts/lerobot-infer-openflex.py \
-  --schema_config=/home/openarmx/MID_360_nav/Openflex/src/openflex_vla/config/schemas/chassis_lio_act_vel.yaml \
-  --camera_config=/home/openarmx/MID_360_nav/Openflex/src/openflex_vla/config/cameras/cameras_config.yaml \
+  --schema_config=$HOME/MID_360_nav/Openflex/src/openflex_vla/config/schemas/chassis_lio_act_vel.yaml \
+  --camera_config=$HOME/MID_360_nav/Openflex/src/openflex_vla/config/cameras/cameras_config.yaml \
   --model_path <policy_path_or_repo_id> \
   --dataset_repo_id local/eval_openflex_policy \
   --task "OpenFlex policy deployment"
@@ -518,8 +518,8 @@ python3 src/openflex_vla/lerobot_scripts/test_compressed_image.py \
 常用环境变量：
 
 ```bash
-export LEROBOT_PYTHON=/home/openarmx/anaconda3/envs/lerobot/bin/python
-export OPENFLEX_RECORD_LOG_FILE=/home/openarmx/MID_360_nav/Openflex/logs/current_record.log
+export LEROBOT_PYTHON=$HOME/anaconda3/envs/lerobot/bin/python
+export OPENFLEX_RECORD_LOG_FILE=$HOME/MID_360_nav/Openflex/logs/current_record.log
 ```
 
 ### `lerobot_record_openflex.py`
@@ -643,7 +643,7 @@ ros2 launch swerve_navigation vla_replay.launch.py ...
 常用环境变量：
 
 ```bash
-export LEROBOT_REPLAY=/home/openarmx/anaconda3/envs/lerobot/bin/lerobot-replay
+export LEROBOT_REPLAY=$HOME/anaconda3/envs/lerobot/bin/lerobot-replay
 export OPENFLEX_DISABLED_CAMERAS=head,right_wrist,left_wrist,base
 export OPENFLEX_CAMERA_WARMUP=0
 export OPENFLEX_REPLAY_DRY_RUN=1
@@ -864,9 +864,9 @@ start_poses/openflex_base_vla_test_start_pose.txt
 
 ### `run_stage8_infer_local.sh`
 
-用途：固定使用本地 stage8 模型、固定 schema 和默认任务文本的一键推理脚本。
+用途：通过必需的 `MODEL_PATH` 指定本地 stage8 模型的一键推理入口；可选的 `OPENFLEX_WS`、`SCHEMA_CONFIG`、`CAMERA_CONFIG`、`DATASET_REPO_ID` 和 `TASK_DESCRIPTION` 环境变量可覆盖工作区、配置与评估数据集或任务描述。
 
-说明：这是实验快捷入口，不是通用框架脚本。
+说明：未设置覆盖项时使用工作区内的 chassis schema、`cameras_config.yaml` 和通用评估数据集名及任务描述；这是实验快捷入口，不是通用框架脚本。
 
 ### `openarmx_vr_control_launcher.sh`
 

@@ -29,7 +29,7 @@ This package provides the primary launch file for starting the OpenArmX bimanual
 ### Build
 
 ```bash
-cd ~/openflex_ws
+cd /path/to/MRS_ROBOT/openflex_ws
 colcon build --packages-select openarmx_bringup
 source install/setup.bash
 ```

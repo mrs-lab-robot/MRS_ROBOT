@@ -10,9 +10,19 @@ DEFAULT_ENV_FILE="/etc/default/openarmx-battery-monitor"
 SERVICE_SRC="${PACKAGE_SHARE}/systemd/openarmx-battery-monitor.service"
 ENV_SRC="${PACKAGE_SHARE}/systemd/openarmx-battery-monitor.env"
 SERVICE_DST="/etc/systemd/system/${SERVICE_NAME}"
-WORKSPACE_DIR="${WORKSPACE_DIR:-${HOME}/openflex_all/openflex_ws}"
+WORKSPACE_DIR="${WORKSPACE_DIR:-${OPENFLEX_WS:-}}"
+if [[ -z "${WORKSPACE_DIR}" ]]; then
+  echo "ERROR: set WORKSPACE_DIR or OPENFLEX_WS to the built ROS workspace." >&2
+  exit 2
+fi
+WORKSPACE_DIR="$(cd "${WORKSPACE_DIR}" && pwd)"
 WS_SETUP="${WS_SETUP:-${WORKSPACE_DIR}/install/setup.bash}"
 RUN_SCRIPT="${PACKAGE_SHARE}/scripts/run_battery_monitor_systemd.sh"
+
+if [[ ! -f "${WS_SETUP}" ]]; then
+  echo "ERROR: workspace setup file does not exist: ${WS_SETUP}" >&2
+  exit 1
+fi
 
 if [[ ! -f "${SERVICE_SRC}" ]]; then
   echo "Missing file: ${SERVICE_SRC}"

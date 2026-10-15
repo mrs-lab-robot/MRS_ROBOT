@@ -41,17 +41,11 @@ Deployment parameters are task-specific: VR installation selects Pico or Quest a
 ## Usage
 
 ```bash
-# Build
-
----
-cd ~/openflex_all/openflex_ws
-colcon build --packages-select openflex_gui
-
-# Run
-
----
-ros2 run openflex_gui openflex_gui
+# Run from the repository root
+./openflex_ws/launch_gui.sh
 ```
+
+The launcher selects and sources the ROS environment using `ROS_SETUP` / `ROS_DISTRO`. See the [configuration guide](../../../../docs/configuration.md) for machine profiles and simulation dependencies.
 
 ### Real Hardware and Simulation Inference
 

@@ -62,7 +62,7 @@ sudo ip link set can4 type can bitrate 1000000 && sudo ip link set can4 up
 ## 编译
 
 ```bash
-cd ~/openflex_all/openflex_ws
+cd /path/to/MRS_ROBOT/openflex_ws
 colcon build --packages-select swerve_hardware
 source install/setup.bash
 ```

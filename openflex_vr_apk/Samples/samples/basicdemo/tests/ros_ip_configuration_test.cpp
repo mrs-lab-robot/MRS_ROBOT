@@ -1,4 +1,5 @@
 #include "RosIpConfiguration.h"
+#include "VideoConfig.h"
 
 #include <cstdlib>
 #include <iostream>
@@ -16,19 +17,24 @@ void Expect(bool condition, const char* message) {
 }  // namespace
 
 int main() {
+    const std::string asset_default = "192.0.2.1";
+    const VideoConfig default_config;
+    Expect(default_config.ros_host == asset_default,
+           "sample default ROS host must use a documentation-only address");
+
     const RosIpSelection stored =
-            SelectRosPcIp("192.168.0.110", "  10.42.0.7\r\n");
+            SelectRosPcIp(asset_default, "  10.42.0.7\r\n");
     Expect(stored.ip == "10.42.0.7", "valid stored IP must override asset IP");
     Expect(stored.source == RosIpSource::Stored,
            "valid stored IP must report stored source");
 
-    const RosIpSelection empty = SelectRosPcIp("192.168.0.110", " \t\r\n");
-    Expect(empty.ip == "192.168.0.110", "empty stored IP must fall back to asset IP");
+    const RosIpSelection empty = SelectRosPcIp(asset_default, " \t\r\n");
+    Expect(empty.ip == asset_default, "empty stored IP must fall back to asset IP");
     Expect(empty.source == RosIpSource::AssetStoredEmpty,
            "empty stored IP must report asset fallback source");
 
-    const RosIpSelection invalid = SelectRosPcIp("192.168.0.110", "999.2.3.4");
-    Expect(invalid.ip == "192.168.0.110", "invalid stored IP must fall back to asset IP");
+    const RosIpSelection invalid = SelectRosPcIp(asset_default, "999.2.3.4");
+    Expect(invalid.ip == asset_default, "invalid stored IP must fall back to asset IP");
     Expect(invalid.source == RosIpSource::AssetStoredInvalid,
            "invalid stored IP must report asset fallback source");
 
@@ -43,8 +49,8 @@ int main() {
         Expect(!IsValidRosPcIPv4(malformed_ip),
                "IPv4 validation must reject signs and whitespace inside an address");
         const RosIpSelection malformed =
-                SelectRosPcIp("192.168.0.110", malformed_ip);
-        Expect(malformed.ip == "192.168.0.110",
+                SelectRosPcIp(asset_default, malformed_ip);
+        Expect(malformed.ip == asset_default,
                "malformed stored IP must fall back to asset IP");
         Expect(malformed.source == RosIpSource::AssetStoredInvalid,
                "malformed stored IP must report invalid stored source");
@@ -53,7 +59,7 @@ int main() {
            "raw IPv4 validation must reject trailing whitespace");
 
     const VideoReconnectPlan changed =
-            PlanVideoReconnect("192.168.0.110", "10.42.0.7", true, true, false);
+            PlanVideoReconnect(asset_default, "10.42.0.7", true, true, false);
     Expect(changed.restart_main, "changed IP must restart an open main video panel");
     Expect(changed.restart_left_hand,
            "changed IP must restart an enabled left-hand video");

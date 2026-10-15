@@ -7,7 +7,7 @@ from scipy.spatial import KDTree
 
 # ------------------------- Key Parameters -------------------------
 # Dataset path
-SOURCE_DIR = os.path.expanduser("~/openflex_all/openflex_maps/")  # Replace with your dataset path
+SOURCE_DIR = os.environ.get("OPENFLEX_PCD_DIR")
 
 # VDBVolume parameters
 VOXEL_SIZE = 0.02  # Voxel size (smaller values increase precision but require more memory)
@@ -51,6 +51,11 @@ class Dataset:
 
 # ------------------------- Main Program -------------------------
 if __name__ == '__main__':
+    if not SOURCE_DIR:
+        raise SystemExit("Set OPENFLEX_PCD_DIR to the directory containing the input .pcd scans.")
+    if not os.path.isdir(SOURCE_DIR):
+        raise SystemExit(f"OPENFLEX_PCD_DIR is not a directory: {SOURCE_DIR}")
+
     # Initialize VDBVolume
     print("Initializing VDBVolume...")
     vdb_volume = vdbfusion.VDBVolume(voxel_size=VOXEL_SIZE, sdf_trunc=SDF_TRUNC)

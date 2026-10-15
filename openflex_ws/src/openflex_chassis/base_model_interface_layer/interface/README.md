@@ -23,7 +23,7 @@ This package provides custom service definitions used across the swerve chassis 
 ## Build
 
 ```bash
-cd ~/openflex_all/openflex_ws
+cd /path/to/MRS_ROBOT/openflex_ws
 colcon build --packages-select interface
 source install/setup.bash
 ```

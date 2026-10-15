@@ -255,8 +255,7 @@ def main() -> int:
     parser.add_argument(
         "--tokenizer_path",
         default=os.environ.get("PI05_TOKENIZER_PATH")
-        or os.environ.get("PI0_TOKENIZER_PATH")
-        or "/home/openarmx/models/google-paligemma-3b-pt-224",
+        or os.environ.get("PI0_TOKENIZER_PATH"),
         help="Local google-paligemma-3b-pt-224 tokenizer path.",
     )
     parser.add_argument("--dataset_repo_id", default="local/eval_openflex_pi05")

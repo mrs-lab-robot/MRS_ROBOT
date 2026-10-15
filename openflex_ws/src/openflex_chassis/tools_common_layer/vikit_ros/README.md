@@ -38,7 +38,7 @@ Template functions that wrap `rclcpp` parameter access with:
 ## Build
 
 ```bash
-cd ~/openflex_all/openflex_ws
+cd /path/to/MRS_ROBOT/openflex_ws
 colcon build --packages-select vikit_ros
 source install/setup.bash
 ```

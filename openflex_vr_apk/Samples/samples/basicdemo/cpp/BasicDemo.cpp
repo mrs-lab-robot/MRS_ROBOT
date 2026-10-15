@@ -1700,7 +1700,7 @@ void main() {
             !left_hand_video_renderer_ || !right_hand_video_renderer_) {
             return;
         }
-        const std::string host = ros_pc_ip_.empty() ? "192.168.0.110" : ros_pc_ip_;
+        const std::string host = ros_pc_ip_.empty() ? "192.0.2.1" : ros_pc_ip_;
         // ROS pads the 424x240 wrist stream to the H.264 macroblock size.
         constexpr int width = 432;
         constexpr int height = 240;
@@ -1871,7 +1871,7 @@ void main() {
     }
 
     void PrepareVideoEndpoint() {
-        const std::string host = ros_pc_ip_.empty() ? "192.168.0.110" : ros_pc_ip_;
+        const std::string host = ros_pc_ip_.empty() ? "192.0.2.1" : ros_pc_ip_;
         video_stream_client_.SetEndpoint(host, kVideoStreamPort);
     }
 
@@ -2962,7 +2962,7 @@ void main() {
         ip_window_->SetComponentTextColor(ip_subtitle_id_, 0.4f, 0.7f, 0.8f, 1.0f);
 
         // 初始化 IP 编辑缓冲区
-        std::string default_ip = ros_pc_ip_.empty() ? "192.168.0.110" : ros_pc_ip_;
+        std::string default_ip = ros_pc_ip_.empty() ? "192.0.2.1" : ros_pc_ip_;
         ip_edit_buffer_ = default_ip;
 
         // IP 输入框 - 霓虹青色大字体
@@ -3696,7 +3696,7 @@ void main() {
                     ip_plane_id_ = guiScene.AddObject(ipPlane);
                 }
                 // 打开窗口时重置编辑缓冲区为当前 IP
-                ip_edit_buffer_ = ros_pc_ip_.empty() ? "192.168.0.110" : ros_pc_ip_;
+                ip_edit_buffer_ = ros_pc_ip_.empty() ? "192.0.2.1" : ros_pc_ip_;
                 ip_window_->UpdateText(ip_input_id_, ip_edit_buffer_.c_str());
                 ip_window_->UpdateText(ip_status_text_id_, "");
                 ip_window_->SetRendered(true);
@@ -4082,7 +4082,7 @@ private:
     int ip_status_text_id_ = -1;                       ///< 状态提示文字组件 ID
     bool ip_confirmed_ = false;                        ///< IP 是否已确认
     int ip_plane_id_ = -1;                             ///< IP 窗口平面对象 ID
-    std::string ros_pc_ip_{"192.168.0.110"};          ///< ROS PC 的 IP 地址
+    std::string ros_pc_ip_{"192.0.2.1"};              ///< ROS PC 的示例默认 IP 地址
     std::string ip_storage_path_;                      ///< IP 存储文件路径
     std::string ip_edit_buffer_;                       ///< IP 编辑缓冲区
 

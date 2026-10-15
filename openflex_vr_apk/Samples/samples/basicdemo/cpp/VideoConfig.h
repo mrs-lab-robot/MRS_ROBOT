@@ -5,7 +5,7 @@
 
 struct VideoConfig {
     bool enable_stereo = false;
-    std::string ros_host = "192.168.0.110";
+    std::string ros_host = "192.0.2.1";
     int mono_port = 5600;
     int side_by_side_port = 5603;
     // Legacy fields kept while BasicDemo transitions from dual-stream mode.

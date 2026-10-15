@@ -2,7 +2,15 @@
 set -eo pipefail
 
 ROS_SETUP="${ROS_SETUP:-/opt/ros/humble/setup.bash}"
-WS_SETUP="${WS_SETUP:-${HOME}/openflex_all/openflex_ws/install/setup.bash}"
+WS_SETUP="${WS_SETUP:-${OPENFLEX_WS:+${OPENFLEX_WS}/install/setup.bash}}"
+if [[ -z "${WS_SETUP}" ]]; then
+  echo "ERROR: set WS_SETUP or OPENFLEX_WS to the built ROS workspace." >&2
+  exit 2
+fi
+if [[ ! -f "${WS_SETUP}" ]]; then
+  echo "ERROR: workspace setup file does not exist: ${WS_SETUP}" >&2
+  exit 1
+fi
 
 SERIAL_PORT="${SERIAL_PORT:-/dev/ttyACM0}"
 SERIAL_PORT_CANDIDATES="${SERIAL_PORT_CANDIDATES:-/dev/ttyACM0,/dev/ttyUSB0,/dev/ttyACM1,/dev/ttyUSB1,/dev/ttyACM2,/dev/ttyUSB2,/dev/ttyACM3,/dev/ttyUSB3}"

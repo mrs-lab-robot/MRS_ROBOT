@@ -44,7 +44,7 @@ Update the configuration before startup when the physical wiring differs. The ap
 
 ```bash
 # Enter the application directory
-cd ~/openflex_all/openflex_ws/src/openflex_integrated/openflex_manager
+cd /path/to/MRS_ROBOT/openflex_ws/src/openflex_integrated/openflex_manager
 
 # Use the Python environment containing the dependencies and openflex_driver
 python3 main.py

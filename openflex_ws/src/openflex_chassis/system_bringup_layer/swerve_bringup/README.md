@@ -79,7 +79,7 @@ Key bindings: `i`=forward, `,`=backward, `j`=turn left, `l`=turn right, `a`=stra
 ## Build
 
 ```bash
-cd ~/openflex_all/openflex_ws
+cd /path/to/MRS_ROBOT/openflex_ws
 colcon build --packages-select swerve_bringup
 source install/setup.bash
 ```
@@ -114,7 +114,7 @@ This work is licensed under the Creative Commons Attribution-NonCommercial-Share
 
 Copyright (c) 2026 Chengdu Changshu Robot Co., Ltd. (成都长数机器人有限公司)
 
-For more details, see the [LICENSE](LICENSE) file or visit: http://creativecommons.org/licenses/by-nc-sa/4.0/
+For more details, see the [LICENSE](../LICENSE) file or visit: http://creativecommons.org/licenses/by-nc-sa/4.0/
 
 ## Acknowledgments
 

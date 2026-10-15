@@ -40,7 +40,7 @@ OpenFlex is an open-source full-body humanoid robot platform developed by Chengd
 ## Package Index
 
 ```
-openflex_all/
+workspace-root/
 ├── openflex_drivers/                    # Driver packages (.deb, .whl)
 ├── openflex_maps/                       # Map files
 ├── openflex_models/                     # Model/weight files
@@ -228,7 +228,7 @@ OpenFlex single-axis vertical lift column subsystem controlled via CANopen proto
 OpenFlex dual 7-DOF manipulator subsystem based on openarmx-6.0_basic, driven by Robstride motors, supporting multiple teleoperation methods.
 
 **Contents**
-- Refer to [openarmx-6.0_basic](../openarmx-6.0_basic/README.md) for complete documentation
+- Refer to [openarmx-6.0_basic](../openflex_armx/openarmx_ros2/README.md) for complete documentation
 - Dual-arm CAN communication: can1 (left arm) + can2 (right arm)
 - Integrated MoveIt2 motion planning
 - Supports VR, exoskeleton, and bimanual teleoperation

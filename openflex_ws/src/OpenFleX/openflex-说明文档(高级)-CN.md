@@ -75,15 +75,15 @@
 
 #### 1.1.1 确认网络配置
 
-MID360（含MID360/MID360S） 通过以太网输出点云和 IMU 数据。当前项目默认配置如下：
+MID360（含 MID360/MID360S）通过以太网输出点云和 IMU 数据。以下网络参数为示例值，请按机器人和传感器的实际网络替换，并确保与 `src/openflex_chassis/hardware_sensor_layer/livox_ros_driver2/config/MID360_config.json` 一致：
 
 | 项目 | 值 |
 |---|---|
-| 主机 IP | `192.168.1.50` |
+| 主机 IP（示例） | `192.168.1.50` |
 | 子网掩码 | `255.255.255.0` |
-| MID360 IP | `192.168.1.173` |
+| MID360 IP（序列号末两位为 `73` 的示例） | `192.168.1.173` |
 
-说明：MID360的IP地址总为：`192.168.1.1XX`，其中`XX`为MID360传感器SN码的最后两位数字，例如，若激光雷达的SN码为xxxxxxxx73，那么该传感器的IP地址则为`192.168.1.173` 
+在本示例网络中，SN 末两位为 `73` 的 MID360 示例地址为 `192.168.1.173`；请按实际网络替换主机和传感器 IP，并同步修改 `MID360_config.json` 中的 `host_net_info` 与 `lidar_configs[].ip`。
 
 在 Ubuntu 图形界面中配置：
 
@@ -97,8 +97,8 @@ MID360（含MID360/MID360S） 通过以太网输出点云和 IMU 数据。当前
 也可以用项目脚本临时配置并检查连通性：
 
 ```bash
-cd ~/openflex_all/openflex_ws
-./scripts/setup_mid360_network.sh
+cd /path/to/MRS_ROBOT/openflex_ws
+./src/openflex_vla/lerobot_scripts/setup_mid360_network.sh
 ```
 
 等价的手工命令：
@@ -118,7 +118,7 @@ ping 192.168.1.173
 启动前加载工作空间：
 
 ```bash
-cd ~/openflex_all/openflex_ws
+cd /path/to/MRS_ROBOT/openflex_ws
 source install/setup.bash
 ```
 
@@ -1463,7 +1463,7 @@ footprint: "[[-0.37,-0.31],[-0.37,0.31],[0.37,0.31],[0.37,-0.31]]"
 #### 5.1.1 启动全身硬件、SLAM 与相机
 
 ```bash
-cd ~/openflex_all/openflex_ws
+cd /path/to/MRS_ROBOT/openflex_ws
 source install/setup.bash
 
 ros2 launch <openflex_vla_package> wholebody_vla_record.launch.py

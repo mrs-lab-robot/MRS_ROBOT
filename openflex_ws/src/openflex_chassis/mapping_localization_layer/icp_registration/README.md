@@ -80,7 +80,7 @@ Start a live point cloud source first. In the OpenFlex navigation stack this is 
 Edit `config/icp.yaml` or pass parameters so `pcd_path` and `pointcloud_topic` are correct, then run:
 
 ```bash
-cd ~/openflex_all/openflex_ws
+cd /path/to/MRS_ROBOT/openflex_ws
 source install/setup.bash
 ros2 launch icp_registration icp.launch.py
 ```

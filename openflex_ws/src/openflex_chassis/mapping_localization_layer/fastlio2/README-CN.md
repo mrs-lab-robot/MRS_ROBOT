@@ -88,7 +88,7 @@ ros2 topic hz /livox/imu
 ## 启动
 
 ```bash
-cd ~/openflex_all/openflex_ws
+cd /path/to/MRS_ROBOT/openflex_ws
 source install/setup.bash
 ros2 launch fastlio2 lio_launch.py
 ```
@@ -99,7 +99,7 @@ ros2 launch fastlio2 lio_launch.py
 
 ```bash
 ros2 run fastlio2 lio_node --ros-args \
-  -p config_path:=~/openflex_all/openflex_ws/src/openflex_chassis/mapping_localization_layer/fastlio2/config/lio_navigation.yaml
+  -p config_path:=/path/to/MRS_ROBOT/openflex_ws/src/openflex_chassis/mapping_localization_layer/fastlio2/config/lio_navigation.yaml
 ```
 
 ## 检查输出

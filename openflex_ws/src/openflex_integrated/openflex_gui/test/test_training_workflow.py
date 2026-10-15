@@ -211,14 +211,14 @@ class TrainingWorkflowTest(unittest.TestCase):
             "port": 22, "remote_root": "/home/trainer/datasets",
             "python": "/home/trainer/.conda/envs/lerobot/bin/python",
         }
-        remote_dataset = "/home/trainer/openflex_all/datasets/lerobot/pick_cube"
+        remote_dataset = "/home/trainer/openflex_workspace/datasets/lerobot/pick_cube"
         config = self._config(dataset_path=remote_dataset, dataset_is_remote=True)
 
         command = TrainingCommandBuilder.build_training(server, "", config)
         script = command.arguments[-1]
 
-        self.assertIn("/home/trainer/openflex_all/datasets/lerobot/pick_cube/meta/info.json", script)
-        self.assertIn("--dataset.root=/home/trainer/openflex_all/datasets/lerobot/pick_cube", script)
+        self.assertIn("/home/trainer/openflex_workspace/datasets/lerobot/pick_cube/meta/info.json", script)
+        self.assertIn("--dataset.root=/home/trainer/openflex_workspace/datasets/lerobot/pick_cube", script)
         self.assertNotIn("远端没有找到数据集，请先点击", script)
 
     def test_remote_dataset_paths_must_be_absolute_safe_and_cannot_be_uploaded(self):

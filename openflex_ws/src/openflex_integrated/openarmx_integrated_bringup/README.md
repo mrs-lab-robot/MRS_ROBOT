@@ -81,7 +81,7 @@ Independent mode starts two standalone `hands_hardware/o6_driver_node` processes
 # Build
 
 ---
-cd ~/openflex_all/openflex_ws
+cd /path/to/MRS_ROBOT/openflex_ws
 colcon build --packages-select openarmx_integrated_bringup
 
 # Real hardware

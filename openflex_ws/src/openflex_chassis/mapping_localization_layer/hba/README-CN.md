@@ -92,7 +92,7 @@ config/hba.yaml
 ## 启动
 
 ```bash
-cd ~/openflex_all/openflex_ws
+cd /path/to/MRS_ROBOT/openflex_ws
 source install/setup.bash
 ros2 launch hba hba_launch.py
 ```

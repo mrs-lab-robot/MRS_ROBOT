@@ -61,14 +61,14 @@
 ## 3.1 编译
 ```bash
 source /opt/ros/humble/setup.bash
-cd ~/openflex_all/openflex_ws
+cd /path/to/MRS_ROBOT/openflex_ws
 colcon build --symlink-install --packages-select openarmx_battery_monitor
 ```
 
 ## 3.2 启动（推荐）
 ```bash
 source /opt/ros/humble/setup.bash
-source ~/openflex_all/openflex_ws/install/setup.bash
+source /path/to/MRS_ROBOT/openflex_ws/install/setup.bash
 pkill -f jd_battery_master_dual_node || true
 pkill -f "ros2 launch openarmx_battery_monitor auto_pack_overlay.launch.py" || true
 ros2 launch openarmx_battery_monitor auto_pack_overlay.launch.py start_rviz:=true
@@ -91,7 +91,7 @@ ros2 launch openarmx_battery_monitor auto_pack_overlay.launch.py \
 ## 3.3 仅看话题数据
 ```bash
 source /opt/ros/humble/setup.bash
-source ~/openflex_all/openflex_ws/install/setup.bash
+source /path/to/MRS_ROBOT/openflex_ws/install/setup.bash
 ros2 topic echo /battery_state --once
 ```
 

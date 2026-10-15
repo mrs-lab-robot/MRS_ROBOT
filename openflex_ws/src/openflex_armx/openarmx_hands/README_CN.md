@@ -6,7 +6,7 @@
 ### 启动共总线真机（默认）
 
 ```bash
-cd ~/openflex_all/openflex_ws
+cd /path/to/MRS_ROBOT/openflex_ws
 source install/setup.bash
 ros2 launch openarmx_integrated_bringup integrated_robot_o6_bringup.launch.py \
   control_mode:=mit \
@@ -18,7 +18,7 @@ ros2 launch openarmx_integrated_bringup integrated_robot_o6_bringup.launch.py \
 ### 启动独立 O6 真机
 
 ```bash
-cd ~/openflex_all/openflex_ws
+cd /path/to/MRS_ROBOT/openflex_ws
 source install/setup.bash
 ros2 launch openarmx_hand_bringup openarmx.bimanual.o6.launch.py \
   o6_hardware_mode:=independent \
@@ -31,7 +31,7 @@ ros2 launch openarmx_hand_bringup openarmx.bimanual.o6.launch.py \
 ### 仿真：
 
 ```bash
-cd ~/openflex_all/openflex_ws
+cd /path/to/MRS_ROBOT/openflex_ws
 source install/setup.bash
 ros2 launch openarmx_integrated_bringup integrated_robot_o6_bringup.launch.py \
   use_fake_hardware:=true \
@@ -43,7 +43,7 @@ ros2 launch openarmx_integrated_bringup integrated_robot_o6_bringup.launch.py \
 ### 启动 VR
 
 ```bash
-cd ~/openflex_all/openflex_ws
+cd /path/to/MRS_ROBOT/openflex_ws
 source install/setup.bash
 ros2 launch openarmx_integrated_bringup integrated_vr_teleop.launch.py vr_chassis:=true
 ```
@@ -54,7 +54,7 @@ ros2 launch openarmx_integrated_bringup integrated_vr_teleop.launch.py vr_chassi
 ### 启动 HIGVR 手套读取(有摇杆部件)
 
 ```bash
-cd ~/openflex_all/openflex_ws
+cd /path/to/MRS_ROBOT/openflex_ws
 source install/setup.bash
 ros2 launch openarmx_hands_hig higvr_joystick.launch.py
 ```
@@ -82,7 +82,7 @@ ros2 topic echo /pico_right_controller/joystick_y
 ### HIGVR 到 O6 的桥接
 
 ```bash
-cd ~/openflex_all/openflex_ws
+cd /path/to/MRS_ROBOT/openflex_ws
 source install/setup.bash
 ros2 launch openarmx_hands_bridge higvr_to_o6.launch.py hand:=both
 ```
@@ -94,7 +94,7 @@ ros2 launch openarmx_hands_bridge higvr_to_o6.launch.py hand:=both
 ### 启动共总线真机（默认）
 
 ```bash
-cd ~/openflex_all/openflex_ws
+cd /path/to/MRS_ROBOT/openflex_ws
 source install/setup.bash
 ros2 launch openarmx_hand_bringup openarmx.bimanual.o6.launch.py \
   control_mode:=mit \
@@ -130,7 +130,7 @@ ros2 launch openarmx_hand_bringup openarmx.bimanual.o6.launch.py \
 ### 启动 pico 桥接
 
 ```bash
-cd ~/openflex_all/openflex_ws
+cd /path/to/MRS_ROBOT/openflex_ws
 source install/setup.bash
 ros2 run openarmx_teleop_bridge_vr openarmx_teleop_bridge_vr_node
 ```
@@ -140,7 +140,7 @@ ros2 run openarmx_teleop_bridge_vr openarmx_teleop_bridge_vr_node
 ### 启动 ik 逆解
 
 ```bash
-cd ~/openflex_all/openflex_ws
+cd /path/to/MRS_ROBOT/openflex_ws
 source install/setup.bash
 ros2 launch openarmx_teleop_vr teleop_vr.launch.py controller_pose_mode:="hand"
 ```
@@ -150,7 +150,7 @@ ros2 launch openarmx_teleop_vr teleop_vr.launch.py controller_pose_mode:="hand"
 ### 启动 HIGVR 手套读取
 
 ```bash
-cd ~/openflex_all/openflex_ws
+cd /path/to/MRS_ROBOT/openflex_ws
 source install/setup.bash
 ros2 launch openarmx_hands_hig higvr_both.launch.py
 ```
@@ -168,12 +168,12 @@ ros2 topic echo /higvr/hand_frame
 ### HIGVR 到 O6 的桥接
 
 ```bash
-cd ~/openflex_all/openflex_ws
+cd /path/to/MRS_ROBOT/openflex_ws
 source install/setup.bash
 ros2 launch openarmx_hands_bridge higvr_to_o6.launch.py hand:=both
 ```
 
-完整的 HIGVR 到 O6 控制流程和故障排查参阅 [`src/openarmx_hand_control/README_CN.md`](src/openarmx_hand_control/README_CN.md)。
+完整的 HIGVR 到 O6 控制流程和故障排查参阅 [`openarmx_hand_control/README_CN.md`](openarmx_hand_control/README_CN.md)。
 
 ---
 

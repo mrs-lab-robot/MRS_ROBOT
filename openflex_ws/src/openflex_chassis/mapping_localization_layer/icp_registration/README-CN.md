@@ -80,7 +80,7 @@ config/icp.yaml
 先编辑 `config/icp.yaml`，或通过参数传入正确的 `pcd_path` 和 `pointcloud_topic`，然后运行：
 
 ```bash
-cd ~/openflex_all/openflex_ws
+cd /path/to/MRS_ROBOT/openflex_ws
 source install/setup.bash
 ros2 launch icp_registration icp.launch.py
 ```

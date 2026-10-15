@@ -28,11 +28,8 @@ def generate_launch_description():
     use_fake_hardware = LaunchConfiguration("use_fake_hardware", default="true")
 
     # Teleop defaults for the OpenFlex Pico relative bridge.
-    try:
-        openarmx_description_share = get_package_share_directory("openarmx_description")
-        default_urdf = os.path.join(openarmx_description_share, "urdf", "robot", "openarmx_robot.urdf")
-    except Exception:
-        default_urdf = os.path.expanduser("~/openflex_all/openflex_ws/src/openarmx/openarmx_description/urdf/robot/openarmx_robot.urdf")
+    openarmx_description_share = get_package_share_directory("openarmx_description")
+    default_urdf = os.path.join(openarmx_description_share, "urdf", "robot", "openarmx_robot.urdf")
 
     urdf_path = LaunchConfiguration("urdf_path", default=default_urdf)
     control_rate = LaunchConfiguration("control_rate", default="100.0")

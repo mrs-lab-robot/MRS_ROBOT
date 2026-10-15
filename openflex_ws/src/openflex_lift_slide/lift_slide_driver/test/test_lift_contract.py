@@ -1,6 +1,8 @@
+import os
 from pathlib import Path
 import re
 
+import pytest
 import yaml
 
 
@@ -8,8 +10,21 @@ WORKSPACE = Path(__file__).resolve().parents[4]
 LIFT_DRIVER = WORKSPACE / "src/openflex_lift_slide/lift_slide_driver"
 LIFT_BRINGUP = WORKSPACE / "src/openflex_lift_slide/lift_slide_bringup"
 INTEGRATED = WORKSPACE / "src/openflex_integrated/openarmx_integrated_bringup"
-CAN_HEADER = Path("/home/openflex/openflex/openflex_driver_now/openflex_can/include/openflex_can/lift/lift_canopen_master.hpp")
-LD2_HEADER = Path("/home/openflex/openflex/openflex_driver_now/openflex_can/include/openflex_can/lift/ld2_canopen_drive.hpp")
+CAN_ROOT = (
+    Path(os.environ["OPENFLEX_CAN_ROOT"]).expanduser()
+    if os.environ.get("OPENFLEX_CAN_ROOT")
+    else None
+)
+
+
+def _external_can_source(relative_path: str) -> Path:
+    if CAN_ROOT is None:
+        pytest.skip("Set OPENFLEX_CAN_ROOT to the external openflex_can driver source root")
+    path = CAN_ROOT / relative_path
+    assert path.is_file(), (
+        f"OPENFLEX_CAN_ROOT={CAN_ROOT} does not contain the expected driver source file: {path}"
+    )
+    return path
 
 
 def _parameters(path: Path):
@@ -49,15 +64,18 @@ def test_calibration_file_is_package_owned_and_explicitly_passed():
 
 
 def test_lower_can_exposes_detailed_sdo_result():
-    header = CAN_HEADER.read_text(encoding="utf-8")
+    header = _external_can_source(
+        "include/openflex_can/lift/lift_canopen_master.hpp"
+    ).read_text(encoding="utf-8")
     assert "struct SdoResult" in header
     assert "sdo_write_ex" in header
     assert "sdo_read_ex" in header
 
 
 def test_ld2_protocol_is_owned_by_low_level_driver():
-    assert LD2_HEADER.exists()
-    header = LD2_HEADER.read_text(encoding="utf-8")
+    header = _external_can_source(
+        "include/openflex_can/lift/ld2_canopen_drive.hpp"
+    ).read_text(encoding="utf-8")
     assert "class Ld2CanopenDrive" in header
     assert "read_actual_position" in header
     assert "write_controlword" in header
@@ -139,7 +157,7 @@ def test_zeroing_confirms_drive_and_position_transitions_instead_of_fixed_delays
 
 
 def test_ld2_clear_position_uses_the_four_byte_object_width():
-    source = Path("/home/openflex/openflex/openflex_driver_now/openflex_can/src/lift/ld2_canopen_drive.cpp").read_text(encoding="utf-8")
+    source = _external_can_source("src/lift/ld2_canopen_drive.cpp").read_text(encoding="utf-8")
     clear_start = source.index("bool Ld2CanopenDrive::clear_position")
     clear_end = source.index("bool Ld2CanopenDrive::send_velocity_command", clear_start)
     clear_position = source[clear_start:clear_end]

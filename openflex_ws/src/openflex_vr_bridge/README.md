@@ -84,7 +84,7 @@ The node accepts text-based datagrams in several formats:
 # Build
 
 ---
-cd ~/openflex_all/openflex_ws
+cd /path/to/MRS_ROBOT/openflex_ws
 colcon build --packages-select openflex_vr_bridge
 
 # Run standalone
@@ -103,7 +103,7 @@ ros2 run openflex_vr_bridge pico_pose_bridge_node --ros-args \
 
 ## APK
 
-The VR APK files are distributed outside this ROS package under `~/openflex_all/openflex_vr_apk/apk/`: `pico/OpenFlex.apk` is the Pico Android app, and `quest/openarmx-vr-quest.apk` is the Quest build. The app streams controller/tracker data to this bridge node via UDP. Install the matching APK on the VR device and ensure network connectivity.
+The VR APK files are distributed outside this ROS package under `/path/to/MRS_ROBOT/openflex_vr_apk/apk/`: `pico/OpenFlex.apk` is the Pico Android app, and `quest/openarmx-vr-quest.apk` is the Quest build. The app streams controller/tracker data to this bridge node via UDP. Install the matching APK on the VR device and ensure network connectivity.
 
 ## Prerequisites
 

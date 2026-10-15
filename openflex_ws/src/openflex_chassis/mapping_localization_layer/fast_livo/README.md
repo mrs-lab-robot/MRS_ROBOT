@@ -98,7 +98,7 @@ ros2 topic hz /livox/imu
 ## Start OpenFlex LIO-Compatible Pipeline
 
 ```bash
-cd ~/openflex_all/openflex_ws
+cd /path/to/MRS_ROBOT/openflex_ws
 source install/setup.bash
 ros2 launch fast_livo swerve_lio.launch.py
 ```
@@ -108,8 +108,8 @@ Useful launch arguments:
 ```bash
 ros2 launch fast_livo swerve_lio.launch.py \
   namespace:=fastlio2 \
-  core_params_file:=~/openflex_all/openflex_ws/src/openflex_chassis/mapping_localization_layer/fast_livo/config/livo_navigation.yaml \
-  bridge_params_file:=~/openflex_all/openflex_ws/src/openflex_chassis/mapping_localization_layer/fast_livo/config/bridge_navigation.yaml
+  core_params_file:=/path/to/MRS_ROBOT/openflex_ws/src/openflex_chassis/mapping_localization_layer/fast_livo/config/livo_navigation.yaml \
+  bridge_params_file:=/path/to/MRS_ROBOT/openflex_ws/src/openflex_chassis/mapping_localization_layer/fast_livo/config/bridge_navigation.yaml
 ```
 
 For mapping, use `livo_mapping.yaml` and `bridge_mapping.yaml`; `pgo/launch/pgo_launch.py` already does this composition.

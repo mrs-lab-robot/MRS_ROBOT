@@ -5,7 +5,7 @@ This directory stores the local dependency and driver packages required by OpenF
 The recommended method is to install everything through the installer script:
 
 ```bash
-cd ~/openflex_all/openflex_ws/src/OpenFlex
+cd /path/to/MRS_ROBOT/openflex_ws/src/OpenFlex
 chmod +x ./install_openflex_drivers_and_build.sh
 ./install_openflex_drivers_and_build.sh
 ```

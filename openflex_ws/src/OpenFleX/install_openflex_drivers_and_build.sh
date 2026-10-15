@@ -2,12 +2,8 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-HOME_OPENFLEX_ROOT="${HOME}/openflex_all"
-HOME_WORKSPACE_DIR="${HOME_OPENFLEX_ROOT}/openflex_ws"
 if [[ -n "${OPENFLEX_WORKSPACE:-}" ]]; then
   WORKSPACE_DIR="$(cd "${OPENFLEX_WORKSPACE}" && pwd)"
-elif [[ -d "${HOME_WORKSPACE_DIR}/src" ]]; then
-  WORKSPACE_DIR="${HOME_WORKSPACE_DIR}"
 elif [[ -d "${SCRIPT_DIR}/src" ]]; then
   WORKSPACE_DIR="${SCRIPT_DIR}"
 elif [[ "$(basename "$(dirname "${SCRIPT_DIR}")")" == "src" ]]; then
@@ -26,7 +22,7 @@ if [[ -n "${OPENFLEX_INSTALL_ROOT:-}" ]]; then
 elif [[ -n "${OPENFLEX_WORKSPACE:-}" ]]; then
   BOOTSTRAP_ROOT="$(cd "${WORKSPACE_DIR}/.." && pwd)"
 else
-  BOOTSTRAP_ROOT="${HOME_OPENFLEX_ROOT}"
+  BOOTSTRAP_ROOT="${OPENFLEX_ROOT}"
 fi
 ROS_SETUP="/opt/ros/humble/setup.bash"
 BUILD_TYPE="Release"

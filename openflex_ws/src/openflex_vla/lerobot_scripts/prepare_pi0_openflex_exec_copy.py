@@ -74,13 +74,15 @@ def _tokenizer_candidates() -> list[Path]:
 
     candidates.extend(
         [
-            Path("/home/openarmx/models/google-paligemma-3b-pt-224"),
-            Path("/home/openarmx/models/paligemma-3b-pt-224"),
-            Path("/home/tt_user/models/google-paligemma-3b-pt-224"),
+            Path.home() / "models" / "google-paligemma-3b-pt-224",
+            Path.home() / "models" / "paligemma-3b-pt-224",
         ]
     )
 
-    hub_root = Path.home() / ".cache" / "huggingface" / "hub"
+    hf_home = Path(
+        os.environ.get("HF_HOME", Path.home() / ".cache" / "huggingface")
+    ).expanduser()
+    hub_root = Path(os.environ.get("HF_HUB_CACHE", hf_home / "hub")).expanduser()
     snapshot_root = hub_root / "models--google--paligemma-3b-pt-224" / "snapshots"
     if snapshot_root.exists():
         candidates.extend(sorted(path for path in snapshot_root.iterdir() if path.is_dir()))

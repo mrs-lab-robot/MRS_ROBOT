@@ -75,7 +75,7 @@ ros2 param set /openarmx_head_hardware_params kd_openarmx_head_pitch_joint 5.0
 ## 编译
 
 ```bash
-cd ~/openflex_ws
+cd /path/to/MRS_ROBOT/openflex_ws
 colcon build --packages-select openarmx_head_hardware
 source install/setup.bash
 ```

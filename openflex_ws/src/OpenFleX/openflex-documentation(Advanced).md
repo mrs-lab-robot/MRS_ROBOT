@@ -25,13 +25,15 @@ English | [中文](./openflex-说明文档(高级)-CN.md)
 
 ### 1.1 Quick Start
 
-The primary sensor is the Livox Mid-360 3D LiDAR with built-in IMU. Network configuration is required before starting the driver.
+The primary sensor is the Livox Mid-360 3D LiDAR with built-in IMU. Network configuration is required before starting the driver. The following IP values are examples; replace them with the addresses used by your host and sensor, and keep them consistent with `src/openflex_chassis/hardware_sensor_layer/livox_ros_driver2/config/MID360_config.json`.
 
 | Item | Value |
 |------|-------|
-| Host IP | 192.168.1.50 |
+| Host IP (example) | 192.168.1.50 |
 | Netmask | 255.255.255.0 |
-| MID360 IP | 192.168.1.173 |
+| MID360 IP (serial suffix 73 example) | 192.168.1.173 |
+
+In this example network, a MID360 with a serial-number suffix of `73` uses `192.168.1.173`; replace this and the host IP with the values configured for your equipment. Update the `host_net_info` and `lidar_configs[].ip` entries in `MID360_config.json` accordingly.
 
 ```bash
 sudo ip addr add 192.168.1.50/24 dev eno1

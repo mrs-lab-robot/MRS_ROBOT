@@ -23,7 +23,7 @@
 ## 编译
 
 ```bash
-cd ~/openflex_all/openflex_ws
+cd /path/to/MRS_ROBOT/openflex_ws
 colcon build --packages-select interface
 source install/setup.bash
 ```

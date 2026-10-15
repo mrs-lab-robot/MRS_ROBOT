@@ -18,7 +18,7 @@ RealSense is not used as a stereo camera.
 ## Preparation
 
 ```bash
-cd ~/openflex_all/openflex_ws
+cd /path/to/MRS_ROBOT/openflex_ws
 source install/setup.bash
 ```
 

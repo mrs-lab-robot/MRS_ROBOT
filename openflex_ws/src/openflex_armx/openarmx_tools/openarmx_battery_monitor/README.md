@@ -62,14 +62,14 @@ Power lines are typically red and black (P+/P-).
 ### 3.1 Build
 ```bash
 source /opt/ros/humble/setup.bash
-cd ~/openflex_all/openflex_ws
+cd /path/to/MRS_ROBOT/openflex_ws
 colcon build --symlink-install --packages-select openarmx_battery_monitor
 ```
 
 ### 3.2 Launch (Recommended)
 ```bash
 source /opt/ros/humble/setup.bash
-source ~/openflex_all/openflex_ws/install/setup.bash
+source /path/to/MRS_ROBOT/openflex_ws/install/setup.bash
 pkill -f jd_battery_master_dual_node || true
 pkill -f "ros2 launch openarmx_battery_monitor auto_pack_overlay.launch.py" || true
 ros2 launch openarmx_battery_monitor auto_pack_overlay.launch.py start_rviz:=true
@@ -87,7 +87,7 @@ or `/dev/serial/by-id/...` for `serial_port` so unrelated serial devices are nev
 ### 3.3 View Topic Data Only
 ```bash
 source /opt/ros/humble/setup.bash
-source ~/openflex_all/openflex_ws/install/setup.bash
+source /path/to/MRS_ROBOT/openflex_ws/install/setup.bash
 ros2 topic echo /battery_state --once
 ```
 

@@ -73,7 +73,7 @@ void PCLFiltersNode::publishMap() { map_publisher_->publish(map_topic_msg_); }
 void PCLFiltersNode::declareParameters()
 {
   declare_parameter("pcd_path", "");
-  declare_parameter("file_directory", "~/openflex_all/openflex_maps/pcd2pgm/");
+  declare_parameter("file_directory", "");
   declare_parameter("file_name", "RMUC");
   declare_parameter("thre_z_min", 0.5);
   declare_parameter("thre_z_max", 2.0);
@@ -100,6 +100,10 @@ void PCLFiltersNode::getParameters()
   if (!pcd_path_.empty()) {
     pcd_file_ = expandUserPath(pcd_path_);
     return;
+  }
+
+  if (file_directory_.empty()) {
+    throw std::runtime_error("Set the 'pcd_path' or 'file_directory' ROS parameter to the input PCD location.");
   }
 
   file_directory_ = expandUserPath(file_directory_);

@@ -79,7 +79,7 @@ ros2 run swerve_bringup swerve_teleop.py
 ## 编译
 
 ```bash
-cd ~/openflex_all/openflex_ws
+cd /path/to/MRS_ROBOT/openflex_ws
 colcon build --packages-select swerve_bringup
 source install/setup.bash
 ```
@@ -114,7 +114,7 @@ source install/setup.bash
 
 版权所有 (c) 2026 成都长数机器人有限公司 (Chengdu Changshu Robot Co., Ltd.)
 
-详情请参阅 [LICENSE_CN.md](LICENSE) 文件或访问：http://creativecommons.org/licenses/by-nc-sa/4.0/
+详情请参阅 [LICENSE](../LICENSE) 文件或访问：http://creativecommons.org/licenses/by-nc-sa/4.0/
 
 ## 致谢
 

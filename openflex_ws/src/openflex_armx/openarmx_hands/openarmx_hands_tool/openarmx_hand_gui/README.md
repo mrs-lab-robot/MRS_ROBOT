@@ -5,7 +5,7 @@ English | [中文](README_CN.md)
 ## Build
 
 ```bash
-cd /home/openarmx/openarmx_hands
+cd $HOME/openarmx_hands
 colcon build --symlink-install --packages-select openarmx_hand_gui
 source install/setup.bash
 ```

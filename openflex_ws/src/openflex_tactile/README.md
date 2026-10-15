@@ -79,7 +79,7 @@ openflex_tactile/
 
 ```bash
 source /opt/ros/humble/setup.bash
-source /home/1024201092WYH/openflex_all/openflex_ws/install/setup.bash
+source /path/to/MRS_ROBOT/openflex_ws/install/setup.bash
 ros2 launch openflex_tactile_driver tactile.launch.py
 ```
 

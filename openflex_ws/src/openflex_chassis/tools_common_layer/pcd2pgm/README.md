@@ -32,8 +32,8 @@ This package provides a ROS 2 node that loads a 3D PCD point cloud file, applies
 | Parameter | Default | Description |
 |-----------|---------|-------------|
 | `pcd_path` | `""` | Absolute path to input PCD file (overrides file_directory/file_name) |
-| `file_directory` | `~/openflex_all/openflex_maps/pcd2pgm/` | Directory containing PCD file |
-| `file_name` | `RMUC` | PCD file name (without .pcd extension) |
+| `file_directory` | `""` | Optional directory, used with `file_name` only when `pcd_path` is unset |
+| `file_name` | `map` | PCD file name without the `.pcd` extension (set by the default YAML config) |
 | `thre_z_min` | `0.5` | Minimum Z height for pass-through filter (m) |
 | `thre_z_max` | `2.0` | Maximum Z height for pass-through filter (m) |
 | `flag_pass_through` | `false` | Invert pass-through filter (remove inside range) |
@@ -58,14 +58,15 @@ Launch arguments:
 ## Build
 
 ```bash
-cd ~/openflex_all/openflex_ws
+cd /path/to/MRS_ROBOT/openflex_ws
 colcon build --packages-select pcd2pgm
 source install/setup.bash
 ```
 
 ## Configuration
 
-The default config file is at `config/pcd.yaml`. The production config uses:
+The default YAML config leaves `file_directory` empty so it does not bind to a machine-specific map location. Prefer passing `pcd_path:=/path/to/map.pcd` to the launch file; to use `file_directory` with `file_name`, first set the directory in `config/pcd.yaml`. The sample filter settings are:
+
 - `thre_z_min: -0.10`, `thre_z_max: 0.35` (ground-level obstacles)
 - `map_resolution: 0.05` (5 cm grid)
 - `flag_pass_through: true`

@@ -8,13 +8,13 @@ This package starts the Livox MID360 ROS 2 driver and publishes LiDAR point clou
 
 ## Prerequisite: Configure Wired Network
 
-Before starting the driver, configure the wired network interface connected to the MID360. The current `MID360_config.json` expects the host computer to use:
+Before starting the driver, configure the wired network interface connected to the MID360. The IP values below are examples; replace them with the addresses used by your host and sensor, and keep them consistent with `config/MID360_config.json`:
 
 | Item | Value |
 |---|---|
-| Host IP | `192.168.1.50` |
+| Host IP (example) | `192.168.1.50` |
 | Netmask | `255.255.255.0` |
-| MID360 IP | `192.168.1.173` |
+| MID360 IP (serial suffix `73` example) | `192.168.1.173` |
 
 In Ubuntu Settings:
 
@@ -30,17 +30,16 @@ In Ubuntu Settings:
 7. Click `Apply`.
 8. Reconnect the wired network or toggle it off and on.
 
-The driver will not receive data correctly until this network step is complete.
+The `.173` address is a sample for a MID360 whose serial-number suffix is `73`; replace it with the IP assigned to your sensor. The driver will not receive data correctly until this network step is complete.
 
 Optional terminal equivalent:
 
 ```bash
-sudo ip addr flush dev eno1
 sudo ip addr add 192.168.1.50/24 dev eno1
 sudo ip link set eno1 up
 ```
 
-Replace `eno1` with the actual wired interface name if needed.
+This example does not remove existing addresses. Replace `eno1` and the IP values with your actual network settings.
 
 ## Network Configuration File
 
@@ -71,7 +70,7 @@ Important values:
 ## Source Workspace
 
 ```bash
-cd ~/openflex_all/openflex_ws
+cd /path/to/MRS_ROBOT/openflex_ws
 source install/setup.bash
 ```
 

@@ -64,12 +64,12 @@ source install/setup.bash
 \n[English](./README.md) | 中文
 
 ---
-/home/openarmx/openarmx_ws/src/openarmx_ros2/openarmx_bimanual_moveit_config/run_bimanual_moveit_with_can2.0.sh
+$HOME/openarmx_ws/src/openarmx_ros2/openarmx_bimanual_moveit_config/run_bimanual_moveit_with_can2.0.sh
 # 仿真模式
 \n[English](./README.md) | 中文
 
 ---
-/home/openarmx/openarmx_ws/src/openarmx_ros2/openarmx_bimanual_moveit_config/run_bimanual_moveit_sim.sh
+$HOME/openarmx_ws/src/openarmx_ros2/openarmx_bimanual_moveit_config/run_bimanual_moveit_sim.sh
 ```
 
 ## 许可证

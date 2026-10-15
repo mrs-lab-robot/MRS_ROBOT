@@ -71,7 +71,7 @@
 英文=[ Enter target IP and confirm ]
 
 [IP 输入框默认值]
-默认=192.168.0.110
+默认=192.0.2.1
 当前值={ros_pc_ip_}
 
 [状态提示 - IP 格式错误]

@@ -1,20 +1,27 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-cd "$HOME/openflex_all/openflex_ws"
+if [[ -z "${MODEL_PATH:-}" ]]; then
+  printf 'MODEL_PATH is required; set it to the pretrained_model directory.\n' >&2
+  exit 2
+fi
+
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+OPENFLEX_WS="${OPENFLEX_WS:-$(cd -- "${SCRIPT_DIR}/../../.." && pwd)}"
+SCHEMA_CONFIG="${SCHEMA_CONFIG:-${OPENFLEX_WS}/src/openflex_vla/config/schemas/chassis_lio_act_vel.yaml}"
+CAMERA_CONFIG="${CAMERA_CONFIG:-${OPENFLEX_WS}/src/openflex_vla/config/cameras/cameras_config.yaml}"
+DATASET_REPO_ID="${DATASET_REPO_ID:-local/eval_openflex}"
+TASK_DESCRIPTION="${TASK_DESCRIPTION:-OpenFlex policy evaluation}"
+
+cd "${OPENFLEX_WS}"
 source install/setup.bash
 
-export LEROBOT_PYTHON="${LEROBOT_PYTHON:-/home/openarmx/anaconda3/envs/lerobot/bin/python}"
-
-SCHEMA="$HOME/openflex_all/openflex_ws/src/openflex_vla/config/schemas/chassis_lio_act_vel.yaml"
-MODEL="$HOME/openflex_all/openflex_models/openflex_walk_and_grasp_8_output/checkpoints/060000/pretrained_model"
-
 exec ./src/openflex_vla/lerobot_scripts/lerobot-infer-openflex.py \
-  --schema_config="${SCHEMA}" \
-  --camera_config=unused \
-  --model_path="${MODEL}" \
-  --dataset_repo_id=local/eval_openflex_walk_and_grasp_8 \
-  --task "Walk to the table and pick up the cup" \
+  --schema_config="${SCHEMA_CONFIG}" \
+  --camera_config="${CAMERA_CONFIG}" \
+  --model_path="${MODEL_PATH}" \
+  --dataset_repo_id="${DATASET_REPO_ID}" \
+  --task "${TASK_DESCRIPTION}" \
   --fps 15 \
   --episode_time_s 120 \
   --num_episodes 1

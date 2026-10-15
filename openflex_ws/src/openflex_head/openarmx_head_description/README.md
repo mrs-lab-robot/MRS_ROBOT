@@ -70,7 +70,7 @@ openarmx_head_description/
 ## Build
 
 ```bash
-cd ~/openflex_ws
+cd /path/to/MRS_ROBOT/openflex_ws
 colcon build --packages-select openarmx_head_description
 source install/setup.bash
 ```

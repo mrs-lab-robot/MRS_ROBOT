@@ -34,7 +34,7 @@
 ## 编译
 
 ```bash
-cd ~/openflex_ws
+cd /path/to/MRS_ROBOT/openflex_ws
 colcon build --packages-select openarmx_head_joint_slider_panel
 source install/setup.bash
 ```

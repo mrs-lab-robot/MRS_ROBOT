@@ -86,7 +86,7 @@
 # 编译
 
 ---
-cd ~/openflex_all/openflex_ws
+cd /path/to/MRS_ROBOT/openflex_ws
 colcon build --packages-select openflex_vr_bridge
 
 # 独立运行
@@ -105,7 +105,7 @@ ros2 run openflex_vr_bridge pico_pose_bridge_node --ros-args \
 
 ## APK
 
-VR APK 文件放在 ROS 包外部的 `~/openflex_all/openflex_vr_apk/apk/` 下：`pico/OpenFlex.apk` 是运行在 Pico VR 头显上的 Android 应用；`quest/openarmx-vr-quest.apk` 是 Quest 版本。应用通过 UDP 向本桥接节点发送手柄/追踪器数据。请将对应 APK 安装到 VR 设备上并确保网络连通。
+VR APK 文件放在 ROS 包外部的 `/path/to/MRS_ROBOT/openflex_vr_apk/apk/` 下：`pico/OpenFlex.apk` 是运行在 Pico VR 头显上的 Android 应用；`quest/openarmx-vr-quest.apk` 是 Quest 版本。应用通过 UDP 向本桥接节点发送手柄/追踪器数据。请将对应 APK 安装到 VR 设备上并确保网络连通。
 
 ## 前置条件
 

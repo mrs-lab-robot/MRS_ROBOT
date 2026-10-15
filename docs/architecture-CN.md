@@ -1,6 +1,8 @@
 # 项目架构
 
-真机仓库（当前工作区根 `MRS_ROBOT/`）+ 仿真仓库 `MRS_ROBOT_sim/` 的完整目录树。
+本图概览本仓库的 ROS 2/实体机器人软件结构，以及需要单独获取的仿真仓库 `MRS_ROBOT_sim/`；后者不是本仓库子模块，不会随本仓库克隆。
+
+机器 profile 的位置、字段、变量展开和网络要求见[配置指南](configuration.md)；项目入口与依赖边界见[仓库 README](../README.md)。
 
 ## 真机仓库：MRS_ROBOT/
 
@@ -30,7 +32,11 @@ MRS_ROBOT/
 │       ├── lerobot_scripts/                  数据采集 / 回放 / 训练 / 推理入口
 │       └── config/                           相机、触觉、观测/动作格式配置
 ├── openflex_drivers/                         真机驱动安装包 + 硬件配置
-└── openflex_vr_apk/                          Quest/Pico VR 控制端应用（APK）
+├── openflex_vr_apk/                          Quest/Pico VR 控制端应用（APK）
+├── README.md                                 项目入口、依赖边界与基本使用说明
+└── docs/
+    ├── architecture-CN.md                    项目架构说明
+    └── configuration.md                      机器 profile 配置指南
 ```
 
 ## 仿真仓库：MRS_ROBOT_sim/

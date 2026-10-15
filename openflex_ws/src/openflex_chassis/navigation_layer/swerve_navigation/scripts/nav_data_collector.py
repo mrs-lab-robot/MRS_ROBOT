@@ -2,6 +2,7 @@
 """
 Nav Data Collector — 后台数据采集 + 自动分析 + 调参建议
 用法: python3 nav_data_collector.py
+      OPENFLEX_LOG_DIR=/path/to/logs python3 nav_data_collector.py
       Ctrl+C 停止采集并生成分析报告
 
 采集数据:
@@ -30,7 +31,9 @@ from nav_msgs.msg import Odometry, Path
 from geometry_msgs.msg import Twist, TwistStamped
 from sensor_msgs.msg import JointState
 
-LOG_BASE = os.path.expanduser("~/openflex_all/openflex_ws/log")
+LOG_BASE = os.environ.get("OPENFLEX_LOG_DIR") or os.path.join(
+    os.environ.get("XDG_STATE_HOME", os.path.expanduser("~/.local/state")), "openflex"
+)
 
 STEER_JOINTS = ["fl_steering_joint", "fr_steering_joint",
                 "bl_steering_joint", "br_steering_joint"]

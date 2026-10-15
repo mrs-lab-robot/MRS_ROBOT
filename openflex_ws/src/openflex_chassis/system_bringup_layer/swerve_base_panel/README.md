@@ -81,8 +81,9 @@ ros2 launch openarmx_integrated_bringup integrated_robot_bringup.launch.py
 
 ## Build
 
+Run from the ROS workspace root:
+
 ```bash
-cd /home/openflex/openflex_all_new/experimental_version/openflex_ws
 colcon build --packages-select swerve_base_panel
 source install/setup.bash
 ```
@@ -102,7 +103,7 @@ This package is licensed under Creative Commons Attribution-NonCommercial-ShareA
 
 Copyright (c) 2026 Chengdu Changshu Robot Co., Ltd.
 
-For details, please refer to the [LICENSE](LICENSE) file or visit: http://creativecommons.org/licenses/by-nc-sa/4.0/
+For details, please refer to the [LICENSE](../LICENSE) file or visit: http://creativecommons.org/licenses/by-nc-sa/4.0/
 
 ## Acknowledgments
 

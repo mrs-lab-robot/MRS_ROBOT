@@ -25,7 +25,8 @@
 启动后在另一个终端运行 lerobot-record 即可录制数据。
 如需让 `odom_x / odom_y / odom_theta` 在每个 episode 开始时精确归零，
 请使用本地补丁版
-`~/openflex_all/openflex_ws/src/openflex_vla/lerobot_scripts/lerobot_record_openflex.py`。
+`$OPENFLEX_WS/src/openflex_vla/lerobot_scripts/lerobot_record_openflex.py`。
+运行前将 `OPENFLEX_WS` 设为实际的 `openflex_ws` 路径。
 
 使用方法:
     # 真实硬件 (默认)
@@ -38,10 +39,11 @@
     ros2 launch openarmx_lerobot wholebody_vla_record.launch.py use_rviz:=false
 
     # 数据采集时启用已有地图定位
+    export OPENFLEX_MAPS_DIR=/path/to/openflex_maps
     export MAP_NAME=your_map
     ros2 launch openarmx_lerobot wholebody_vla_record.launch.py \
-      pcd_path:="$HOME/openflex_all/openflex_maps/3d/$MAP_NAME/map.pcd" \
-      map_yaml:="$HOME/openflex_all/openflex_maps/2d/$MAP_NAME/map.yaml" \
+      pcd_path:="$OPENFLEX_MAPS_DIR/3d/$MAP_NAME/map.pcd" \
+      map_yaml:="$OPENFLEX_MAPS_DIR/2d/$MAP_NAME/map.yaml" \
       initial_pose:="[0.0,0.0,0.0,0.0,0.0,0.0]"
 
     # 单独启动 VR 遥操；录制完成或 replay 前只需要 Ctrl+C 这个终端
@@ -502,13 +504,15 @@ def generate_launch_description():
             '  7. For replay support:     ./src/openflex_vla/lerobot_scripts/start_vla_replay.sh\n'
             '  8. Static VLA base check:  python3 src/openflex_vla/lerobot_scripts/check_openflex_vla_base_config.py\n'
             '\n'
-            'Then start recording in another terminal:\n'
+            'Then start recording in another terminal (set OPENFLEX_WS to your built workspace):\n'
+            '  export OPENFLEX_WS=/path/to/MRS_ROBOT/openflex_ws\n'
+            '  cd "$OPENFLEX_WS"\n'
             '  Note: use the patched local LeRobot recorder at\n'
-            '        ~/openflex_all/openflex_ws/src/openflex_vla/lerobot_scripts/lerobot_record_openflex.py\n'
+            '        $OPENFLEX_WS/src/openflex_vla/lerobot_scripts/lerobot_record_openflex.py\n'
             '        if you need episode-relative odom reset hooks or teleop-driven action schema.\n'
             '  ./src/openflex_vla/lerobot_scripts/lerobot-record-openflex.sh \\\n'
-            '    --schema_config=~/openflex_all/openflex_ws/src/openflex_vla/config/schemas/chassis_lio_act_vel.yaml \\\n'
-            '    --camera_config=~/openflex_all/openflex_ws/src/openflex_vla/config/cameras/cameras_config.yaml \\\n'
+            '    --schema_config=$OPENFLEX_WS/src/openflex_vla/config/schemas/chassis_lio_act_vel.yaml \\\n'
+            '    --camera_config=$OPENFLEX_WS/src/openflex_vla/config/cameras/cameras_config.yaml \\\n'
             '    --robot.type=openarmx_follower_ros2 \\\n'
             '    --robot.skip_send_action=true \\\n'
             '    --teleop.type=openarmx_leader_ros2 \\\n'

@@ -619,11 +619,9 @@ def generate_launch_description():
             ExecuteProcess(
                 cmd=[
                     'bash', '-lc',
-                    'source install/setup.bash && '
                     'ros2 control set_controller_state joint_state_broadcaster inactive || true; '
                     'ros2 control set_controller_state joint_state_broadcaster active || true'
                 ],
-                cwd=os.path.expanduser('~/openflex_all/openflex_ws'),
                 output='screen',
             )
         ],

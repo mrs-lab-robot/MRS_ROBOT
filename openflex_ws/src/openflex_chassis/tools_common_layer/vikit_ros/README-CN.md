@@ -38,7 +38,7 @@ vikit（Vision Kit）库的 ROS 2 集成层。提供 ROS 特有的可视化和�
 ## 编译
 
 ```bash
-cd ~/openflex_all/openflex_ws
+cd /path/to/MRS_ROBOT/openflex_ws
 colcon build --packages-select vikit_ros
 source install/setup.bash
 ```

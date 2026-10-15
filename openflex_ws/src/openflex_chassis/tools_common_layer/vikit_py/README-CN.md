@@ -22,7 +22,7 @@ Python 视觉工具包。属于 vikit（Vision Kit）库集合。
 本包为 `ament_python` 包：
 
 ```bash
-cd ~/openflex_all/openflex_ws
+cd /path/to/MRS_ROBOT/openflex_ws
 colcon build --packages-select vikit_py
 source install/setup.bash
 ```

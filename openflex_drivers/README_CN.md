@@ -5,7 +5,7 @@
 推荐直接使用安装脚本统一安装：
 
 ```bash
-cd ~/openflex_all/openflex_ws/src/OpenFlex
+cd /path/to/MRS_ROBOT/openflex_ws/src/OpenFlex
 chmod +x ./install_openflex_drivers_and_build.sh
 ./install_openflex_drivers_and_build.sh
 ```

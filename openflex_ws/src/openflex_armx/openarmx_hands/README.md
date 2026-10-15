@@ -7,7 +7,7 @@
 ### Start Shared-Bus Hardware (Default)
 
 ```bash
-cd ~/openflex_all/openflex_ws
+cd /path/to/MRS_ROBOT/openflex_ws
 source install/setup.bash
 ros2 launch openarmx_integrated_bringup integrated_robot_o6_bringup.launch.py \
   control_mode:=mit \
@@ -19,7 +19,7 @@ ros2 launch openarmx_integrated_bringup integrated_robot_o6_bringup.launch.py \
 ### Start Independent O6 Hardware
 
 ```bash
-cd ~/openflex_all/openflex_ws
+cd /path/to/MRS_ROBOT/openflex_ws
 source install/setup.bash
 ros2 launch openarmx_hand_bringup openarmx.bimanual.o6.launch.py \
   o6_hardware_mode:=independent \
@@ -32,7 +32,7 @@ ros2 launch openarmx_hand_bringup openarmx.bimanual.o6.launch.py \
 ### Simulation
 
 ```bash
-cd ~/openflex_all/openflex_ws
+cd /path/to/MRS_ROBOT/openflex_ws
 source install/setup.bash
 ros2 launch openarmx_integrated_bringup integrated_robot_o6_bringup.launch.py \
   use_fake_hardware:=true \
@@ -44,7 +44,7 @@ ros2 launch openarmx_integrated_bringup integrated_robot_o6_bringup.launch.py \
 ### Start VR Teleoperation
 
 ```bash
-cd ~/openflex_all/openflex_ws
+cd /path/to/MRS_ROBOT/openflex_ws
 source install/setup.bash
 ros2 launch openarmx_integrated_bringup integrated_vr_teleop.launch.py vr_chassis:=true
 ```
@@ -54,7 +54,7 @@ ros2 launch openarmx_integrated_bringup integrated_vr_teleop.launch.py vr_chassi
 ### Start HIGVR Glove Input (with Joystick)
 
 ```bash
-cd ~/openflex_all/openflex_ws
+cd /path/to/MRS_ROBOT/openflex_ws
 source install/setup.bash
 ros2 launch openarmx_hands_hig higvr_joystick.launch.py
 ```
@@ -82,7 +82,7 @@ ros2 topic echo /pico_right_controller/joystick_y
 ### HIGVR-to-O6 Bridge
 
 ```bash
-cd ~/openflex_all/openflex_ws
+cd /path/to/MRS_ROBOT/openflex_ws
 source install/setup.bash
 ros2 launch openarmx_hands_bridge higvr_to_o6.launch.py hand:=both
 ```
@@ -94,7 +94,7 @@ ros2 launch openarmx_hands_bridge higvr_to_o6.launch.py hand:=both
 ### Start Shared-Bus Hardware (Default)
 
 ```bash
-cd ~/openflex_all/openflex_ws
+cd /path/to/MRS_ROBOT/openflex_ws
 source install/setup.bash
 ros2 launch openarmx_hand_bringup openarmx.bimanual.o6.launch.py \
   control_mode:=mit \
@@ -130,7 +130,7 @@ ros2 launch openarmx_hand_bringup openarmx.bimanual.o6.launch.py \
 ### Start the Pico Bridge
 
 ```bash
-cd ~/openflex_all/openflex_ws
+cd /path/to/MRS_ROBOT/openflex_ws
 source install/setup.bash
 ros2 run openarmx_teleop_bridge_vr openarmx_teleop_bridge_vr_node
 ```
@@ -140,7 +140,7 @@ ros2 run openarmx_teleop_bridge_vr openarmx_teleop_bridge_vr_node
 ### Start IK Solving
 
 ```bash
-cd ~/openflex_all/openflex_ws
+cd /path/to/MRS_ROBOT/openflex_ws
 source install/setup.bash
 ros2 launch openarmx_teleop_vr teleop_vr.launch.py controller_pose_mode:="hand"
 ```
@@ -150,7 +150,7 @@ ros2 launch openarmx_teleop_vr teleop_vr.launch.py controller_pose_mode:="hand"
 ### Start HIGVR Glove Input
 
 ```bash
-cd ~/openflex_all/openflex_ws
+cd /path/to/MRS_ROBOT/openflex_ws
 source install/setup.bash
 ros2 launch openarmx_hands_hig higvr_both.launch.py
 ```
@@ -168,7 +168,7 @@ ros2 topic echo /higvr/hand_frame
 ### HIGVR-to-O6 Bridge
 
 ```bash
-cd ~/openflex_all/openflex_ws
+cd /path/to/MRS_ROBOT/openflex_ws
 source install/setup.bash
 ros2 launch openarmx_hands_bridge higvr_to_o6.launch.py hand:=both
 ```

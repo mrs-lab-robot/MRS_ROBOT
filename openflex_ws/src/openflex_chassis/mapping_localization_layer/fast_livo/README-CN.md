@@ -98,7 +98,7 @@ ros2 topic hz /livox/imu
 ## 启动 OpenFlex LIO 兼容链路
 
 ```bash
-cd ~/openflex_all/openflex_ws
+cd /path/to/MRS_ROBOT/openflex_ws
 source install/setup.bash
 ros2 launch fast_livo swerve_lio.launch.py
 ```
@@ -108,8 +108,8 @@ ros2 launch fast_livo swerve_lio.launch.py
 ```bash
 ros2 launch fast_livo swerve_lio.launch.py \
   namespace:=fastlio2 \
-  core_params_file:=~/openflex_all/openflex_ws/src/openflex_chassis/mapping_localization_layer/fast_livo/config/livo_navigation.yaml \
-  bridge_params_file:=~/openflex_all/openflex_ws/src/openflex_chassis/mapping_localization_layer/fast_livo/config/bridge_navigation.yaml
+  core_params_file:=/path/to/MRS_ROBOT/openflex_ws/src/openflex_chassis/mapping_localization_layer/fast_livo/config/livo_navigation.yaml \
+  bridge_params_file:=/path/to/MRS_ROBOT/openflex_ws/src/openflex_chassis/mapping_localization_layer/fast_livo/config/bridge_navigation.yaml
 ```
 
 建图时使用 `livo_mapping.yaml` 和 `bridge_mapping.yaml`；`pgo/launch/pgo_launch.py` 已经按这个方式组合。

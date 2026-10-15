@@ -40,7 +40,7 @@ OpenFlex 是由成都长数机器人有限公司开发的开源全身人形机�
 ## 包索引
 
 ```
-openflex_all/
+workspace-root/
 ├── openflex_drivers/                    # 驱动包（.deb、.whl）
 ├── openflex_maps/                       # 地图文件
 ├── openflex_models/                     # 模型/权重文件
@@ -227,7 +227,7 @@ OpenFlex单轴垂直升降台子系统，采用CANopen协议控制，提供腰�
 OpenFlex双7自由度机械臂子系统，基于openarmx-6.0_basic，采用Robstride电机驱动，支持多种遥操作方式。
 
 **包含内容**
-- 参考 [openarmx-6.0_basic](../openarmx-6.0_basic/README_CN.md) 完整文档
+- 参考 [openarmx-6.0_basic](../openflex_armx/openarmx_ros2/README_CN.md) 完整文档
 - 双臂CAN通信：can1（左臂）+ can2（右臂）
 - 集成MoveIt2运动规划
 - 支持VR、外骨骼、同构遥操作

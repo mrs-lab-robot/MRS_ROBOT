@@ -31,7 +31,7 @@ The launch file handles controller startup ordering automatically to avoid race 
 ## Build
 
 ```bash
-cd ~/openflex_ws
+cd /path/to/MRS_ROBOT/openflex_ws
 colcon build --packages-select openarmx_head_bringup
 source install/setup.bash
 ```

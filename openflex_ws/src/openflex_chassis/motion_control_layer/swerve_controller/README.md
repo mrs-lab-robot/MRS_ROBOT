@@ -68,7 +68,7 @@ The plugin is loaded as `swerve_controller/SwerveDriveController`.
 ## Build
 
 ```bash
-cd ~/openflex_all/openflex_ws
+cd /path/to/MRS_ROBOT/openflex_ws
 colcon build --packages-select swerve_controller
 source install/setup.bash
 ```

@@ -24,9 +24,10 @@ TF 链路:
   ros2 launch swerve_navigation mapping.launch.py use_camera:=true
 
 建图完成后保存 PGO 优化后的地图:
-  mkdir -p ~/openflex_all/openflex_maps/3d/your_map
+  export OPENFLEX_MAPS_DIR=/path/to/openflex_maps
+  mkdir -p "$OPENFLEX_MAPS_DIR/3d/your_map"
   ros2 service call /pgo/save_maps interface/srv/SaveMaps \\
-    "{file_path: '~/openflex_all/openflex_maps/3d/your_map', save_patches: true}"
+    "{file_path: '$OPENFLEX_MAPS_DIR/3d/your_map', save_patches: true}"
 """
 
 import os

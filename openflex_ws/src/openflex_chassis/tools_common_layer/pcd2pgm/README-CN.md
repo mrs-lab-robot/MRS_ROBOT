@@ -32,8 +32,8 @@ PCD 点云转 2D 占据栅格地图（PGM）ROS 2 节点。
 | 参数 | 默认值 | 说明 |
 |------|--------|------|
 | `pcd_path` | `""` | PCD 文件绝对路径（覆盖 file_directory/file_name） |
-| `file_directory` | `~/openflex_all/openflex_maps/pcd2pgm/` | PCD 文件所在目录 |
-| `file_name` | `RMUC` | PCD 文件名（不含 .pcd 后缀） |
+| `file_directory` | `""` | 可选目录；仅在未设置 `pcd_path` 时与 `file_name` 组合使用 |
+| `file_name` | `map` | PCD 文件名（不含 .pcd 后缀；默认配置文件使用该值） |
 | `thre_z_min` | `0.5` | 直通滤波最小 Z 高度（m） |
 | `thre_z_max` | `2.0` | 直通滤波最大 Z 高度（m） |
 | `flag_pass_through` | `false` | 反转直通滤波（移除范围内点） |
@@ -58,14 +58,15 @@ ros2 launch pcd2pgm pcd2pgm.launch.py pcd_path:=/path/to/your/map.pcd
 ## 编译
 
 ```bash
-cd ~/openflex_all/openflex_ws
+cd /path/to/MRS_ROBOT/openflex_ws
 colcon build --packages-select pcd2pgm
 source install/setup.bash
 ```
 
 ## 配置
 
-默认配置文件位于 `config/pcd.yaml`。生产配置使用：
+默认配置文件将 `file_directory` 置空，不绑定机器地图目录。推荐通过 launch 参数 `pcd_path:=/path/to/map.pcd` 指定输入；如需使用 `file_directory` 与 `file_name` 组合，请先在 `config/pcd.yaml` 中填写实际目录。示例配置使用以下筛选参数：
+
 - `thre_z_min: -0.10`、`thre_z_max: 0.35`（地面层障碍物）
 - `map_resolution: 0.05`（5 cm 栅格）
 - `flag_pass_through: true`

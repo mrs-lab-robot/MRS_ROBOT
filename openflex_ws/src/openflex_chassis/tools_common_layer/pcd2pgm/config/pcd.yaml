@@ -1,6 +1,6 @@
 /pcd2pgm:
   ros__parameters:
-    file_directory: $OPENFLEX_MAPS/
+    file_directory: ""
     file_name: map
     flag_pass_through: true
     map_resolution: 0.05

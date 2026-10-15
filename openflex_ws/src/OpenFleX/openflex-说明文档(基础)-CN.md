@@ -79,10 +79,10 @@
 首先构建工作空间:
 
 ```bash
-cd ~
-mkdir openflex_all
-cd openflex_all
-mkdir openflex_maps openflex_models openflex_ws
+export OPENFLEX_LAYOUT_ROOT="${OPENFLEX_LAYOUT_ROOT:-$HOME/openflex_workspace}"
+mkdir -p "$OPENFLEX_LAYOUT_ROOT"
+cd "$OPENFLEX_LAYOUT_ROOT"
+mkdir -p openflex_maps openflex_models openflex_ws
 git clone -b v1.0_basic https://github.com/OpenFleX-Wheeled-Humanoid/openflex_drivers.git
 git clone -b v1.0_basic https://github.com/OpenFleX-Wheeled-Humanoid/openflex_vr_apk.git
 cd openflex_ws
@@ -133,14 +133,14 @@ python3 -m pip install openarmx_arm_driver -i https://mirrors.tuna.tsinghua.edu.
 
 给脚本添加执行权限，先执行：
 ```
-cd ~/openflex_all/openflex_ws/src/OpenFlex
+cd /path/to/MRS_ROBOT/openflex_ws/src/OpenFlex
 chmod +x ./install_openflex_drivers_and_build.sh
 ```
 
-执行安装脚本。该脚本会安装 `~/openflex_all/openflex_drivers` 中的本地依赖包，按依赖关系分组编译 ROS 包，并创建桌面控制台快捷方式。
+执行安装脚本。该脚本会安装 `/path/to/MRS_ROBOT/openflex_drivers` 中的本地依赖包，按依赖关系分组编译 ROS 包，并创建桌面控制台快捷方式。
 
 ```bash
-cd ~/openflex_all/openflex_ws/src/OpenFlex
+cd /path/to/MRS_ROBOT/openflex_ws/src/OpenFlex
 ./install_openflex_drivers_and_build.sh
 ```
 
@@ -159,7 +159,7 @@ cd ~/openflex_all/openflex_ws/src/OpenFlex
 也可以从终端启动：
 
 ```bash
-cd ~/openflex_all/openflex_ws
+cd /path/to/MRS_ROBOT/openflex_ws
 source /opt/ros/humble/setup.bash
 source install/setup.bash
 ros2 run openflex_gui openflex_gui
@@ -173,27 +173,27 @@ ros2 run openflex_gui openflex_gui
 (也可以在 `OpenFlex 控制台` 中点击 `启用全部 CAN`)
 
 ```bash
-python3 ~/openflex_all/openflex_ws/src/openflex_integrated/openflex_manager/scripts/en_all_can.py
+python3 /path/to/MRS_ROBOT/openflex_ws/src/openflex_integrated/openflex_manager/scripts/en_all_can.py
 ```
 
 关闭 CAN 口：
 (也可以在 `OpenFlex 控制台` 中点击 `禁用全部 CAN`)
 
 ```bash
-python3 ~/openflex_all/openflex_ws/src/openflex_integrated/openflex_manager/scripts/dis_all_can.py
+python3 /path/to/MRS_ROBOT/openflex_ws/src/openflex_integrated/openflex_manager/scripts/dis_all_can.py
 ```
 
 检查电机状态：
 (也可以在 `OpenFlex 控制台` 中点击 `检查电机状态`)
 
 ```bash
-python3 ~/openflex_all/openflex_ws/src/openflex_integrated/openflex_manager/scripts/check_motor_status.py
+python3 /path/to/MRS_ROBOT/openflex_ws/src/openflex_integrated/openflex_manager/scripts/check_motor_status.py
 ```
 
 启动整机控制：
 
 ```bash
-cd ~/openflex_all/openflex_ws
+cd /path/to/MRS_ROBOT/openflex_ws
 source /opt/ros/humble/setup.bash
 source install/setup.bash
 ros2 launch openarmx_integrated_bringup integrated_robot_bringup.launch.py \
@@ -224,7 +224,7 @@ ros2 launch openarmx_integrated_bringup integrated_robot_bringup.launch.py \
 sudo apt install adb
 
 # 进入 APK 所在目录
-cd ~/openflex_all/openflex_vr_apk/apk/pico
+cd /path/to/MRS_ROBOT/openflex_vr_apk/apk/pico
 
 # 安装桥接软件
 adb install OpenFlex.apk
@@ -234,7 +234,7 @@ adb install OpenFlex.apk
 (默认不启用 VR 底盘速度控制)
 
 ```bash
-cd ~/openflex_all/openflex_ws
+cd /path/to/MRS_ROBOT/openflex_ws
 source /opt/ros/humble/setup.bash
 source install/setup.bash
 ros2 launch openarmx_integrated_bringup integrated_vr_teleop.launch.py vr_chassis:=false
@@ -271,7 +271,7 @@ ip link show type can
 构建完成后，安装脚本会根据当前工作区和系统桌面目录生成或更新快捷方式：
 
 ```bash
-cd ~/openflex_all/openflex_ws/src/OpenFlex
+cd /path/to/MRS_ROBOT/openflex_ws/src/OpenFlex
 ./install_openflex_drivers_and_build.sh --desktop
 ```
 
@@ -282,7 +282,7 @@ cd ~/openflex_all/openflex_ws/src/OpenFlex
 终端启动：
 
 ```bash
-cd ~/openflex_all/openflex_ws
+cd /path/to/MRS_ROBOT/openflex_ws
 source /opt/ros/humble/setup.bash
 source install/setup.bash
 ros2 run openflex_gui openflex_gui
@@ -482,7 +482,7 @@ ros2 topic hz /pico_head/pose
 启动前确认 启动了6 路 CAN 并且已上电。默认映射：右臂 `can0`、左臂 `can1`、头部 `can2`、升降台 `can3`、底盘驱动 `can4`、底盘转向 `can5`。
 
 ```bash
-cd ~/openflex_all/openflex_ws
+cd /path/to/MRS_ROBOT/openflex_ws
 source install/setup.bash
 ros2 launch openarmx_integrated_bringup integrated_robot_bringup.launch.py \
   use_fake_hardware:=false \
@@ -497,7 +497,7 @@ ros2 launch openarmx_integrated_bringup integrated_robot_bringup.launch.py \
 无真实硬件时可使用 mock 模式：
 
 ```bash
-cd ~/openflex_all/openflex_ws
+cd /path/to/MRS_ROBOT/openflex_ws
 source install/setup.bash
 ros2 launch openarmx_integrated_bringup integrated_robot_bringup.launch.py \
   use_fake_hardware:=true
@@ -641,7 +641,7 @@ done
 先启动整机硬件控制链路：
 
 ```bash
-cd ~/openflex_all/openflex_ws
+cd /path/to/MRS_ROBOT/openflex_ws
 source install/setup.bash
 ros2 launch openarmx_integrated_bringup integrated_robot_bringup.launch.py \
   use_fake_hardware:=false \
@@ -656,7 +656,7 @@ ros2 launch openarmx_integrated_bringup integrated_robot_bringup.launch.py \
 #### 5.1.2 启动 VR 遥操作
 
 ```bash
-cd ~/openflex_all/openflex_ws
+cd /path/to/MRS_ROBOT/openflex_ws
 source install/setup.bash
 ros2 launch openarmx_integrated_bringup integrated_vr_teleop.launch.py
 ```
@@ -867,12 +867,12 @@ HEAD x y z qx qy qz qw timestamp_ns
 
 ```bash
 # 启动底盘运动控制
-cd ~/openflex_all/openflex_ws
+cd /path/to/MRS_ROBOT/openflex_ws
 source install/setup.bash
 ros2 launch swerve_bringup swerve_drive.launch.py
 
 # 另开终端，键盘遥控
-cd ~/openflex_all/openflex_ws
+cd /path/to/MRS_ROBOT/openflex_ws
 source install/setup.bash
 ros2 run swerve_bringup swerve_teleop.py
 ```
@@ -1259,17 +1259,17 @@ on_activate() 时：
 
 ```bash
 # 完整启动（相机 + VR 推流）
-cd ~/openflex_all/openflex_ws
+cd /path/to/MRS_ROBOT/openflex_ws
 source install/setup.bash
 ros2 launch openarmx_head_vision_h264 d435i_vr.launch.py
 
 # 仅相机
-cd ~/openflex_all/openflex_ws
+cd /path/to/MRS_ROBOT/openflex_ws
 source install/setup.bash
 ros2 launch openarmx_head_vision_h264 d435i_source.launch.py
 
 # 仅 VR 推流
-cd ~/openflex_all/openflex_ws
+cd /path/to/MRS_ROBOT/openflex_ws
 source install/setup.bash
 ros2 launch openarmx_head_vision_h264 vr_forwarder_only.launch.py \
   image_topic:=/vision/color/image_raw udp_port:=5600

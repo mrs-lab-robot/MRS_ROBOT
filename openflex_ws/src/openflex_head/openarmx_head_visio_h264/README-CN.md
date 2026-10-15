@@ -18,7 +18,7 @@ RealSense 不作为双目相机使用。
 ## 准备
 
 ```bash
-cd ~/openflex_all/openflex_ws
+cd /path/to/MRS_ROBOT/openflex_ws
 source install/setup.bash
 ```
 

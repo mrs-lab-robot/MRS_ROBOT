@@ -183,9 +183,7 @@ def main() -> int:
     args = parser.parse_args()
 
     workspace_root = _find_workspace_root(Path(__file__).resolve().parent)
-    lerobot_python = os.environ.get(
-        "LEROBOT_PYTHON", str(Path.home() / "anaconda3" / "envs" / "lerobot" / "bin" / "python")
-    )
+    lerobot_python = os.environ.get("LEROBOT_PYTHON", sys.executable)
     scripts_dir = workspace_root / "src" / "openflex_vla" / "lerobot_scripts"
     record_script = scripts_dir / "lerobot_record_openflex.py"
     model_path = _resolve_model_path(args.model_path)

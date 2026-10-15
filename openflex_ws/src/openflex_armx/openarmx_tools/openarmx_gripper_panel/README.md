@@ -24,7 +24,7 @@ This package provides an RViz2 panel plugin that allows users to control the lef
 ### Build
 
 ```bash
-cd ~/openflex_ws
+cd /path/to/MRS_ROBOT/openflex_ws
 colcon build --packages-select openarmx_gripper_panel
 source install/setup.bash
 ```

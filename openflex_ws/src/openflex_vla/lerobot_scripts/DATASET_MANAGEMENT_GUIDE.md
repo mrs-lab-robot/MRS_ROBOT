@@ -4,7 +4,7 @@
 
 统一的数据集管理工具，集成了查看、修改、删除等所有数据集操作功能。
 
-**脚本位置**: `/home/openarmx/openflex_all/openflex_ws/src/openflex_vla/lerobot_scripts/lerobot-edit-dataset.sh`
+**脚本位置**: `/path/to/MRS_ROBOT/openflex_ws/src/openflex_vla/lerobot_scripts/lerobot-edit-dataset.sh`
 
 ---
 
@@ -53,14 +53,14 @@ GUI 中的“数据集管理”页当前支持：
 **实际示例**:
 ```bash
 ./src/openflex_vla/lerobot_scripts/lerobot-edit-dataset.sh show-tasks \
-  --root /home/openarmx/.cache/huggingface/lerobot/YOUR_NAME \
+  --root $HOME/.cache/huggingface/lerobot/YOUR_NAME \
   --repo_id pick_yellow_cuboid_to_blue_30fps2
 ```
 
 **输出示例**:
 ```
 数据集: pick_yellow_cuboid_to_blue_30fps2
-路径: /home/openarmx/.cache/huggingface/lerobot/YOUR_NAME/pick_yellow_cuboid_to_blue_30fps2
+路径: $HOME/.cache/huggingface/lerobot/YOUR_NAME/pick_yellow_cuboid_to_blue_30fps2
 
 任务列表:
 共 1 个任务:
@@ -84,7 +84,7 @@ GUI 中的“数据集管理”页当前支持：
 **实际示例**:
 ```bash
 ./src/openflex_vla/lerobot_scripts/lerobot-edit-dataset.sh list-episodes \
-  --root /home/openarmx/.cache/huggingface/lerobot/YOUR_NAME \
+  --root $HOME/.cache/huggingface/lerobot/YOUR_NAME \
   --repo_id pick_yellow_cuboid_to_blue_30fps2
 ```
 
@@ -121,7 +121,7 @@ Episode   2:  1140 frames ( 38.0s) | Task: Pick up the yellow cuboid...
 **实际示例**:
 ```bash
 ./src/openflex_vla/lerobot_scripts/lerobot-edit-dataset.sh modify-task \
-  --root /home/openarmx/.cache/huggingface/lerobot/YOUR_NAME \
+  --root $HOME/.cache/huggingface/lerobot/YOUR_NAME \
   --repo_id pick_yellow_cuboid_to_blue \
   --new_repo_id pick_yellow_to_blue_floor \
   --new_task "Pick up the yellow cuboid from the table and place it into the blue box on the floor."
@@ -150,7 +150,7 @@ Episode   2:  1140 frames ( 38.0s) | Task: Pick up the yellow cuboid...
 **实际示例（删除单个）**:
 ```bash
 ./src/openflex_vla/lerobot_scripts/lerobot-edit-dataset.sh delete-episodes \
-  --root /home/openarmx/.cache/huggingface/lerobot/YOUR_NAME \
+  --root $HOME/.cache/huggingface/lerobot/YOUR_NAME \
   --repo_id pick_yellow_cuboid_to_blue_30fps2 \
   --new_repo_id pick_yellow_cleaned \
   --episode_indices "[0]"
@@ -159,7 +159,7 @@ Episode   2:  1140 frames ( 38.0s) | Task: Pick up the yellow cuboid...
 **实际示例（删除多个）**:
 ```bash
 ./src/openflex_vla/lerobot_scripts/lerobot-edit-dataset.sh delete-episodes \
-  --root /home/openarmx/.cache/huggingface/lerobot/YOUR_NAME \
+  --root $HOME/.cache/huggingface/lerobot/YOUR_NAME \
   --repo_id pick_yellow_cuboid_to_blue_30fps2 \
   --new_repo_id pick_yellow_cleaned \
   --episode_indices "[0,5,10,15,20]"
@@ -186,14 +186,14 @@ Episode   2:  1140 frames ( 38.0s) | Task: Pick up the yellow cuboid...
 **实际示例**:
 ```bash
 ./src/openflex_vla/lerobot_scripts/lerobot-edit-dataset.sh info \
-  --root /home/openarmx/.cache/huggingface/lerobot/YOUR_NAME \
+  --root $HOME/.cache/huggingface/lerobot/YOUR_NAME \
   --repo_id pick_yellow_cuboid_to_blue_30fps2
 ```
 
 **输出示例**:
 ```
-======Info /home/openarmx/.cache/huggingface/lerobot/YOUR_NAME/pick_yellow_cuboid_to_blue_30fps2
-Repository ID: /home/openarmx/.cache/huggingface/lerobot/YOUR_NAME/pick_yellow_cuboid_to_blue_30fps2 
+======Info $HOME/.cache/huggingface/lerobot/YOUR_NAME/pick_yellow_cuboid_to_blue_30fps2
+Repository ID: $HOME/.cache/huggingface/lerobot/YOUR_NAME/pick_yellow_cuboid_to_blue_30fps2
 Total episode: 100 
 Total task: 1 
 Total frame(Actual Count): 89614(89614) 
@@ -223,7 +223,7 @@ Size: 2257.3 MB
 **按比例分割示例**:
 ```bash
 ./src/openflex_vla/lerobot_scripts/lerobot-edit-dataset.sh split \
-  --root /home/openarmx/.cache/huggingface/lerobot/local \
+  --root $HOME/.cache/huggingface/lerobot/local \
   --repo_id my_dataset \
   --splits '{"train": 0.8, "val": 0.2}'
 ```
@@ -231,7 +231,7 @@ Size: 2257.3 MB
 **按 episode 列表示例**:
 ```bash
 ./src/openflex_vla/lerobot_scripts/lerobot-edit-dataset.sh split \
-  --root /home/openarmx/.cache/huggingface/lerobot/local \
+  --root $HOME/.cache/huggingface/lerobot/local \
   --repo_id my_dataset \
   --splits '{"train": [0,1,2], "val": [3,4]}'
 ```
@@ -274,7 +274,7 @@ Size: 2257.3 MB
 **示例**:
 ```bash
 ./src/openflex_vla/lerobot_scripts/lerobot-edit-dataset.sh merge \
-  --root /home/openarmx/.cache/huggingface/lerobot/local \
+  --root $HOME/.cache/huggingface/lerobot/local \
   --new_repo_id merged_dataset \
   --repo_ids '["dataset_a","dataset_b"]'
 ```
@@ -301,12 +301,12 @@ Size: 2257.3 MB
 ```bash
 # 步骤1: 查看当前任务名称
 ./src/openflex_vla/lerobot_scripts/lerobot-edit-dataset.sh show-tasks \
-  --root /home/openarmx/.cache/huggingface/lerobot/YOUR_NAME \
+  --root $HOME/.cache/huggingface/lerobot/YOUR_NAME \
   --repo_id pick_yellow_cuboid_to_blue_30fps2
 
 # 步骤2: 修改任务名称（如果你想保留原数据集的话）
 ./src/openflex_vla/lerobot_scripts/lerobot-edit-dataset.sh modify-task \
-  --root /home/openarmx/.cache/huggingface/lerobot/YOUR_NAME \
+  --root $HOME/.cache/huggingface/lerobot/YOUR_NAME \
   --repo_id pick_yellow_cuboid_to_blue_30fps2 \
   --new_repo_id pick_yellow_to_blue_floor \
   --new_task "Pick up the yellow cuboid from the table and place it into the blue box on the floor."
@@ -324,21 +324,21 @@ Size: 2257.3 MB
 ```bash
 # 步骤1: 列出所有episode，找出质量差的
 ./src/openflex_vla/lerobot_scripts/lerobot-edit-dataset.sh list-episodes \
-  --root /home/openarmx/.cache/huggingface/lerobot/YOUR_NAME \
+  --root $HOME/.cache/huggingface/lerobot/YOUR_NAME \
   --repo_id my_dataset
 
 # 假设你发现episode 0, 5, 10质量不好，需要删除
 
 # 步骤2: 删除这些episode
 ./src/openflex_vla/lerobot_scripts/lerobot-edit-dataset.sh delete-episodes \
-  --root /home/openarmx/.cache/huggingface/lerobot/YOUR_NAME \
+  --root $HOME/.cache/huggingface/lerobot/YOUR_NAME \
   --repo_id my_dataset \
   --new_repo_id my_dataset_cleaned \
   --episode_indices "[0,5,10]"
 
 # 步骤3: 验证结果
 ./src/openflex_vla/lerobot_scripts/lerobot-edit-dataset.sh info \
-  --root /home/openarmx/.cache/huggingface/lerobot/YOUR_NAME \
+  --root $HOME/.cache/huggingface/lerobot/YOUR_NAME \
   --repo_id my_dataset_cleaned
 ```
 
@@ -349,14 +349,14 @@ Size: 2257.3 MB
 ```bash
 # 步骤1: 先清理episode
 ./src/openflex_vla/lerobot_scripts/lerobot-edit-dataset.sh delete-episodes \
-  --root /home/openarmx/.cache/huggingface/lerobot/YOUR_NAME \
+  --root $HOME/.cache/huggingface/lerobot/YOUR_NAME \
   --repo_id original_dataset \
   --new_repo_id cleaned_dataset \
   --episode_indices "[0,2,5]"
 
 # 步骤2: 然后修改任务名称
 ./src/openflex_vla/lerobot_scripts/lerobot-edit-dataset.sh modify-task \
-  --root /home/openarmx/.cache/huggingface/lerobot/YOUR_NAME \
+  --root $HOME/.cache/huggingface/lerobot/YOUR_NAME \
   --repo_id cleaned_dataset \
   --new_repo_id final_dataset \
   --new_task "Pick up the yellow cuboid from the table and place it into the blue box on the floor."
@@ -382,7 +382,7 @@ Size: 2257.3 MB
    - 使用 `info` 查看数据集统计信息
 
 4. **数据集路径说明**
-   - 默认根目录：`/home/openarmx/.cache/huggingface/lerobot/YOUR_NAME`
+   - 默认根目录：`$HOME/.cache/huggingface/lerobot/YOUR_NAME`
    - 可以使用相对或绝对路径
    - 确保有足够的磁盘空间（复制操作会占用额外空间）
 
@@ -394,10 +394,10 @@ Size: 2257.3 MB
 
 ```bash
 # LeRobot Python环境
-export LEROBOT_PYTHON=/home/openarmx/anaconda3/envs/lerobot_pi0/bin/python
+export LEROBOT_PYTHON=$HOME/anaconda3/envs/lerobot_pi0/bin/python
 
 # LeRobot edit-dataset命令路径
-export LEROBOT_EDIT_DATASET_BIN=/home/openarmx/anaconda3/envs/lerobot_pi0/bin/lerobot-edit-dataset
+export LEROBOT_EDIT_DATASET_BIN=$HOME/anaconda3/envs/lerobot_pi0/bin/lerobot-edit-dataset
 ```
 
 ---
@@ -413,7 +413,7 @@ export LEROBOT_EDIT_DATASET_BIN=/home/openarmx/anaconda3/envs/lerobot_pi0/bin/le
 
 # 合并数据集
 ./src/openflex_vla/lerobot_scripts/lerobot-edit-dataset.sh merge \
-    --root /home/openarmx/.cache/huggingface/lerobot/YOUR_NAME \
+    --root $HOME/.cache/huggingface/lerobot/YOUR_NAME \
     --new_repo_id pick_up_tasks \
     --repo_ids '["repo1","repo2"]'
 

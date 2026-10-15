@@ -110,8 +110,8 @@ def main() -> int:
     parser.add_argument("--model_path", required=True, help="XVLA pretrained_model directory")
     parser.add_argument(
         "--tokenizer_path",
-        default=os.environ.get("XVLA_TOKENIZER_PATH", "/home/openarmx/models/facebook-bart-large"),
-        help="Local facebook-bart-large tokenizer path. Defaults to XVLA_TOKENIZER_PATH or /home/openarmx/models/facebook-bart-large.",
+        default=os.environ.get("XVLA_TOKENIZER_PATH"),
+        help="Optional local facebook-bart-large tokenizer path. Defaults to the checkpoint configuration.",
     )
     parser.add_argument("--dataset_repo_id", default="local/eval_openflex_xvla")
     parser.add_argument("--task", default="OpenFlex XVLA deployment")
@@ -183,8 +183,8 @@ def main() -> int:
         print(f"camera_config does not exist: {camera_config}", file=sys.stderr)
         return 2
 
-    tokenizer_path = Path(args.tokenizer_path).expanduser()
-    if not tokenizer_path.exists():
+    tokenizer_path = Path(args.tokenizer_path).expanduser() if args.tokenizer_path else None
+    if tokenizer_path is not None and not tokenizer_path.exists():
         print(f"tokenizer_path does not exist: {tokenizer_path}", file=sys.stderr)
         return 2
 
@@ -221,7 +221,7 @@ def main() -> int:
             file=sys.stderr,
         )
         return 2
-    lerobot_python = os.environ.get("LEROBOT_PYTHON", "/home/openarmx/anaconda3/envs/lerobot_xvla/bin/python")
+    lerobot_python = os.environ.get("LEROBOT_PYTHON") or sys.executable
     record_script = openflex_vla_dir / "lerobot_scripts" / "lerobot_record_openflex_xvla_compat.py"
     dataset_repo_id = _resolve_available_dataset_repo_id(args.dataset_repo_id)
 
@@ -248,7 +248,8 @@ def main() -> int:
     env = _env_with_openflex_paths(workspace_root)
     env["OPENFLEX_DISABLED_CAMERAS"] = args.disabled_cameras
     env["OPENFLEX_CAMERA_WARMUP"] = args.camera_warmup
-    env["XVLA_TOKENIZER_PATH"] = str(tokenizer_path)
+    if tokenizer_path is not None:
+        env["XVLA_TOKENIZER_PATH"] = str(tokenizer_path)
     if args.allow_legacy_20d_action_padding:
         env["XVLA_ALLOW_ACTION_DIM_PADDING"] = "1"
 
@@ -258,8 +259,9 @@ def main() -> int:
     print("  do not run wholebody_vr_teleop.launch.py")
     print("Using XVLA checkpoint with the XVLA-compatible recorder copy:")
     print(f"  {model_path}")
-    print("Using tokenizer_path:")
-    print(f"  {tokenizer_path}")
+    if tokenizer_path is not None:
+        print("Using tokenizer_path:")
+        print(f"  {tokenizer_path}")
     print("Using schema_config:")
     print(f"  {schema_config}")
     print("Using camera_config:")

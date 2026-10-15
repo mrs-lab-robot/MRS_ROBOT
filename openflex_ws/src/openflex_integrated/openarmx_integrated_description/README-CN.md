@@ -64,7 +64,7 @@ base_link（底盘）
 # 编译
 
 ---
-cd ~/openflex_all/openflex_ws
+cd /path/to/MRS_ROBOT/openflex_ws
 colcon build --packages-select openarmx_integrated_description
 
 # 独立可视化

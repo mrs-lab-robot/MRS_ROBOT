@@ -44,7 +44,7 @@ openarmx_hands_hig
 在工作空间根目录执行：
 
 ```bash
-cd ~/openflex_all/openflex_ws
+cd /path/to/MRS_ROBOT/openflex_ws
 colcon build --symlink-install --packages-select \
   openarmx_hands_hig \
   openarmx_hands_bridge
@@ -70,7 +70,7 @@ source install/setup.bash
 真机：
 
 ```bash
-cd ~/openflex_all/openflex_ws
+cd /path/to/MRS_ROBOT/openflex_ws
 source install/setup.bash
 ros2 launch openarmx_integrated_bringup integrated_robot_o6_bringup.launch.py \
   control_mode:=mit \
@@ -82,7 +82,7 @@ ros2 launch openarmx_integrated_bringup integrated_robot_o6_bringup.launch.py \
 仿真：
 
 ```bash
-cd ~/openflex_all/openflex_ws
+cd /path/to/MRS_ROBOT/openflex_ws
 source install/setup.bash
 ros2 launch openarmx_integrated_bringup integrated_robot_o6_bringup.launch.py \
   use_fake_hardware:=true \
@@ -94,7 +94,7 @@ ros2 launch openarmx_integrated_bringup integrated_robot_o6_bringup.launch.py \
 ### 2. 启动 HIGVR 输入
 
 ```bash
-cd ~/openflex_all/openflex_ws
+cd /path/to/MRS_ROBOT/openflex_ws
 source install/setup.bash
 ros2 launch openarmx_hands_hig higvr_both.launch.py
 ```
@@ -102,7 +102,7 @@ ros2 launch openarmx_hands_hig higvr_both.launch.py
 ### 3. 启动 HIGVR 到 O6 桥接
 
 ```bash
-cd ~/openflex_all/openflex_ws
+cd /path/to/MRS_ROBOT/openflex_ws
 source install/setup.bash
 ros2 launch openarmx_hands_bridge higvr_to_o6.launch.py hand:=both
 ```
@@ -114,13 +114,13 @@ ros2 launch openarmx_hands_bridge higvr_to_o6.launch.py hand:=both
 左手：
 
 ```bash
-cd ~/openflex_all/openflex_ws
+cd /path/to/MRS_ROBOT/openflex_ws
 source install/setup.bash
 ros2 launch openarmx_hands_hig higvr_left.launch.py
 ```
 
 ```
-cd ~/openflex_all/openflex_ws
+cd /path/to/MRS_ROBOT/openflex_ws
 source install/setup.bash
 ros2 launch openarmx_hands_bridge higvr_to_o6.launch.py hand:=left
 ```
@@ -128,12 +128,12 @@ ros2 launch openarmx_hands_bridge higvr_to_o6.launch.py hand:=left
 右手：
 
 ```bash
-cd ~/openflex_all/openflex_ws
+cd /path/to/MRS_ROBOT/openflex_ws
 source install/setup.bash
 ros2 launch openarmx_hands_hig higvr_right.launch.py
 ```
 ```
-cd ~/openflex_all/openflex_ws
+cd /path/to/MRS_ROBOT/openflex_ws
 source install/setup.bash
 ros2 launch openarmx_hands_bridge higvr_to_o6.launch.py hand:=right
 ```

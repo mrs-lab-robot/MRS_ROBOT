@@ -2,6 +2,7 @@
 """
 Nav Monitor GUI — 舵轮导航实时监控与数据录制
 用法: python3 nav_monitor_gui.py
+      OPENFLEX_LOG_DIR=/path/to/logs python3 nav_monitor_gui.py
 依赖: rclpy, tkinter (Python 自带)
 """
 import math
@@ -19,7 +20,9 @@ from sensor_msgs.msg import JointState
 import tkinter as tk
 from tkinter import ttk, messagebox
 
-LOG_BASE = os.path.expanduser("~/openflex_all/openflex_ws/log")
+LOG_BASE = os.environ.get("OPENFLEX_LOG_DIR") or os.path.join(
+    os.environ.get("XDG_STATE_HOME", os.path.expanduser("~/.local/state")), "openflex"
+)
 
 STEER_JOINTS = ["fl_steering_joint", "fr_steering_joint",
                 "bl_steering_joint", "br_steering_joint"]

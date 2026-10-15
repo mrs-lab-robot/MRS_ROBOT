@@ -30,7 +30,7 @@ swerve_bringup/launch/swerve_drive.launch.py
 启动前先进入工作空间并加载环境：
 
 ```bash
-cd ~/openflex_all/openflex_ws
+cd /path/to/MRS_ROBOT/openflex_ws
 source install/setup.bash
 ```
 
@@ -88,7 +88,7 @@ swerve_bringup/scripts/swerve_teleop.py
 在另一个终端加载同一个工作空间环境：
 
 ```bash
-cd ~/openflex_all/openflex_ws
+cd /path/to/MRS_ROBOT/openflex_ws
 source install/setup.bash
 ```
 

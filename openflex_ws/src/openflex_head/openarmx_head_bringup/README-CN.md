@@ -31,7 +31,7 @@ OpenArmX 2自由度头部（偏航 + 俯仰）的启动文件和控制器配置�
 ## 编译
 
 ```bash
-cd ~/openflex_ws
+cd /path/to/MRS_ROBOT/openflex_ws
 colcon build --packages-select openarmx_head_bringup
 source install/setup.bash
 ```

@@ -52,7 +52,7 @@
 
     # 使用自定义相机硬件配置
     ros2 launch openarmx_lerobot camera_publisher.launch.py \
-        camera_config:=/home/openarmx/openflex_all/openflex_ws/src/openflex_vla/config/cameras/cameras_config_30fps.yaml
+        camera_config:=cameras_config_30fps.yaml
 
     # 自定义 JPEG 压缩质量 (1-100, 默认 90)
     ros2 launch openarmx_lerobot camera_publisher.launch.py jpeg_quality:=85

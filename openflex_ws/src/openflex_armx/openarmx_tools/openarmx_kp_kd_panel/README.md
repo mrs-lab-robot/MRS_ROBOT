@@ -29,7 +29,7 @@ This package provides an RViz2 panel that allows runtime adjustment of the KP an
 ### Build
 
 ```bash
-cd ~/openflex_ws
+cd /path/to/MRS_ROBOT/openflex_ws
 colcon build --packages-select openarmx_kp_kd_panel
 source install/setup.bash
 ```

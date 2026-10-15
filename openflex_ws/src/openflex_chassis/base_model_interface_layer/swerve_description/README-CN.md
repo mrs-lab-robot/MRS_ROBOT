@@ -65,7 +65,7 @@ base_link
 ## 编译
 
 ```bash
-cd ~/openflex_all/openflex_ws
+cd /path/to/MRS_ROBOT/openflex_ws
 colcon build --packages-select swerve_description
 source install/setup.bash
 ```

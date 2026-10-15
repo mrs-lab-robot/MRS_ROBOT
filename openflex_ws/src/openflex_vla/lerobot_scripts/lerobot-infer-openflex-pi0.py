@@ -191,7 +191,7 @@ def main() -> int:
         return 2
 
     state_shape, action_shape, image_keys = _load_checkpoint_shapes(model_path)
-    lerobot_python = os.environ.get("LEROBOT_PYTHON", "/home/openarmx/anaconda3/envs/lerobot/bin/python")
+    lerobot_python = os.environ.get("LEROBOT_PYTHON") or sys.executable
     record_script = openflex_vla_dir / "lerobot_scripts" / "lerobot_record_openflex_pi0_compat.py"
     dataset_repo_id = _resolve_available_dataset_repo_id(args.dataset_repo_id)
 

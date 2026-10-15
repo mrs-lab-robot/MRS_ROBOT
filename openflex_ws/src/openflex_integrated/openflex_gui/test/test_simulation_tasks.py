@@ -39,9 +39,9 @@ class SimulationTaskCommandBuilderTest(unittest.TestCase):
         )
         self.config = SimulationTaskConfig(
             simulation=self.simulation,
-            vla_workspace="/home/robot/openflex_all/openflex_ws",
+            vla_workspace="/home/robot/openflex_workspace/openflex_ws",
             lerobot_python="/home/robot/.conda/envs/lerobot/bin/python",
-            dataset_root="/home/robot/openflex_all/datasets/lerobot",
+            dataset_root="/home/robot/openflex_workspace/datasets/lerobot",
         )
 
     def test_runtime_check_sources_sim_and_vla_overlays_before_checking_lerobot(self):
@@ -53,7 +53,7 @@ class SimulationTaskCommandBuilderTest(unittest.TestCase):
         self.assertLess(script.index("source /opt/ros/humble/setup.bash"),
                         script.index("source /home/robot/Robot/openflex_ws/install/setup.bash"))
         self.assertLess(script.index("source /home/robot/Robot/openflex_ws/install/setup.bash"),
-                        script.index("source /home/robot/openflex_all/openflex_ws/install/setup.bash"))
+                        script.index("source /home/robot/openflex_workspace/openflex_ws/install/setup.bash"))
         self.assertIn("import torch, lerobot", script)
         self.assertIn("/home/robot/.conda/envs/lerobot/bin/python", script)
 
@@ -67,7 +67,7 @@ class SimulationTaskCommandBuilderTest(unittest.TestCase):
 
         self.assertIn(export, script)
         self.assertLess(
-            script.index("source /home/robot/openflex_all/openflex_ws/install/setup.bash"),
+            script.index("source /home/robot/openflex_workspace/openflex_ws/install/setup.bash"),
             script.index(export),
         )
         self.assertLess(script.index(export), script.index("import torch, lerobot"))
@@ -261,7 +261,7 @@ class SimulationTaskCommandBuilderTest(unittest.TestCase):
         self.assertIn("hostname -I", script)
         self.assertIn("awk '{print \"  \" $4 \" dev \" $2}'", script)
         self.assertIn("source /home/robot/Robot/openflex_ws/install/setup.bash", script)
-        self.assertNotIn("openflex_all/openflex_ws/install/setup.bash", script)
+        self.assertNotIn("openflex_workspace/openflex_ws/install/setup.bash", script)
         self.assertIn("http://127.0.0.1:8086/v1/sensors", script)
         self.assertIn("ros2 topic echo --once", script)
         self.assertIn("wait -n", script)
@@ -313,7 +313,7 @@ class SimulationTaskCommandBuilderTest(unittest.TestCase):
         self.assertEqual(command.program, "/usr/bin/setsid")
         self.assertIn("source /machine/ros/setup.bash", script)
         self.assertIn("source /workspace/openflex_ws/install/setup.bash", script)
-        self.assertIn("colcon build --base-paths integrations/ros2/mrs_robot_arena_bridge", script)
+        self.assertIn("colcon build --base-paths /workspace/sim_runtime/ros2/mrs_robot_arena_bridge", script)
         self.assertIn("sim_runtime/teleoperation/src", script)
         self.assertIn("exec ros2 launch mrs_robot_arena_bridge arena_vr_teleop.launch.py", script)
         self.assertNotIn("bringup", script.lower())
@@ -323,14 +323,15 @@ class SimulationTaskCommandBuilderTest(unittest.TestCase):
     def test_arena_ros_bridge_exposes_ros_only_on_localhost_in_selected_domain(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             arena_root = Path(temp_dir) / "Arena project"
-            bridge_source = arena_root / "integrations/ros2/mrs_robot_arena_bridge"
+            arena_root.mkdir()
+            bridge_source = arena_root.parent / "sim_runtime" / "ros2" / "mrs_robot_arena_bridge"
             bridge_source.mkdir(parents=True)
             ros_setup = Path(temp_dir) / "ros setup.bash"
             openflex_setup = Path(temp_dir) / "openflex setup.bash"
             ros_setup.touch()
             openflex_setup.touch()
-            (arena_root / "integrations/ros2/install").mkdir(parents=True)
-            (arena_root / "integrations/ros2/install/setup.bash").touch()
+            (arena_root.parent / "sim_runtime" / "ros2" / "install").mkdir(parents=True)
+            (arena_root.parent / "sim_runtime" / "ros2" / "install" / "setup.bash").touch()
             fake_bin = Path(temp_dir) / "bin"
             fake_bin.mkdir()
             fake_colcon = fake_bin / "colcon"
@@ -396,8 +397,8 @@ class SimulationTaskCommandBuilderTest(unittest.TestCase):
     def test_record_preflight_checks_sensor_and_teleop_topics_on_the_target(self):
         command = SimulationTaskCommandBuilder.build_record_preflight(
             self.config,
-            schema_path="/home/robot/openflex_all/openflex_ws/src/openflex_vla/config/schemas/chassis_lio_act_vel_base.yaml",
-            camera_path="/home/robot/openflex_all/openflex_ws/src/openflex_vla/config/cameras/cameras_config_30fps.yaml",
+            schema_path="/home/robot/openflex_workspace/openflex_ws/src/openflex_vla/config/schemas/chassis_lio_act_vel_base.yaml",
+            camera_path="/home/robot/openflex_workspace/openflex_ws/src/openflex_vla/config/cameras/cameras_config_30fps.yaml",
         )
         script = shlex.split(command.arguments[-1])[-1]
 
@@ -640,11 +641,11 @@ class SimulationTaskCommandBuilderTest(unittest.TestCase):
         self.assertIn("camera_head", failure.stdout)
 
     def test_record_command_uses_remote_workspace_and_never_deletes_existing_dataset(self):
-        dataset_path = "/home/robot/openflex_all/datasets/lerobot/pick cube"
+        dataset_path = "/home/robot/openflex_workspace/datasets/lerobot/pick cube"
         command = SimulationTaskCommandBuilder.build_record(
             self.config,
-            schema_path="/home/robot/openflex_all/openflex_ws/src/openflex_vla/config/schemas/chassis_lio_act_vel_base.yaml",
-            camera_path="/home/robot/openflex_all/openflex_ws/src/openflex_vla/config/cameras/cameras_config_30fps.yaml",
+            schema_path="/home/robot/openflex_workspace/openflex_ws/src/openflex_vla/config/schemas/chassis_lio_act_vel_base.yaml",
+            camera_path="/home/robot/openflex_workspace/openflex_ws/src/openflex_vla/config/cameras/cameras_config_30fps.yaml",
             dataset_repo_id="robot/pick_cube",
             dataset_path=dataset_path,
             task="Pick up the cube",
@@ -750,8 +751,8 @@ class SimulationTaskCommandBuilderTest(unittest.TestCase):
         command = SimulationTaskCommandBuilder.build_inference(
             self.config,
             model_path="/mnt/models/checkpoint 060000/pretrained_model",
-            schema_path="/home/robot/openflex_all/openflex_ws/src/openflex_vla/config/schemas/chassis_lio_act_vel_base.yaml",
-            camera_path="/home/robot/openflex_all/openflex_ws/src/openflex_vla/config/cameras/cameras_config_30fps.yaml",
+            schema_path="/home/robot/openflex_workspace/openflex_ws/src/openflex_vla/config/schemas/chassis_lio_act_vel_base.yaml",
+            camera_path="/home/robot/openflex_workspace/openflex_ws/src/openflex_vla/config/cameras/cameras_config_30fps.yaml",
             dataset_repo_id="local/eval_openflex_policy",
             task="Move the block",
             fps=15,
@@ -766,7 +767,7 @@ class SimulationTaskCommandBuilderTest(unittest.TestCase):
         self.assertIn("--model_path=/mnt/models/checkpoint 060000/pretrained_model", script)
         self.assertIn("--num_episodes=2", script)
         self.assertIn("--policy.device=cuda", script)
-        self.assertIn("HF_LEROBOT_HOME=/home/robot/openflex_all/datasets/lerobot", script)
+        self.assertIn("HF_LEROBOT_HOME=/home/robot/openflex_workspace/datasets/lerobot", script)
 
     def test_real_inference_does_not_require_isaac_sim_underlay(self):
         real_simulation = IsaacSimConfig(
@@ -785,9 +786,9 @@ class SimulationTaskCommandBuilderTest(unittest.TestCase):
         )
         config = SimulationTaskConfig(
             simulation=real_simulation,
-            vla_workspace="/home/robot/openflex_all/openflex_ws",
+            vla_workspace="/home/robot/openflex_workspace/openflex_ws",
             lerobot_python="/home/robot/.conda/envs/lerobot/bin/python",
-            dataset_root="/home/robot/openflex_all/datasets/inference",
+            dataset_root="/home/robot/openflex_workspace/datasets/inference",
         )
         command = SimulationTaskCommandBuilder.build_real_inference(
             config,
@@ -881,7 +882,7 @@ class SimulationTaskCommandBuilderTest(unittest.TestCase):
 
         self.assertEqual(
             mapped,
-            "/home/robot/openflex_all/openflex_ws/src/openflex_vla/config/schemas/demo.yaml",
+            "/home/robot/openflex_workspace/openflex_ws/src/openflex_vla/config/schemas/demo.yaml",
         )
 
 
@@ -969,7 +970,7 @@ class SimulationTaskRunnerTest(unittest.TestCase):
                 repo_root="/home/user/Robot/MRS_ROBOT_sim",
                 isaac_path="/home/user/isaacsim-6.0",
             ),
-            vla_workspace="/home/user/openflex_all/openflex_ws",
+            vla_workspace="/home/user/openflex_workspace/openflex_ws",
             lerobot_python="/home/user/.conda/envs/lerobot/bin/python",
             dataset_root="/home/user/datasets/lerobot",
         )

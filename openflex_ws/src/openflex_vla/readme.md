@@ -25,11 +25,11 @@ This document is the official English entry point for OpenFlex VLA. It covers th
 Run the entire block whenever you open a new terminal:
 
 ```bash
-cd $HOME/openflex_all/openflex_ws
+cd /path/to/MRS_ROBOT/openflex_ws
 source /opt/ros/humble/setup.bash
 source install/setup.bash
 
-export OPENFLEX_WS=$HOME/openflex_all/openflex_ws
+export OPENFLEX_WS=/path/to/MRS_ROBOT/openflex_ws
 export OPENFLEX_VLA_DIR=$OPENFLEX_WS/src/openflex_vla
 export OPENFLEX_SCHEMA=$OPENFLEX_VLA_DIR/config/schemas/chassis_lio_act_vel_base.yaml
 export OPENFLEX_CAMERA_CONFIG=$OPENFLEX_VLA_DIR/config/cameras/cameras_config_30fps.yaml
@@ -96,8 +96,8 @@ With map localization:
 ```bash
 ros2 launch openarmx_lerobot wholebody_vla_record.launch.py \
   camera_config:=$OPENFLEX_CAMERA_CONFIG \
-  pcd_path:="$HOME/openflex_all/openflex_maps/3d/map.pcd" \
-  map_yaml:="$HOME/openflex_all/openflex_maps/2d/map.yaml" \
+  pcd_path:="${OPENFLEX_MAPS:?Set OPENFLEX_MAPS}/3d/map.pcd" \
+  map_yaml:="${OPENFLEX_MAPS:?Set OPENFLEX_MAPS}/2d/map.yaml" \
   initial_pose:="[0.0,0.0,0.0,0.0,0.0,0.0]"
 ```
 
@@ -433,11 +433,11 @@ mkdir -p logs
 OPENFLEX_RECORD_TIMING=1 \
 OPENFLEX_RECORD_TIMING_INTERVAL_S=1 \
 OPENFLEX_RECORD_TIMING_TRACE_LOOPS=20 \
-PI0_TOKENIZER_PATH=/home/openarmx/models/paligemma-3b-pt-224 \
-LEROBOT_PYTHON=/home/openarmx/anaconda3/envs/lerobot_pi0/bin/python \
+PI0_TOKENIZER_PATH=$HOME/models/paligemma-3b-pt-224 \
+LEROBOT_PYTHON=$HOME/anaconda3/envs/lerobot_pi0/bin/python \
 PYTHONNOUSERSITE=1 \
 ./src/openflex_vla/lerobot_scripts/lerobot-infer-openflex-pi0.py \
-  --model_path=/home/openarmx/outputs/pi0/openflex_walk_and_grasp_5_15/005000/pretrained_model \
+  --model_path=$HOME/outputs/pi0/openflex_walk_and_grasp_5_15/005000/pretrained_model \
   --dataset_repo_id=YOUR_NAME/eval_openflex_pi0_vel_5_15_0529 \
   --task "Walk to the table and pick up the cup" \
   --fps 15 \
@@ -458,10 +458,10 @@ mkdir -p logs
 OPENFLEX_RECORD_TIMING=1 \
 OPENFLEX_RECORD_TIMING_INTERVAL_S=1 \
 OPENFLEX_RECORD_TIMING_TRACE_LOOPS=20 \
-LEROBOT_PYTHON=/home/openarmx/anaconda3/envs/lerobot_xvla/bin/python \
+LEROBOT_PYTHON=$HOME/anaconda3/envs/lerobot_xvla/bin/python \
 PYTHONNOUSERSITE=1 \
 ./src/openflex_vla/lerobot_scripts/lerobot-infer-openflex-xvla.py \
-  --model_path=/home/openarmx/outputs/xvla/005000/pretrained_model \
+  --model_path=$HOME/outputs/xvla/005000/pretrained_model \
   --dataset_repo_id=YOUR_NAME/eval_openflex_xvla99 \
   --task "Walk to the table and pick up the gpu" \
   --fps 15 \
@@ -485,13 +485,13 @@ The four-RGB-camera Pi0.5 checkpoint uses:
 OPENFLEX_RECORD_TIMING=1 \
 OPENFLEX_RECORD_TIMING_INTERVAL_S=1 \
 OPENFLEX_RECORD_TIMING_TRACE_LOOPS=20 \
-PI05_TOKENIZER_PATH=/home/openflex/openflex_all/openflex_models/paligemma-3b-pt-224 \
-LEROBOT_PYTHON=/home/openflex/anaconda3/envs/lerobot_pi05/bin/python \
+PI05_TOKENIZER_PATH=${OPENFLEX_MODELS:?Set OPENFLEX_MODELS}/paligemma-3b-pt-224 \
+LEROBOT_PYTHON=$HOME/anaconda3/envs/lerobot_pi05/bin/python \
 PYTHONNOUSERSITE=1 \
 ./src/openflex_vla/lerobot_scripts/lerobot-infer-openflex-pi05.py \
   --schema_config=$OPENFLEX_SCHEMA \
   --camera_config=$OPENFLEX_CAMERA_CONFIG \
-  --model_path=/home/openflex/下载/pick_cube_pi05/checkpoints/002500/pretrained_model\
+  --model_path=$HOME/下载/pick_cube_pi05/checkpoints/002500/pretrained_model\
   --dataset_repo_id=local/eval_pick_up_ball \
   --task "grasp_black_cube_to_blue_box" \
   --fps 30 \
@@ -507,14 +507,14 @@ PYTHONNOUSERSITE=1 \
 Terminal 1, start the policy server:
 
 ```bash
-cd $HOME/openflex_all/openflex_ws
+cd /path/to/MRS_ROBOT/openflex_ws
 source /opt/ros/humble/setup.bash
 source install/setup.bash
 mkdir -p logs
 
-export PI05_TOKENIZER_PATH=/home/openarmx/models/paligemma-3b-pt-224
+export PI05_TOKENIZER_PATH=$HOME/models/paligemma-3b-pt-224
 
-/home/openarmx/anaconda3/envs/lerobot_pi05/bin/python \
+$HOME/anaconda3/envs/lerobot_pi05/bin/python \
 src/openflex_vla/lerobot_scripts/lerobot_async_policy_server_openflex.py \
   --policy_type=pi05 \
   --host=127.0.0.1 \
@@ -530,22 +530,22 @@ src/openflex_vla/lerobot_scripts/lerobot_async_policy_server_openflex.py \
 Terminal 2, start the recorder/client:
 
 ```bash
-cd $HOME/openflex_all/openflex_ws
+cd /path/to/MRS_ROBOT/openflex_ws
 source /opt/ros/humble/setup.bash
 source install/setup.bash
 mkdir -p logs
 
-export OPENFLEX_VLA_DIR=$HOME/openflex_all/openflex_ws/src/openflex_vla
+export OPENFLEX_VLA_DIR=/path/to/MRS_ROBOT/openflex_ws/src/openflex_vla
 export OPENFLEX_SCHEMA=$OPENFLEX_VLA_DIR/config/schemas/chassis_lio_act_vel_base.yaml
 export OPENFLEX_CAMERA_CONFIG=$OPENFLEX_VLA_DIR/config/cameras/cameras_config_pi05_infer_raw.yaml
 
-PI05_TOKENIZER_PATH=/home/openarmx/models/paligemma-3b-pt-224 \
-LEROBOT_PYTHON=/home/openarmx/anaconda3/envs/lerobot_pi05/bin/python \
+PI05_TOKENIZER_PATH=$HOME/models/paligemma-3b-pt-224 \
+LEROBOT_PYTHON=$HOME/anaconda3/envs/lerobot_pi05/bin/python \
 PYTHONNOUSERSITE=1 \
 ./src/openflex_vla/lerobot_scripts/lerobot-infer-openflex-pi05.py \
   --schema_config=$OPENFLEX_SCHEMA \
   --camera_config=$OPENFLEX_CAMERA_CONFIG \
-  --model_path=/home/openarmx/openflex_all/openflex_models/010000/pretrained_model \
+  --model_path=${OPENFLEX_MODELS:?Set OPENFLEX_MODELS}/010000/pretrained_model \
   --dataset_repo_id=local/eval_debug_async_rtc_pi05 \
   --task "Pick up the yellow cuboid from the table and place it into the blue box." \
   --fps 30 \

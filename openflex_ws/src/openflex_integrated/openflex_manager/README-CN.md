@@ -44,7 +44,7 @@
 
 ```bash
 # 进入应用目录
-cd ~/openflex_all/openflex_ws/src/openflex_integrated/openflex_manager
+cd /path/to/MRS_ROBOT/openflex_ws/src/openflex_integrated/openflex_manager
 
 # 使用安装了依赖和 openflex_driver 的 Python 环境启动
 python3 main.py

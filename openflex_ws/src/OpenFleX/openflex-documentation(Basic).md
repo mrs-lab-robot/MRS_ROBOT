@@ -79,10 +79,10 @@ If you are using the officially configured host, this chapter can be skipped. Yo
 First create the workspace layout:
 
 ```bash
-cd ~
-mkdir openflex_all
-cd openflex_all
-mkdir openflex_maps openflex_models openflex_ws
+export OPENFLEX_LAYOUT_ROOT="${OPENFLEX_LAYOUT_ROOT:-$HOME/openflex_workspace}"
+mkdir -p "$OPENFLEX_LAYOUT_ROOT"
+cd "$OPENFLEX_LAYOUT_ROOT"
+mkdir -p openflex_maps openflex_models openflex_ws
 git clone -b v1.0_basic https://github.com/OpenFleX-Wheeled-Humanoid/openflex_drivers.git
 git clone -b v1.0_basic https://github.com/OpenFleX-Wheeled-Humanoid/openflex_vr_apk.git
 cd openflex_ws
@@ -134,14 +134,14 @@ python3 -m pip install openarmx_arm_driver -i https://mirrors.tuna.tsinghua.edu.
 Then add execute permission to the install script:
 
 ```bash
-cd ~/openflex_all/openflex_ws/src/OpenFlex
+cd /path/to/MRS_ROBOT/openflex_ws/src/OpenFlex
 chmod +x ./install_openflex_drivers_and_build.sh
 ```
 
-Run the installation script. The script installs local dependency packages from `~/openflex_all/openflex_drivers`, builds ROS packages in dependency groups, and creates the desktop console shortcut.
+Run the installation script. The script installs local dependency packages from `/path/to/MRS_ROBOT/openflex_drivers`, builds ROS packages in dependency groups, and creates the desktop console shortcut.
 
 ```bash
-cd ~/openflex_all/openflex_ws/src/OpenFlex
+cd /path/to/MRS_ROBOT/openflex_ws/src/OpenFlex
 ./install_openflex_drivers_and_build.sh
 ```
 
@@ -158,7 +158,7 @@ Right-click `OpenFlex 控制台` on the desktop and choose to allow launching. T
 You can also start it from a terminal:
 
 ```bash
-cd ~/openflex_all/openflex_ws
+cd /path/to/MRS_ROBOT/openflex_ws
 source /opt/ros/humble/setup.bash
 source install/setup.bash
 ros2 run openflex_gui openflex_gui
@@ -172,27 +172,27 @@ Enable CAN interfaces:
 (You can also click `Enable All CAN` in the `OpenFlex 控制台`.)
 
 ```bash
-python3 ~/openflex_all/openflex_ws/src/openflex_integrated/openflex_manager/scripts/en_all_can.py
+python3 /path/to/MRS_ROBOT/openflex_ws/src/openflex_integrated/openflex_manager/scripts/en_all_can.py
 ```
 
 Disable CAN interfaces:
 (You can also click `Disable All CAN` in the `OpenFlex 控制台`.)
 
 ```bash
-python3 ~/openflex_all/openflex_ws/src/openflex_integrated/openflex_manager/scripts/dis_all_can.py
+python3 /path/to/MRS_ROBOT/openflex_ws/src/openflex_integrated/openflex_manager/scripts/dis_all_can.py
 ```
 
 Check motor status:
 (You can also click `Check Motor Status` in the `OpenFlex 控制台`.)
 
 ```bash
-python3 ~/openflex_all/openflex_ws/src/openflex_integrated/openflex_manager/scripts/check_motor_status.py
+python3 /path/to/MRS_ROBOT/openflex_ws/src/openflex_integrated/openflex_manager/scripts/check_motor_status.py
 ```
 
 Start whole-body control:
 
 ```bash
-cd ~/openflex_all/openflex_ws
+cd /path/to/MRS_ROBOT/openflex_ws
 source /opt/ros/humble/setup.bash
 source install/setup.bash
 ros2 launch openarmx_integrated_bringup integrated_robot_bringup.launch.py \
@@ -222,7 +222,7 @@ Install the Pico Bridge APK
 sudo apt install adb
 
 # Go to the APK directory
-cd ~/openflex_all/openflex_vr_apk/apk/pico
+cd /path/to/MRS_ROBOT/openflex_vr_apk/apk/pico
 
 # Install the bridge app
 adb install OpenFlex.apk
@@ -232,7 +232,7 @@ Start VR teleoperation:
 (VR chassis velocity control is disabled by default.)
 
 ```bash
-cd ~/openflex_all/openflex_ws
+cd /path/to/MRS_ROBOT/openflex_ws
 source /opt/ros/humble/setup.bash
 source install/setup.bash
 ros2 launch openarmx_integrated_bringup integrated_vr_teleop.launch.py vr_chassis:=false
@@ -269,7 +269,7 @@ ip link show type can
 After building, the installation script creates or updates a desktop shortcut using the current workspace and desktop directory:
 
 ```bash
-cd ~/openflex_all/openflex_ws/src/OpenFlex
+cd /path/to/MRS_ROBOT/openflex_ws/src/OpenFlex
 ./install_openflex_drivers_and_build.sh --desktop
 ```
 
@@ -280,7 +280,7 @@ The launcher template and icon are maintained in the repository; the installer i
 Start from terminal:
 
 ```bash
-cd ~/openflex_all/openflex_ws
+cd /path/to/MRS_ROBOT/openflex_ws
 source /opt/ros/humble/setup.bash
 source install/setup.bash
 ros2 run openflex_gui openflex_gui
@@ -480,7 +480,7 @@ ros2 topic hz /pico_head/pose
 Before startup, confirm that all 6 CAN buses are enabled and powered. Default mapping: right arm `can0`, left arm `can1`, head `can2`, lift-slide `can3`, chassis drive `can4`, chassis steering `can5`.
 
 ```bash
-cd ~/openflex_all/openflex_ws
+cd /path/to/MRS_ROBOT/openflex_ws
 source install/setup.bash
 ros2 launch openarmx_integrated_bringup integrated_robot_bringup.launch.py \
   use_fake_hardware:=false \
@@ -495,7 +495,7 @@ ros2 launch openarmx_integrated_bringup integrated_robot_bringup.launch.py \
 If real hardware is not available, mock mode can be used:
 
 ```bash
-cd ~/openflex_all/openflex_ws
+cd /path/to/MRS_ROBOT/openflex_ws
 source install/setup.bash
 ros2 launch openarmx_integrated_bringup integrated_robot_bringup.launch.py \
   use_fake_hardware:=true
@@ -639,7 +639,7 @@ done
 Start the whole-body hardware control chain first:
 
 ```bash
-cd ~/openflex_all/openflex_ws
+cd /path/to/MRS_ROBOT/openflex_ws
 source install/setup.bash
 ros2 launch openarmx_integrated_bringup integrated_robot_bringup.launch.py \
   use_fake_hardware:=false \
@@ -654,7 +654,7 @@ ros2 launch openarmx_integrated_bringup integrated_robot_bringup.launch.py \
 #### 5.1.2 Start VR Teleoperation
 
 ```bash
-cd ~/openflex_all/openflex_ws
+cd /path/to/MRS_ROBOT/openflex_ws
 source install/setup.bash
 ros2 launch openarmx_integrated_bringup integrated_vr_teleop.launch.py
 ```
@@ -865,12 +865,12 @@ Control principle, using closed-loop incremental target pose:
 
 ```bash
 # Start chassis motion control
-cd ~/openflex_all/openflex_ws
+cd /path/to/MRS_ROBOT/openflex_ws
 source install/setup.bash
 ros2 launch swerve_bringup swerve_drive.launch.py
 
 # In another terminal, start keyboard teleop
-cd ~/openflex_all/openflex_ws
+cd /path/to/MRS_ROBOT/openflex_ws
 source install/setup.bash
 ros2 run swerve_bringup swerve_teleop.py
 ```
@@ -1257,17 +1257,17 @@ Current VR video protocol: UDP + OAR3 fragmentation format, default port 5600, H
 
 ```bash
 # Full startup: camera + VR streaming
-cd ~/openflex_all/openflex_ws
+cd /path/to/MRS_ROBOT/openflex_ws
 source install/setup.bash
 ros2 launch openarmx_head_vision_h264 d435i_vr.launch.py
 
 # Camera only
-cd ~/openflex_all/openflex_ws
+cd /path/to/MRS_ROBOT/openflex_ws
 source install/setup.bash
 ros2 launch openarmx_head_vision_h264 d435i_source.launch.py
 
 # VR streaming only
-cd ~/openflex_all/openflex_ws
+cd /path/to/MRS_ROBOT/openflex_ws
 source install/setup.bash
 ros2 launch openarmx_head_vision_h264 vr_forwarder_only.launch.py \
   image_topic:=/vision/color/image_raw udp_port:=5600
