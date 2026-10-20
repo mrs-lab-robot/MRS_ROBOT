@@ -66,7 +66,7 @@ elif config.get("headless", False):
 else:
     command.extend(("--viz", "kit"))
 command.extend((
-    "--device", "cuda:0",
+    "--device", f"cuda:{int(config.get('gpu_id', 0) or 0)}",
     "--record-dir", record_dir,
     "--render-hz", str(config.get("render_hz", 30)),
     "--physics-hz", str(config.get("physics_hz", 120)),
@@ -87,6 +87,8 @@ if config.get("enable_lidar", False):
     if not config.get("enable_cameras", False):
         command.append("--enable_cameras")
 command.extend(("--data-mode", str(config.get("data_mode", "ground_truth"))))
+if config.get("record_mimic_annotation", True) is False:
+    command.append("--no-record-mimic-annotation")
 if config.get("synthetic_vr", False):
     command.append("--synthetic-vr")
 for key, option in (("task_yaml_path", "--task-yaml"), ("scene_yaml_path", "--scene-yaml"),

@@ -152,7 +152,12 @@ def build(self) -> QWidget:
         '该功能开发中。'
     ))
     redirect_button = self._button('数据扩增（开发中）', 'secondary')
+    redirect_button.setObjectName('datasetRedirectButton')
     redirect_button.setEnabled(False)
+    redirect_button.setToolTip(
+        '只有带 mimic_annotation/ 标注的集可扩增；扫描后这里会显示标注情况。'
+    )
+    self.dataset_redirect_button = redirect_button
     redirect_layout.addWidget(redirect_button)
     redirect_layout.addStretch(1)
     conversion_row.addWidget(redirect_card, 1)

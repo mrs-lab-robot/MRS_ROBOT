@@ -640,6 +640,14 @@ class SceneArenaMixin:
             return False
 
 
+    def _append_arena_simulation_log(self, text: str):
+        """Write Arena capture status to both the simulation and collection logs."""
+        self._append_simulation_log(text)
+        collection_log = getattr(self, 'data_collection_log', None)
+        if collection_log is not None and collection_log is not self.simulation_log_view:
+            self._append_data_collection_log(text)
+
+
     def _on_arena_capture_start(self):
         """Start a fixed-size HDF5 collection batch."""
         total_episodes = getattr(self, 'collection_episodes_spin', None)

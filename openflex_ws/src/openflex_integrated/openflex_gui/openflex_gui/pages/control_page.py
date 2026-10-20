@@ -131,6 +131,11 @@ def build(self) -> QWidget:
         lidar_enabled_getter=lambda: self.sim_sensor_configuration_controls[
             'lidar'
         ]['enabled'].isChecked(),
+        mimic_annotation_getter=lambda: (
+            self.mimic_annotation_checkbox.isChecked()
+            if hasattr(self, 'mimic_annotation_checkbox')
+            else True
+        ),
         client_address_getter=lambda: self.simulation_targets.get(
             self.simulation_target_combo.currentData(), {}
         ).get('arena_client_address') or self.simulation_targets.get(

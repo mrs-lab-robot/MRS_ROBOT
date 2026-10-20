@@ -2459,10 +2459,10 @@ class MainWindowUiTest(unittest.TestCase):
         request = urlopen.call_args.args[0]
         self.assertEqual(
             request.full_url,
-            "http://127.0.0.1:24105/api/v1/recording/start",
+            "http://127.0.0.1:24105/api/v1/episode/start",
         )
         self.assertEqual(request.get_method(), "POST")
-        self.assertEqual(request.data, b"{}")
+        self.assertEqual(json.loads(request.data)["metadata"]["input_source"], "keyboard")
 
     def test_simulation_collection_lerobot_start_routes_to_existing_preflight(self):
         self.window.runtime_mode = SIM_MODE

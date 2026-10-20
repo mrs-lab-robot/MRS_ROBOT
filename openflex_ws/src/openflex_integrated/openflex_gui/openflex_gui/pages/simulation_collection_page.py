@@ -174,6 +174,17 @@ def build_simulation(self) -> QWidget:
     self.collection_total_rounds_spin.setButtonSymbols(QAbstractSpinBox.PlusMinus)
     form.addWidget(self.collection_total_rounds_spin, 4, 1, 1, 3)
 
+    # Mimic 标注录制开关（A1）：默认勾选；关闭后 episode 不写 mimic_annotation/ 组，
+    # 该集将被数据管理页标为「不支持扩增」（Mimic 扩增需要物体/末端/子任务标注）。
+    self.mimic_annotation_checkbox = QCheckBox('记录 Mimic 标注（推荐）')
+    self.mimic_annotation_checkbox.setObjectName('mimic_annotation_checkbox')
+    self.mimic_annotation_checkbox.setChecked(True)
+    self.mimic_annotation_checkbox.setToolTip(
+        '录制时在 HDF5 中记录物体位姿、双臂末端位姿与子任务信号，'
+        '该集之后可用 Mimic 扩增；不勾选的集不支持扩增。'
+    )
+    form.addWidget(self.mimic_annotation_checkbox, 6, 0, 1, 4)
+
     # Rerun 开关
     self.collection_rerun_check = QCheckBox('启用 Rerun 诊断')
     self.collection_rerun_check.setObjectName('collectionRerun')

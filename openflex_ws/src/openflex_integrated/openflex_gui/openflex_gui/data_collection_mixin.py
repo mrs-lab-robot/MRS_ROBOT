@@ -248,14 +248,21 @@ class DataCollectionMixin:
             return
 
         self.hdf5_episode_list.clear()
+        self.hdf5_episode_mimic_flags = {}
         for episode in episodes:
             size_mib = int(episode['size']) / (1024 * 1024)
+            supports_expansion = bool(episode.get('mimic_annotation', False))
+            expansion_hint = '可扩增' if supports_expansion else '不支持扩增'
             item = QListWidgetItem(
                 f"{episode['name']} · {episode['steps']} 步 · "
-                f"{episode['duration']:.2f} 秒 · {size_mib:.2f} MiB"
+                f"{episode['duration']:.2f} 秒 · {size_mib:.2f} MiB · {expansion_hint}"
             )
             item.setData(Qt.UserRole, episode['name'])
             item.setCheckState(Qt.Checked)
+            if not supports_expansion:
+                item.setForeground(Qt.gray)
+                item.setToolTip('该集没有 mimic_annotation/ 标注组；Mimic 扩增需要重采带标注的数据。')
+            self.hdf5_episode_mimic_flags[episode['name']] = supports_expansion
             self.hdf5_episode_list.addItem(item)
         if not self.hdf5_lerobot_repo_edit.text().strip() and source_directory:
             directory_name = (
@@ -264,12 +271,39 @@ class DataCollectionMixin:
                 else Path(source_directory).name
             )
             self.hdf5_lerobot_repo_edit.setText(directory_name)
+        supported_count = sum(1 for flag in self.hdf5_episode_mimic_flags.values() if flag)
         self.hdf5_conversion_status.setText(
-            f'找到 {len(episodes)} 个 HDF5 Episode；勾选要转换的集。'
+            f'找到 {len(episodes)} 个 HDF5 Episode（{supported_count} 个可扩增）；勾选要转换的集。'
         )
+        self._update_redirect_button_state()
         self._append_data_management_log(
-            f'[HDF5 扫描] {source_directory}：找到 {len(episodes)} 集。'
+            f'[HDF5 扫描] {source_directory}：找到 {len(episodes)} 集，'
+            f'{supported_count} 集带 Mimic 标注。'
         )
+
+    def episode_supports_mimic_expansion(self, episode_name: str) -> bool:
+        """3.2 扩增按钮置灰逻辑接口：单集是否带 mimic_annotation/ 标注组。"""
+
+        flags = getattr(self, 'hdf5_episode_mimic_flags', {})
+        if not flags:
+            return False
+        return bool(flags.get(str(episode_name), False))
+
+    def _update_redirect_button_state(self):
+        """扩增入口置灰接口：扫描后按标注存在性更新提示（按钮本体 3.2 接入）。"""
+
+        button = getattr(self, 'dataset_redirect_button', None)
+        if button is None:
+            return
+        flags = getattr(self, 'hdf5_episode_mimic_flags', {})
+        if not flags:
+            button.setToolTip('先扫描 HDF5 目录，确认哪些集带 Mimic 标注。')
+            return
+        supported_count = sum(1 for flag in flags.values() if flag)
+        if supported_count == 0:
+            button.setToolTip('所选目录没有带 mimic_annotation/ 标注的集，请先在采集页勾选「记录 Mimic 标注」重采。')
+        else:
+            button.setToolTip(f'{supported_count} 个集带 Mimic 标注，可用于扩增（功能 3.2 接入）。')
 
 
     def _start_hdf5_to_lerobot_conversion(self):

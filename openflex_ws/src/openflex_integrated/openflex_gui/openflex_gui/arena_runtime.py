@@ -50,6 +50,7 @@ class ArenaRuntimeController:
         record_dir_getter=None,
         data_mode_getter=None,
         lidar_enabled_getter=None,
+        mimic_annotation_getter=None,
         client_address_getter=None,
         reset_randomization_getter=None,
         runtime_state_changed=None,
@@ -84,6 +85,7 @@ class ArenaRuntimeController:
         self._record_dir_getter = record_dir_getter
         self._data_mode_getter = data_mode_getter
         self._lidar_enabled_getter = lidar_enabled_getter
+        self._mimic_annotation_getter = mimic_annotation_getter
         self._client_address_getter = client_address_getter
         self._reset_randomization_getter = reset_randomization_getter
         self._runtime_state_changed = runtime_state_changed
@@ -258,6 +260,7 @@ class ArenaRuntimeController:
                     if self._physics_hz_getter is not None else 120
                 ),
                 "record_dir": str(record_dir).strip() if record_dir else None,
+                "gpu_id": int(machine_profile.get("gpu_id", 0) or 0),
                 "openflex_ros2_workspace": openflex_ros2_workspace,
                 "data_mode": (
                     str(self._data_mode_getter())
@@ -266,6 +269,11 @@ class ArenaRuntimeController:
                 "enable_lidar": (
                     bool(self._lidar_enabled_getter())
                     if self._lidar_enabled_getter is not None else False
+                ),
+                # Mimic 标注录制默认开启（A1）；旧配置缺该键时视为 true。
+                "record_mimic_annotation": (
+                    bool(self._mimic_annotation_getter())
+                    if self._mimic_annotation_getter is not None else True
                 ),
                 "arena_client_address": arena_client_address,
                 "remote_profile": remote_profile,

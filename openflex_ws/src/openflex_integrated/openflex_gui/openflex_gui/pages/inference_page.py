@@ -4,11 +4,11 @@ from __future__ import annotations
 from PySide6.QtCore import QUrl
 from PySide6.QtGui import QDesktopServices
 
-from ..main_window import (
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
     QComboBox,
-    QFont,
     QFrame,
     QGridLayout,
     QHBoxLayout,
@@ -19,10 +19,12 @@ from ..main_window import (
     QSpinBox,
     QVBoxLayout,
     QWidget,
-    Qt,
-    _WORKSPACE_DIR,
-    os
 )
+from PySide6.QtGui import QFont
+
+from ..main_window import _WORKSPACE_DIR
+
+import os
 from ..arena_evaluation import OPENFLEX_BATCH_TASKS
 
 

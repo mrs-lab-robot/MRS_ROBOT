@@ -24,7 +24,8 @@ for path in paths:
     with h5py.File(path, 'r') as episode:
         times = episode['sim_time_ns'][:]
         duration = (int(times[-1]) - int(times[0])) / 1e9 if len(times) > 1 else 0.0
-        episodes.append({'name': os.path.basename(path), 'steps': len(times), 'duration': duration, 'size': os.path.getsize(path)})
+        has_mimic = 'mimic_annotation' in episode
+        episodes.append({'name': os.path.basename(path), 'steps': len(times), 'duration': duration, 'size': os.path.getsize(path), 'mimic_annotation': bool(has_mimic)})
 print(json.dumps(episodes))
 """.strip()
 
