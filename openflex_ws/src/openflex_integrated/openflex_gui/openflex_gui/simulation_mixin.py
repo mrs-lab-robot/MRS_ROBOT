@@ -1349,6 +1349,39 @@ class SimulationMixin:
 
 
 
+    def _camera_render_profile(self) -> str:
+        """当前渲染画质档位；控件缺失时回落到 QSettings，再回落到 low。"""
+        widget = getattr(self, 'sim_camera_render_profile', None)
+        if widget is not None:
+            profile = str(widget.currentData() or '').strip().lower()
+            if profile:
+                return profile
+        settings = getattr(self, 'settings', None)
+        if settings is not None:
+            profile = str(
+                settings.value('simulation/camera_render_profile', 'low', type=str)
+                or 'low'
+            ).strip().lower()
+            if profile:
+                return profile
+        return 'low'
+
+
+
+    def _on_camera_render_profile_changed(self, _index=None):
+        """渲染画质是仿真启动参数，切换即持久化，运行期间由冻结逻辑禁用。"""
+        widget = getattr(self, 'sim_camera_render_profile', None)
+        settings = getattr(self, 'settings', None)
+        if widget is None or settings is None:
+            return
+        settings.setValue(
+            'simulation/camera_render_profile',
+            str(widget.currentData() or 'low').strip().lower(),
+        )
+        settings.sync()
+
+
+
     def _refresh_simulation_sensor_status(self):
         if (
             self.runtime_mode == SIM_MODE
@@ -1797,6 +1830,8 @@ class SimulationMixin:
         sim_camera_controls = getattr(self, 'sim_camera_controls', self.camera_controls)
         if hasattr(self, 'sim_camera_profile'):
             self.sim_camera_profile.setEnabled(not session_configuration_frozen)
+        if hasattr(self, 'sim_camera_render_profile'):
+            self.sim_camera_render_profile.setEnabled(not session_configuration_frozen)
         for controls in sim_camera_controls.values():
             controls['enabled'].setEnabled(not session_configuration_frozen)
             if controls.get('frequency') is not None:
@@ -1994,7 +2029,7 @@ class SimulationMixin:
                 and not inference_running and not inference_checking and not scene_loading
                 and not (vr_running and self._simulation_record_start_pending)
             )
-        if hasattr(self, 'simulation_vr_input_source_combo'):
+        if False:  # VR input source combo removed for simulation
             self.simulation_vr_input_source_combo.setEnabled(
                 simulation_mode and not vr_running and not record_running
                 and not record_checking
@@ -2314,7 +2349,7 @@ class SimulationMixin:
             self._simulation_vr_lan_addresses = []
             self._simulation_vr_input_mode = 'external'
             self._simulation_vr_input_ready = False
-            if hasattr(self, 'simulation_vr_input_source_combo'):
+            if False:  # VR input source combo removed for simulation
                 self.simulation_vr_input_source_combo.blockSignals(True)
                 self.simulation_vr_input_source_combo.setCurrentIndex(
                     self.simulation_vr_input_source_combo.findData('external')

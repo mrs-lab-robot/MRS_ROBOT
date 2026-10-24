@@ -38,6 +38,7 @@ class ArenaRuntimeController:
         episodes_getter=None,
         session_metadata_path_getter=None,
         enable_cameras_getter=None,
+        camera_render_profile_getter=None,
         synthetic_vr_getter=None,
         record_image_hz_getter=None,
         machine_profile_getter=None,
@@ -73,6 +74,7 @@ class ArenaRuntimeController:
         self._episodes_getter = episodes_getter
         self._session_metadata_path_getter = session_metadata_path_getter
         self._enable_cameras_getter = enable_cameras_getter
+        self._camera_render_profile_getter = camera_render_profile_getter
         self._synthetic_vr_getter = synthetic_vr_getter
         self._record_image_hz_getter = record_image_hz_getter
         self._machine_profile_getter = machine_profile_getter
@@ -234,6 +236,10 @@ class ArenaRuntimeController:
                     bool(self._enable_cameras_getter())
                     if self._enable_cameras_getter is not None else False
                 ),
+                "camera_render_profile": (
+                    str(self._camera_render_profile_getter() or "low").strip().lower()
+                    if self._camera_render_profile_getter is not None else "low"
+                ),
                 "synthetic_vr": (
                     bool(self._synthetic_vr_getter())
                     if synthetic_vr is None and self._synthetic_vr_getter is not None
@@ -310,6 +316,7 @@ class ArenaRuntimeController:
                         key: run_config[key]
                         for key in (
                             "task_yaml_path", "scene_yaml_path", "enable_cameras",
+                            "camera_render_profile",
                             "synthetic_vr", "record_image_hz", "headless",
                             "enable_webrtc", "render_hz", "physics_hz", "record_dir",
                             "arena_client_address", "remote_profile", "reset_randomization",

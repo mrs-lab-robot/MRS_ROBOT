@@ -115,6 +115,7 @@ def build(self) -> QWidget:
             else 15.0
         ),
         synthetic_vr_getter=lambda: self._arena_synthetic_input(),
+        camera_render_profile_getter=lambda: self._camera_render_profile(),
         machine_profile_getter=lambda: self.simulation_targets.get(
             self.simulation_target_combo.currentData(), {}
         ),

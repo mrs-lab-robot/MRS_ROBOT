@@ -139,6 +139,24 @@ def _build_single_entry_session_cards(self, page: QWidget) -> None:
     data_mode_row.addStretch(1)
     start_layout.addLayout(data_mode_row)
 
+    # 任务/场景选择：OpenFlex 自研任务（在 Arena 仿真端按 task_id 构建）。
+    # 选「默认」时不传 task_id，沿用 Arena 端 registry 默认（搬箱任务）。
+    task_row = QHBoxLayout()
+    task_row.setSpacing(10)
+    task_row.addWidget(QLabel('任务/场景'))
+    self.single_entry_task_combo = QComboBox()
+    self.single_entry_task_combo.setObjectName('singleEntryTaskCombo')
+    self.single_entry_task_combo.addItem('默认（双臂搬箱）', '')
+    self.single_entry_task_combo.addItem('干净场景（无干扰）', 'openflex_empty_scene')
+    self.single_entry_task_combo.addItem('抓取方块', 'openflex_pick_cube')
+    self.single_entry_task_combo.addItem('导航到目标', 'openflex_navigation_to_goal')
+    self.single_entry_task_combo.currentIndexChanged.connect(
+        lambda _index: self._refresh_simulation_task_buttons()
+    )
+    task_row.addWidget(self.single_entry_task_combo)
+    task_row.addStretch(1)
+    start_layout.addLayout(task_row)
+
     start_row = QHBoxLayout()
     start_row.setSpacing(10)
     start_row.addWidget(QLabel('遥操作方式'))
@@ -289,6 +307,46 @@ def build(self) -> QWidget:
     ]
     self.simulation_sensor_camera_frequency_header.setVisible(False)
     self.sim_camera_profile = simulation_snapshot['sensor_camera_profile']
+
+    # 渲染画质三档：只影响 IsaacLab TiledCamera 的渲染分辨率，不改变 ROS
+    # 话题的硬件契约尺寸；开启相机时随启动命令以 --camera-profile 传给仿真。
+    self.sim_camera_render_profile = QComboBox()
+    self.sim_camera_render_profile.setObjectName('simulationCameraRenderProfile')
+    for text, profile_id in (
+        ('渲染画质 · 低（省显存）', 'low'),
+        ('渲染画质 · 中', 'mid'),
+        ('渲染画质 · 高（大显存采集）', 'high'),
+    ):
+        self.sim_camera_render_profile.addItem(text, profile_id)
+    self.sim_camera_render_profile.setToolTip(
+        '相机渲染分辨率档位；只影响 TiledCamera 的渲染尺寸，'
+        '不改变 ROS 话题的硬件契约尺寸。运行期间不可切换。'
+    )
+    camera_card = self.sim_camera_profile.parentWidget()
+    camera_layout = camera_card.layout() if camera_card is not None else None
+    if camera_layout is not None:
+        # 紧挨在相机传感方案下拉框下方，保持相机相关控件聚在一起。
+        camera_layout.insertWidget(
+            camera_layout.indexOf(self.sim_camera_profile) + 1,
+            self.sim_camera_render_profile,
+        )
+    settings = getattr(self, 'settings', None)
+    saved_render_profile = str(
+        (
+            settings.value('simulation/camera_render_profile', 'low', type=str)
+            if settings is not None
+            else 'low'
+        )
+        or 'low'
+    ).strip().lower()
+    saved_index = self.sim_camera_render_profile.findData(saved_render_profile)
+    self.sim_camera_render_profile.setCurrentIndex(
+        saved_index if saved_index >= 0 else 0
+    )
+    # 先设好初值再连信号，避免恢复默认值时把设置回写一遍。
+    self.sim_camera_render_profile.currentIndexChanged.connect(
+        self._on_camera_render_profile_changed
+    )
 
     # Camera rows, preview labels, topics and timers are the same real-page
     # widgets.  Remove only the hidden per-row frequency field from the
@@ -558,6 +616,7 @@ def build(self) -> QWidget:
     self.sensor_localization_copy = self.simulation_sensor_localization_copy
     self.sensor_localization_mode = self.sim_sensor_localization_mode
     self.simulation_sensor_camera_profile = self.sim_camera_profile
+    self.simulation_sensor_camera_render_profile = self.sim_camera_render_profile
     self.simulation_sensor_tactile_profile = self.sim_tactile_profile
 
     # Hide small explanatory copy under each card title (user removed it).

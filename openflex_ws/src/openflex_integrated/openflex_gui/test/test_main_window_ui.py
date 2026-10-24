@@ -5378,7 +5378,10 @@ class MainWindowUiTest(unittest.TestCase):
         self.assertGreaterEqual(actions.indexOf(self.window.btn_tactile_stop), 0)
 
     def test_sensor_table_headers_use_their_content_column_alignment(self):
-        camera_grid = self.window.findChild(QFrame, "sensorCameraCard").layout().itemAt(3).layout()
+        # 相机卡片里还会继续插入控件（例如渲染画质下拉框），按 itemAt(3) 取 grid 太脆；
+        # 直接取页面保存的引用，测的仍是「表头列宽对齐」这件事。
+        camera_grid = self.window.sensor_camera_grid
+        self.assertIsNotNone(camera_grid)
         tactile_grid = self.window.sensor_tactile_hardware_panel.layout().itemAt(1).layout()
         for grid in (camera_grid, tactile_grid):
             self.assertGreater(grid.columnMinimumWidth(1), 0)

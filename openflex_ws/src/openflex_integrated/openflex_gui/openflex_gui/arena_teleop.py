@@ -171,6 +171,7 @@ class ArenaTeleopCommandBuilder:
         scene_yaml_path: str | None = None,
         enable_cameras: bool = False,
         camera_stream_port: int = 24104,
+        camera_render_profile: str = "low",
         synthetic_vr: bool = True,
         control_host: str = "127.0.0.1",
         control_port: int = 24105,
@@ -193,6 +194,9 @@ class ArenaTeleopCommandBuilder:
             raise ValueError("Arena 启动时只能选择任务 YAML 或仅场景 YAML 之一")
         if not 1 <= int(camera_stream_port) <= 65535:
             raise ValueError("Arena 相机流 UDP 端口必须在 1 到 65535 之间")
+        camera_render_profile = str(camera_render_profile or "low").strip().lower()
+        if camera_render_profile not in {"low", "mid", "high"}:
+            raise ValueError("Arena 相机渲染画质只能是 low、mid 或 high")
         if control_host not in {"127.0.0.1", "::1", "localhost"}:
             raise ValueError("Arena 采集控制 API 只能绑定本机回环地址")
         if not 1 <= int(control_port) <= 65535:
@@ -261,6 +265,7 @@ class ArenaTeleopCommandBuilder:
             + (
                 f" --enable_cameras --camera-stream-port {int(camera_stream_port)}"
                 f" --camera-stream-hz {float(record_image_hz):g}"
+                f" --camera-profile {camera_render_profile}"
                 if enable_cameras
                 else ""
             )
@@ -268,7 +273,7 @@ class ArenaTeleopCommandBuilder:
             + f" --camera-stream-host {camera_stream_host}"
             + f" --control-host {shlex.quote(control_host)} --control-port {int(control_port)}"
             + f" --record-image-hz {float(record_image_hz):g}"
-            + (" --synthetic-vr" if synthetic_vr else "")
+            + (" --vr-source pico_udp" if synthetic_vr is False else (" --vr-source synthetic" if synthetic_vr else ""))
             + (
                 f" --task-yaml {shlex.quote(task_yaml_path.strip())}"
                 if task_yaml_path and task_yaml_path.strip()
