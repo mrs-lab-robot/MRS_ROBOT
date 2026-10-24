@@ -122,7 +122,7 @@ class IsaacSimCommandBuilder:
     def build_preflight(cls, config: IsaacSimConfig) -> IsaacSimCommand:
         cls._validate(config)
         script = cls._runtime_script(config) + "\n" + "\n".join((
-            'test -d "$ISAACSIM_ROBOT_ROOT/isaac_sim_core" || { echo "Isaac Sim 资产目录不存在" >&2; exit 2; }',
+            'test -d "$ISAACSIM_ROBOT_ROOT/sim_runtime" || { echo "Isaac Sim 资产目录不存在" >&2; exit 2; }',
             'test -x "$ISAACSIM_PATH/python.sh" || { echo "Isaac Sim python.sh 不存在或不可执行" >&2; exit 2; }',
             'ISAACSIM_PACKAGE_ROOT="$("$ISAACSIM_PATH/python.sh" -c \'import pathlib, isaacsim; print(pathlib.Path(isaacsim.__file__).resolve().parent)\' 2>/dev/null | tail -n 1)"',
             'if [ ! -d "$ISAACSIM_PACKAGE_ROOT" ]; then ISAACSIM_PACKAGE_ROOT="$ISAACSIM_PATH"; fi',
