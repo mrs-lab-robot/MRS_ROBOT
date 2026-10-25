@@ -130,6 +130,25 @@ PYEND
 )"
 eval "$PY_OUTPUT"
 
+# 上一次仿真没退干净时端口仍被占用，Kit 里会抛裸的 OSError: Address already in use；
+# 这里提前检查并给出可执行的提示。
+if [[ -z "$DRY_RUN" ]]; then
+    for port in 24102 24103 24105 8086; do
+        line="$(ss -H -tulpn 2>/dev/null | grep -E ":${port}[[:space:]]" | head -1 || true)"
+        if [[ -n "$line" ]]; then
+            holder_pid="$(printf '%s' "$line" | sed -n 's/.*pid=\([0-9][0-9]*\).*/\1/p')"
+            printf '启动失败：端口 %s 已被占用（%s）。\n' "$port" "$line" >&2
+            printf '通常是上一次仿真没有退出干净。先执行：\n' >&2
+            if [[ -n "$holder_pid" ]]; then
+                printf '  kill -9 %s   # 或 pkill -f teleop_vr_openflex.py\n' "$holder_pid" >&2
+            else
+                printf '  pkill -f teleop_vr_openflex.py\n' >&2
+            fi
+            exit 2
+        fi
+    done
+fi
+
 IS_REMOTE=0
 if [[ -n "$REMOTE_HOST" && -n "$REMOTE_USER" && -n "$REMOTE_PORT" && "${ARENA_SIM_REMOTE_EXEC:-0}" != 1 ]]; then
     IS_REMOTE=1
