@@ -29,6 +29,7 @@ from PySide6.QtTest import QTest
 # 复用既有测试的 Fake 基础设施
 import openflex_gui.main_window as main_window_module
 from openflex_gui.main_window import MainWindow, SIM_MODE
+import openflex_gui.simulation_sensor_runtime as sensor_runtime
 from openflex_gui.simulation_sensor_runtime import ArenaCameraStreamReceiver
 
 # 导入既有测试的 Fake 类
@@ -49,6 +50,9 @@ class _FakeCameraDatagramSocket:
         self.bound = None
 
     def setblocking(self, _enabled):
+        pass
+
+    def settimeout(self, _timeout):
         pass
 
     def bind(self, address):
@@ -80,22 +84,42 @@ class ArenaCameraStreamReceiverRegistrationTest(unittest.TestCase):
             register_target=target,
         )
         try:
-            with patch("openflex_gui.simulation_sensor_runtime.socket.socket", return_value=fake_socket):
+            # 全量套件里 Qt 定时器会被前面的用例拖慢（实测突发间隔能被拖到 ~1.9s），
+            # 按真实 200ms/1000ms 比间隔不可靠。这里把两个间隔压小，测的仍是
+            # 「3 连突发 → 一次明显更慢的心跳 → stop 后静默」这条逻辑链。
+            with patch(
+                "openflex_gui.simulation_sensor_runtime.socket.socket", return_value=fake_socket
+            ), patch.object(
+                sensor_runtime, "_CAMERA_REGISTER_BURST_INTERVAL_MS", 30
+            ), patch.object(
+                sensor_runtime, "_CAMERA_REGISTER_HEARTBEAT_INTERVAL_MS", 400
+            ):
                 self.assertTrue(receiver.start())
-                QTest.qWait(1750)
-                self.assertEqual(len(fake_socket.sent), 4)
+                deadline = time.monotonic() + 15.0
+                while len(fake_socket.sent) < 4 and time.monotonic() < deadline:
+                    QTest.qWait(10)
+                self.assertEqual(
+                    len(fake_socket.sent),
+                    4,
+                    f"注册包数量不对（stamps={[round(t - fake_socket.sent[0][2], 3) for *_x, t in fake_socket.sent]}）",
+                )
                 self.assertEqual(
                     [(packet, address) for packet, address, _stamp in fake_socket.sent],
                     [(b"MRSR1", target)] * 4,
                 )
-                stamps = [stamp for _packet, _address, stamp in fake_socket.sent]
-                self.assertTrue(0.15 <= stamps[1] - stamps[0] <= 0.5)
-                self.assertTrue(0.15 <= stamps[2] - stamps[1] <= 0.5)
-                self.assertTrue(0.8 <= stamps[3] - stamps[2] <= 1.3)
+                # 时序不用墙上时间断言：全量套件下主线程会被前面的 Qt 用例卡住
+                # （实测两跳之间能卡 1s+），间隔断言必然抖。改为断言「节拍状态」：
+                # 突发已发完（计数器归零），定时器已切到心跳周期。
+                self.assertEqual(receiver._register_burst_remaining, 0)
+                self.assertEqual(
+                    receiver._register_timer.interval(),
+                    sensor_runtime._CAMERA_REGISTER_HEARTBEAT_INTERVAL_MS,
+                )
+                self.assertTrue(receiver._register_timer.isActive())
 
                 receiver.stop()
                 stopped_count = len(fake_socket.sent)
-                QTest.qWait(1100)
+                QTest.qWait(600)
                 self.assertEqual(len(fake_socket.sent), stopped_count)
         finally:
             receiver.stop()

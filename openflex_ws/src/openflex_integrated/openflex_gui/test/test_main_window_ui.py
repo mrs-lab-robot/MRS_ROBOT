@@ -7,6 +7,7 @@ import tempfile
 import threading
 import time
 import unittest
+import urllib.error
 import json
 import yaml
 import importlib
@@ -463,6 +464,15 @@ class MainWindowUiTest(unittest.TestCase):
                 simulation_profile_directory=self.profile_dir,
                 isaaclab_worker_runner_factory=create_isaaclab_worker_runner,
             )
+
+        # 界面测试必须与「本机是否真有一台仿真在跑」解耦：127.0.0.1:8086/24105 上
+        # 只要有活服务，sim→real 切换就会弹模态框，在 offscreen 下永久阻塞。
+        # 默认让这些本地探测失败；需要真实响应的用例自己在 with 块里 patch urlopen。
+        self._local_probe_patcher = patch(
+            "urllib.request.urlopen", side_effect=urllib.error.URLError("test: no local service")
+        )
+        self._local_probe_patcher.start()
+        self.addCleanup(self._local_probe_patcher.stop)
 
     def tearDown(self):
         if getattr(self.window, "_simulation_episode_key_filter_installed", False):
