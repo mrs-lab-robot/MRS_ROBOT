@@ -83,7 +83,7 @@ class SimulationTaskCommandBuilderTest(unittest.TestCase):
         self.assertIn("--record-dir outputs/datasets", command.arguments[-1])
         self.assertIn("--control-host 127.0.0.1 --control-port 24105", command.arguments[-1])
         self.assertIn("--record-image-hz 15", command.arguments[-1])
-        self.assertIn("--synthetic-vr", command.arguments[-1])
+        self.assertIn("--vr-source synthetic", command.arguments[-1])
         self.assertIn("--enable_cameras", command.arguments[-1])
         self.assertNotIn("gui_launcher", command.arguments[-1])
 
@@ -92,7 +92,8 @@ class SimulationTaskCommandBuilderTest(unittest.TestCase):
             "/workspace/MRS_ROBOT_arena", synthetic_vr=False
         )
 
-        self.assertNotIn("--synthetic-vr", command.arguments[-1])
+        self.assertIn("--vr-source pico_udp", command.arguments[-1])
+        self.assertNotIn("--vr-source synthetic", command.arguments[-1])
 
     def test_remote_arena_capture_applies_shared_runtime_options_and_private_udp_routes(self):
         command = ArenaTeleopCommandBuilder.build_arena_capture(

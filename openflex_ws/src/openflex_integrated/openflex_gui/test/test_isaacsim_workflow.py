@@ -96,6 +96,7 @@ class IsaacSimWorkflowTest(unittest.TestCase):
         self.isaac_ros2_utils_setup.parent.mkdir(parents=True, exist_ok=True)
         (self.repo / "install").mkdir(parents=True)
         (self.repo / "isaac_sim_core").mkdir()
+        (self.repo / "sim_runtime").mkdir()
         (self.repo / "ros2_pkgs/openflex_isaac_sim/openflex_isaac_bringup/launch").mkdir(
             parents=True
         )
@@ -488,7 +489,7 @@ class IsaacSimWorkflowTest(unittest.TestCase):
     def test_python_package_install_adds_humble_bridge_libraries_to_runtime_path(self):
         project_root = Path(__file__).resolve().parents[5]
         script_path = (
-            project_root / "MRS_ROBOT_sim/ros2_pkgs/openflex_isaac_sim"
+            project_root / "MRS_ROBOT_sim/sim_runtime/ros2/openflex_isaac_sim"
             / "openflex_isaac_bringup/scripts/start_robot_control_sim.py"
         )
         spec = importlib.util.spec_from_file_location(
@@ -523,6 +524,7 @@ class IsaacSimWorkflowTest(unittest.TestCase):
     def test_preflight_accepts_ros_packages_in_a_separate_workspace_from_asset_repo(self):
         robot_repo = self.root / "Robot" / "MRS_ROBOT_sim"
         (robot_repo / "isaac_sim_core").mkdir(parents=True)
+        (robot_repo / "sim_runtime").mkdir()
         workspace_install = self.root / "Robot" / "openflex_ws" / "install"
         workspace_setup = workspace_install / "setup.bash"
         workspace_setup.parent.mkdir(parents=True)

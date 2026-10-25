@@ -1294,7 +1294,10 @@ class MainWindowUiTest(unittest.TestCase):
 
         self.assertFalse(notice.isHidden())
 
-        self.window.btn_runtime_mode_real.click()
+        # 本机若真有仿真在跑（127.0.0.1:8086 有活服务），切到真机会弹模态框把
+        # offscreen 测试卡死。这条只测提示条显隐，不依赖真实仿真进程，固定探测结果。
+        with patch.object(self.window, "_isaacsim_launch_is_active", return_value=False):
+            self.window.btn_runtime_mode_real.click()
         self.assertTrue(notice.isHidden())
 
     def test_simulation_runtime_keeps_legacy_launch_controls_hidden_and_uses_worker_entry(self):
