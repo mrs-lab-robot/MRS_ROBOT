@@ -256,15 +256,16 @@ class HeadTeleopNode(Node):
             self.last_head_pose_time = time.monotonic()
 
     def _button_b_cb(self, msg: Bool):
-        # The Pico bridge publishes the physical button level (press and
-        # release), while head control is a toggle. Change the latched request
-        # only on the rising edge so releasing B does not immediately stop it.
+        # 头显 App 发的是「开关的新状态值」，不是物理电平：
+        #   BasicDemo.cpp 在 B 的按下沿翻转本地 head_control_enabled_，
+        #   然后把新状态发一次（打开→1，关闭→0），松手不发、按住不发。
+        # 所以这里不能再按「上升沿翻转」（会变成按两次才生效一次），
+        # 直接把收到值当作请求状态；值变化时才更新 generation。
         with self.mutex:
             pressed = bool(msg.data)
-            rising_edge = pressed and not self.button_b_pressed
             self.button_b_pressed = pressed
-            if rising_edge:
-                self.vr_control_requested = not self.vr_control_requested
+            if pressed != self.vr_control_requested:
+                self.vr_control_requested = pressed
                 self.control_request_generation += 1
                 self.control_request_pose_sequence = self.head_pose_sequence
 

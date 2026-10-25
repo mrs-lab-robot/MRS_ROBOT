@@ -80,6 +80,11 @@ command.extend((
 ))
 if config.get("enable_cameras", False):
     command.extend(("--enable_cameras", "--camera-stream-port", "24104"))
+    # 渲染画质只影响 TiledCamera 的渲染分辨率，不改 ROS 话题尺寸；
+    # 仅在开启相机时透传，未配置时保持仿真侧 yaml 的默认档位。
+    camera_profile = str(config.get("camera_render_profile") or "").strip().lower()
+    if camera_profile in {"low", "mid", "high"}:
+        command.extend(("--camera-profile", camera_profile))
 if config.get("enable_lidar", False):
     command.append("--enable-lidar")
     # RTX lidar render products only get GMO data in a rendering app; the

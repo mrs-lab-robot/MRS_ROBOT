@@ -10,8 +10,11 @@
 /install/
 /log_workdisk/
 /openflex_ws/build_*/
+/openflex_ws/build.*/
 /openflex_ws/install_*/
+/openflex_ws/install.*/
 /openflex_ws/log_*/
+/openflex_ws/log.*/
 /openflex_ws/datasets/
 /openflex_ws/outputs/
 /.codex/

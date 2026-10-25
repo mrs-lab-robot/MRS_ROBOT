@@ -1,8 +1,8 @@
 vr_teleop_defaults:
   ros__parameters:
-    max_linear_speed: 0.3
-    boost_linear_speed: 0.3
-    max_angular_speed: 0.3
+    max_linear_speed: 0.75
+    boost_linear_speed: 0.75
+    max_angular_speed: 0.75
     joystick_deadzone: 0.15
     linear_expo: 1.0
     angular_expo: 1.0
@@ -62,9 +62,9 @@ vr_teleop_chassis:
   ros__parameters:
     cmd_vel_topic: /cmd_vel
     publish_rate: 20.0
-    max_linear_speed: 0.3
-    boost_linear_speed: 0.3
-    max_angular_speed: 0.3
+    max_linear_speed: 0.75
+    boost_linear_speed: 0.75
+    max_angular_speed: 0.75
     joystick_deadzone: 0.15
     linear_expo: 1.0
     angular_expo: 1.0
@@ -80,7 +80,7 @@ vr_lift_control:
     button_y_topic: /pico_left_controller/button_y
     jog_command_topic: /lift_manual_position_controller/jog_command
     lift_speed: 0.05
-    vr_timeout: 0.5
+    vr_timeout: 1.0
 
 waist_chassis_control:
   ros__parameters:
@@ -169,5 +169,5 @@ openarmx_head_teleop_vr_pico_node:
     startup_home_enabled: true
     startup_home_step_deg: 1.0
     startup_home_tolerance_deg: 1.0
-    head_pose_timeout_sec: 0.3
+    head_pose_timeout_sec: 1.0
     publish_visualization_tf: false
