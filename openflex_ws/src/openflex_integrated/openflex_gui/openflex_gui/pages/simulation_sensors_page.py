@@ -139,24 +139,6 @@ def _build_single_entry_session_cards(self, page: QWidget) -> None:
     data_mode_row.addStretch(1)
     start_layout.addLayout(data_mode_row)
 
-    # 任务/场景选择：OpenFlex 自研任务（在 Arena 仿真端按 task_id 构建）。
-    # 选「默认」时不传 task_id，沿用 Arena 端 registry 默认（搬箱任务）。
-    task_row = QHBoxLayout()
-    task_row.setSpacing(10)
-    task_row.addWidget(QLabel('任务/场景'))
-    self.single_entry_task_combo = QComboBox()
-    self.single_entry_task_combo.setObjectName('singleEntryTaskCombo')
-    self.single_entry_task_combo.addItem('默认（双臂搬箱）', '')
-    self.single_entry_task_combo.addItem('干净场景（无干扰）', 'openflex_empty_scene')
-    self.single_entry_task_combo.addItem('抓取方块', 'openflex_pick_cube')
-    self.single_entry_task_combo.addItem('导航到目标', 'openflex_navigation_to_goal')
-    self.single_entry_task_combo.currentIndexChanged.connect(
-        lambda _index: self._refresh_simulation_task_buttons()
-    )
-    task_row.addWidget(self.single_entry_task_combo)
-    task_row.addStretch(1)
-    start_layout.addLayout(task_row)
-
     start_row = QHBoxLayout()
     start_row.setSpacing(10)
     start_row.addWidget(QLabel('遥操作方式'))

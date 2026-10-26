@@ -257,15 +257,8 @@ class SceneArenaMixin:
 
     def _on_arena_start_all(self):
         self._reload_simulation_profiles_from_disk()
-        # 用户显式选择了任务/场景时，覆盖 Arena 运行时的 task_id/scene_id，
-        # 否则沿用 catalog 选择（默认 None = Arena 端 registry 默认）。
-        task_combo = getattr(self, 'single_entry_task_combo', None)
-        if task_combo is not None:
-            selected_task = task_combo.currentData()
-            if selected_task:
-                runtime = self.arena_runtime_controller
-                runtime._task_id_getter = lambda _t=selected_task: _t
-                runtime._scene_id_getter = lambda _s=selected_task: _s
+        # 任务/场景由「任务配置」页的 arena 面板决定（controller 创建时已绑定
+        # selected_native_task_id / selected_scene_id），这里不再覆盖。
         data_mode = self.data_mode_combo.currentData()
         if data_mode == 'ros2_direct':
             answer = QMessageBox.question(
