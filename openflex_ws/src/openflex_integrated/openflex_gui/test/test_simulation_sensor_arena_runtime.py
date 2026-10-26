@@ -58,6 +58,10 @@ class _FakeCameraDatagramSocket:
     def bind(self, address):
         self.bound = address
 
+    def getsockname(self):
+        # 真实 socket 绑完会回报实际端口（receiver.start() 用它记录真实端口）
+        return self.bound or ("127.0.0.1", 0)
+
     def sendto(self, packet, address):
         self.sent.append((packet, address, time.monotonic()))
         return len(packet)

@@ -120,7 +120,11 @@ class ArenaCameraStreamReceiver(QObject):
         on_error,
         *,
         host: str = ARENA_CAMERA_HOST,
-        port: int = ARENA_CAMERA_PORT,
+        # 0 = 临时端口。不要用 ARENA_CAMERA_PORT(24104)：那是 relay 的相机接收口，
+        # GUI 预览再绑同一个口会和 relay 抢（bind 直接 EADDRINUSE 或抢走帧），
+        # 表现为「Arena 相机流不可用」。预览走注册：先发 MRSR1 到 Kit 的 24106，
+        # Kit 记住 peer 地址后直接往本 socket 发帧。
+        port: int = 0,
         register_target: tuple[str, int] | None = None,
         parent: QObject | None = None,
     ):
@@ -159,6 +163,7 @@ class ArenaCameraStreamReceiver(QObject):
             stream.close()
             self._on_error(f"无法监听 {self.host}:{self.port}：{exc}")
             return False
+        self.port = stream.getsockname()[1]
         self._socket = stream
         self._assembler = CameraFrameAssembler()
         self.timer.start()
