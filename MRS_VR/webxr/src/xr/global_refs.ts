@@ -12,6 +12,7 @@ import type {
 
 export const GlobalRefs = {
 	immersiveRobot: null as ImmersiveRobot | null,
+	immersiveL7rAssets: false,
 	cameraPanels: new Map<string, CameraPanel>(),
 	teleopPanelRoot: null as WorkspacePanel | null,
 	cameraSettingsPanel: null as DraggablePanel | null,
