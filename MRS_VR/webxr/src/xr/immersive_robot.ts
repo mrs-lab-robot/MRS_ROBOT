@@ -1,6 +1,8 @@
 import { Euler, Group, Matrix4, Mesh, Quaternion, Vector3, type Object3D } from "three";
 import { ArticulatedRobot } from "./robot_feedback";
 import armBases from "../../../config/immersive-arm-bases.json";
+import { getHeadDisplayConfig, getHeadImmersiveConfig } from "./head_display_config";
+import { readStereoRegistration, eyeWorldPosition, registeredModelWorld, type StereoRegistration } from "./stereo_registration";
 
 export class ImmersiveRobot {
 	readonly root = new Group();
@@ -15,6 +17,10 @@ export class ImmersiveRobot {
 	private joints: Record<string, number> = {};
 	private calibrated = false;
 	private head: Object3D;
+	private stereo: StereoRegistration | null = null;
+	private stereoHead: Object3D | undefined;
+	private stereoModels = new Map<"left" | "right", { anchor: Group; articulation: ArticulatedRobot }>();
+	private feedbackFresh = false;
 	private gripperRotation = new Quaternion().setFromEuler(new Euler(Math.PI, 0, -Math.PI / 2));
 	private inverseGripperRotation = this.gripperRotation.clone().invert();
 
@@ -46,6 +52,32 @@ export class ImmersiveRobot {
 			this.model.getObjectByName(`openarmx_${side}_hand`)!.add(tcp);
 			this.wrists.set(side, tcp);
 		}
+		const display = getHeadDisplayConfig();
+		const settings = getHeadImmersiveConfig();
+		// Measured placement is opt-in and requires a matching video mapping.
+		if (display.source.layout === "equirectangular_sbs" && settings.dome.followHeadPosition &&
+			settings.dome.forwardOffset === 0) {
+			this.stereo = readStereoRegistration(settings.registration, display.source.calibrationId);
+		}
+		if (this.stereo) {
+			this.stereoHead = this.model.getObjectByName(this.stereo.headLink);
+			if (!this.stereoHead) {
+				console.warn("Stereo registration disabled: calibrated head link missing from robot model");
+				this.stereo = null;
+			}
+		}
+		if (this.stereo) {
+			for (const [side, layer] of [["left", 1], ["right", 2]] as const) {
+				const clone = this.model.clone(true);
+				const anchor = new Group();
+				anchor.name = `registered-robot-${side}`;
+				anchor.visible = false;
+				clone.traverse(object => { if (object instanceof Mesh) object.layers.set(layer); });
+				anchor.add(clone);
+				this.root.add(anchor);
+				this.stereoModels.set(side, { anchor, articulation: new ArticulatedRobot(clone) });
+			}
+		}
 		this.root.traverse((object) => { object.pointerEvents = "none"; });
 		this.root.visible = false;
 	}
@@ -74,11 +106,13 @@ export class ImmersiveRobot {
 		this.root.updateWorldMatrix(true, true);
 	}
 
-	apply(joints: Record<string, number>) {
+	apply(joints: Record<string, number>, fresh = true) {
 		Object.assign(this.joints, joints);
-		// Head/lift values may seed the initial URDF transform, but must never
-		// move the calibrated arm bases afterwards. Odometry is not applied.
-		const measured = this.calibrated ? Object.fromEntries(Object.entries(joints).filter(
+		this.feedbackFresh = fresh && Boolean(this.stereo?.requiredJoints.every(name => Number.isFinite(joints[name])));
+		for (const eye of this.stereoModels.values()) eye.articulation.apply(joints);
+		// Nominal placement freezes head/lift after recenter. The measured
+		// stereo path instead updates the URDF head/lift chain. No odometry.
+		const measured = this.calibrated && !this.stereo ? Object.fromEntries(Object.entries(joints).filter(
 			([name]) => /^openarmx_(left|right)_(joint[1-7]|finger_joint[12])$/.test(name),
 		)) : joints;
 		this.articulation.apply(measured);
@@ -86,7 +120,7 @@ export class ImmersiveRobot {
 
 	recenter() { this.calibrated = false; }
 
-	update(head: Object3D, visible: boolean) {
+	update(head: Object3D, visible: boolean, videoReference?: Object3D, pose?: XRViewerPose, fresh = false) {
 		this.root.visible = visible;
 		if (!visible) return;
 		if (!this.calibrated) {
@@ -100,9 +134,11 @@ export class ImmersiveRobot {
 				.multiply(this.head.matrixWorld).multiply(this.headViewBasis).invert();
 			this.calibrated = true;
 		}
-		// Re-anchor to the live XR head pose every frame; joint feedback remains actual.
-		head.updateWorldMatrix(true, false);
-		this.placement.copy(this.headTransform).premultiply(head.matrixWorld);
+		// Share the actual video dome frame instead of rotating independently
+		// with the HMD. Nominal URDF alignment is not a measured calibration.
+		const reference = videoReference ?? head;
+		reference.updateWorldMatrix(true, false);
+		this.placement.copy(this.headTransform).premultiply(reference.matrixWorld);
 		if (this.root.parent) {
 			this.parentTransform.copy(this.root.parent.matrixWorld).invert();
 			this.placement.premultiply(this.parentTransform);
@@ -110,6 +146,31 @@ export class ImmersiveRobot {
 		this.placement.decompose(this.root.position, this.root.quaternion, this.root.scale);
 		this.root.scale.setScalar(1);
 		this.root.updateWorldMatrix(true, true);
+		this.updateRegisteredEyes(head, videoReference, pose, fresh);
+	}
+
+	private updateRegisteredEyes(head: Object3D, reference: Object3D | undefined, pose: XRViewerPose | undefined, fresh: boolean) {
+		if (!this.stereo || !this.stereoHead) return;
+		const views = pose?.views;
+		const ready = Boolean(reference && pose && fresh && this.feedbackFresh &&
+			views?.some(view => view.eye === "left") && views?.some(view => view.eye === "right"));
+		// Keep independent nominal arms visible when measured alignment cannot
+		// be used; never claim alignment with stale or incomplete feedback.
+		this.model.visible = !ready;
+		for (const eye of this.stereoModels.values()) eye.anchor.visible = ready;
+		if (!ready || !reference || !pose || !views) return;
+		head.updateWorldMatrix(true, false);
+		const rootInverse = this.root.matrixWorld.clone().invert();
+		const modelFromHead = rootInverse.clone().multiply(this.stereoHead.matrixWorld);
+		const referenceRotation = reference.getWorldQuaternion(new Quaternion());
+		for (const view of views) {
+			if (view.eye !== "left" && view.eye !== "right") continue;
+			const eye = this.stereoModels.get(view.eye)!;
+			const position = eyeWorldPosition(head.matrixWorld, pose.transform.matrix, view.transform.matrix);
+			const world = registeredModelWorld(position, referenceRotation, modelFromHead, this.stereo.headFromEye[view.eye]);
+			world.premultiply(rootInverse).decompose(eye.anchor.position, eye.anchor.quaternion, eye.anchor.scale);
+			eye.anchor.updateWorldMatrix(false, true);
+		}
 	}
 
 	getWristPose(side: "left" | "right", position: Vector3, orientation: Quaternion) {
