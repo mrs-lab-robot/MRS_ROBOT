@@ -44,7 +44,11 @@ export class RobotVisualSystem extends createSystem({}) {
 		const gripper = AssetManager.getGLTF("gripperModel")?.scene;
 		const robot = AssetManager.getGLTF("robotModel")?.scene;
 		if (!gripper || !robot) throw new Error("本体模型未完成加载");
-		this.immersiveRobot = new ImmersiveRobot(robot, gripper);
+		const immersiveRobot = GlobalRefs.immersiveL7rAssets ? AssetManager.getGLTF("robotModelImmersive")?.scene : robot;
+		const immersiveGripper = GlobalRefs.immersiveL7rAssets ? AssetManager.getGLTF("gripperModelImmersive")?.scene : gripper;
+		if (!immersiveRobot || !immersiveGripper) throw new Error("沉浸模型资源加载失败");
+		this.immersiveRobot = new ImmersiveRobot(immersiveRobot, immersiveGripper);
+		console.info("[MRS_VR] immersive model variant:", GlobalRefs.immersiveL7rAssets ? "L7R-v1" : "legacy");
 		this.scene.add(this.immersiveRobot.root);
 		GlobalRefs.immersiveRobot = this.immersiveRobot;
 		for (const side of ["left", "right"] as const) {
