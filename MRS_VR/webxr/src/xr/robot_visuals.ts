@@ -137,7 +137,7 @@ export class RobotVisualSystem extends createSystem({}) {
 				hand.cursor.geometry.dispose();
 				hand.cursor.material.dispose();
 			}
-			this.immersiveRobot.root.removeFromParent();
+			this.immersiveRobot.dispose();
 			GlobalRefs.immersiveRobot = null;
 			this.reference.removeFromParent();
 			for (const mesh of [disc, ring, ...this.turnIndicators]) {

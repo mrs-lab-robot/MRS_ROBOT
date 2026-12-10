@@ -1,4 +1,5 @@
-import { Euler, Group, Matrix4, Mesh, Quaternion, Vector3, type Object3D } from "three";
+import { Euler, Group, LineSegments, Matrix4, Mesh, Quaternion, Vector3, type Object3D } from "three";
+import { ImmersiveArmAppearance } from "./immersive_arm_appearance";
 import { ArticulatedRobot } from "./robot_feedback";
 import armBases from "../../../config/immersive-arm-bases.json";
 import { getHeadDisplayConfig, getHeadImmersiveConfig } from "./head_display_config";
@@ -9,6 +10,7 @@ export class ImmersiveRobot {
 	readonly root = new Group();
 	private model: Object3D;
 	private articulation: ArticulatedRobot;
+	private appearance = new ImmersiveArmAppearance();
 	private wrists = new Map<"left" | "right", Object3D>();
 	private headTransform = new Matrix4();
 	private placement = new Matrix4();
@@ -48,6 +50,11 @@ export class ImmersiveRobot {
 		this.model.traverse((object) => {
 			if (object instanceof Mesh) object.visible = visibleMeshes.has(object);
 		});
+		// Apply only to the immersive clone, never to shared panel assets.
+		// Do this before cloning per-eye models so both paths share the style.
+		for (const object of visibleMeshes) {
+			if (object instanceof Mesh) this.appearance.apply(object);
+		}
 		for (const side of ["left", "right"] as const) {
 			const tcp = new Group();
 			tcp.name = `${side}-immersive-tcp`;
@@ -85,7 +92,7 @@ export class ImmersiveRobot {
 				const anchor = new Group();
 				anchor.name = `registered-robot-${side}`;
 				anchor.visible = false;
-				clone.traverse(object => { if (object instanceof Mesh) object.layers.set(layer); });
+				clone.traverse(object => { if (object instanceof Mesh || object instanceof LineSegments) object.layers.set(layer); });
 				anchor.add(clone);
 				this.root.add(anchor);
 				this.stereoModels.set(side, { anchor, articulation: new ArticulatedRobot(clone), head: clone.getObjectByName(this.stereo.headLink)! });
@@ -127,6 +134,11 @@ export class ImmersiveRobot {
 		// Nominal fallback uses latest measured arm/head/lift feedback.
 		// The calibrated clones are driven ONLY by capture-time samples.
 		this.articulation.apply(joints);
+	}
+
+	dispose() {
+		this.root.removeFromParent();
+		this.appearance.dispose();
 	}
 
 	resetFeedback() { this.feedbackFresh = false; this.history.clear(); }
