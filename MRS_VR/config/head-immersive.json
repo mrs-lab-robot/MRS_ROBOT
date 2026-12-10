@@ -29,6 +29,14 @@
     "aspectWidth": 16,
     "aspectHeight": 9,
     "distance": 2.5,
-    "width": 5.0
+    "width": 5
+  },
+  "registration": {
+    "enabled": false,
+    "videoCalibrationId": "",
+    "headLink": "",
+    "requiredJoints": [],
+    "leftHeadFromRectifiedEyeGL": null,
+    "rightHeadFromRectifiedEyeGL": null
   }
 }
