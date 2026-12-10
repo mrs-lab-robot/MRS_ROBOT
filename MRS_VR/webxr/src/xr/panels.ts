@@ -118,6 +118,9 @@ export class WorkspacePanel {
 	private fisheye: FisheyeBackground;
 	private immersiveHead: ImmersiveBackground;
 
+	get immersiveRegistrationFrame(): Object3D { return this.immersiveHead.registrationFrame; }
+	get immersiveRegistrationVideoReady(): boolean { return this.immersiveHead.registrationVideoReady; }
+
 	get videoDistance() {
 		return useAppStore.getState().headDisplay.mode === "immersive" ? this.immersiveVideoDistance : this.panelVideoDistance;
 	}
@@ -460,6 +463,7 @@ if (name !== "console" && name !== "dock") {
 		this.fisheye.update(state.headDisplay,
 			immersive || hidden || state.cameraConfig.head === false || state.connectionStatus !== "connected",
 			this.world.renderer.xr.isPresenting);
+		if (immersive && this.positionedSession !== session) this.immersiveHead.recenter();
 		this.immersiveHead.update(this.world.player.head, state.headDisplay, immersive,
 			hidden || state.cameraConfig.head === false || state.connectionStatus !== "connected",
 			this.world.renderer.xr.isPresenting);
