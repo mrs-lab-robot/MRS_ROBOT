@@ -1,4 +1,5 @@
 import argparse
+import hashlib
 import json
 import subprocess
 import xml.etree.ElementTree as ET
@@ -86,8 +87,12 @@ def visual_meshes(robot, packages):
             reference = visual.find("geometry/mesh")
             if reference is None:
                 raise ValueError(f"Expected real visual mesh in {link.get('name')}")
-            package, relative = reference.get("filename").removeprefix("package://").split("/", 1)
-            path = packages[package] / relative
+            filename = reference.get("filename")
+            if filename.startswith("file://"):
+                path = Path(filename.removeprefix("file://"))
+            else:
+                package, relative = filename.removeprefix("package://").split("/", 1)
+                path = packages[package] / relative
             if path not in cache:
                 cache[path] = trimesh.load_scene(path, process=False)
             scene = cache[path]
@@ -175,21 +180,89 @@ def stats(path, scene):
     }
 
 
+def apply_immersive_l7r(robot, mesh_dir):
+    """Create a display-only URDF variant; never mutate ROS source URDF or legacy assets."""
+    mesh_dir = mesh_dir.resolve()
+    manifest = json.loads((mesh_dir / "manifest.json").read_text())
+    if (manifest.get("step_sha256") != "89128f832ad20570e76910a66084ca765733fc4e3b51ec8e569ac1d5c4565cb5"
+            or manifest.get("units") != "mm" or manifest.get("mesh_frame") != "finger_link"):
+        raise ValueError("L7R mesh manifest is not the verified STEP extraction")
+    for side in ("left", "right"):
+        path = mesh_dir / (side + "_finger.stl")
+        if hashlib.sha256(path.read_bytes()).hexdigest() != manifest["parts"][side]["sha256"]:
+            raise ValueError(f"Unexpected {side} mesh checksum")
+    joints = {joint.get("name"): joint for joint in robot.findall("joint")}
+    by_child = {joint.find("child").get("link"): joint for joint in joints.values()}
+    links = {link.get("name"): link for link in robot.findall("link")}
+    for arm in ("left", "right"):
+        prefix = f"openarmx_{arm}_"
+        tcp = joints[prefix + "hand_tcp_joint"]
+        if not np.allclose(vector(tcp.find("origin").get("xyz"), "0 0 0"), [0,0,.08]):
+            raise ValueError("Unexpected TCP; do not change it as part of geometry update")
+        for side, number, sign in (("right", 1, -1), ("left", 2, 1)):
+            joint = joints[prefix + f"finger_joint{number}"]
+            lim = joint.find("limit")
+            if (joint.get("type") != "prismatic"
+                    or not np.allclose(vector(joint.find("axis").get("xyz"), "0 0 0"), [0,sign,0])
+                    or not np.allclose(vector(joint.find("origin").get("xyz"), "0 0 0"), [0,sign*.006,.015])
+                    or not np.allclose([float(lim.get("lower")), float(lim.get("upper"))], [0,.044])):
+                raise ValueError("Existing finger kinematics changed; review before export")
+            link = links[prefix + side + "_finger"]
+            # New geometry is already expressed in this link's local frame.
+            # Use the same merged moving piece for visual/collision in this
+            # offline display-only variant. Never deploy it to motion planning.
+            for tag in ("visual", "collision"):
+                elements = link.findall(tag)
+                if len(elements) != 1:
+                    raise ValueError(f"Unexpected {tag} count for {link.get('name')}")
+                element = elements[0]
+                pose = element.find("origin")
+                if pose is None:
+                    pose = ET.SubElement(element, "origin")
+                pose.set("xyz", "0 0 0")
+                pose.set("rpy", "0 0 0")
+                mesh = element.find("geometry/mesh")
+                mesh.set("filename", (mesh_dir / (side + "_finger.stl")).as_uri())
+                mesh.set("scale", "0.001 0.001 0.001")
+    # Keep the actual mounting orientations and midpoint, reduce only the
+    # display model's two lift-side base origins to 62 mm separation.
+    left, right = (by_child[f"{side}_link0_base"] for side in ("left", "right"))
+    if left.find("parent").get("link") != right.find("parent").get("link"):
+        raise ValueError("Arm base origins do not share a parent")
+    a, b = (vector(j.find("origin").get("xyz"), "0 0 0") for j in (left, right))
+    delta = a-b
+    if not np.isclose(np.linalg.norm(delta), .15, atol=1e-6):
+        raise ValueError("Unexpected original mounting separation")
+    center = (a+b)/2
+    half = delta / np.linalg.norm(delta) * .031
+    for joint, position in ((left, center+half), (right, center-half)):
+        joint.find("origin").set("xyz", " ".join(f"{v:.9g}" for v in position))
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--robot-triangles", type=int, default=72000)
     parser.add_argument("--gripper-triangles", type=int, default=4500)
+    parser.add_argument("--immersive-l7r", type=Path, metavar="MESH_DIR",
+                        help="Export separate immersive-only L7R URDF and GLBs")
     args = parser.parse_args()
     robot, packages = load_robot()
+    immersive = args.immersive_l7r is not None
+    if immersive:
+        apply_immersive_l7r(robot, args.immersive_l7r)
+        output_urdf = WEBXR.parent / ".runtime" / "openflex-robot-immersive.urdf"
+        output_urdf.parent.mkdir(parents=True, exist_ok=True)
+        ET.ElementTree(robot).write(output_urdf, encoding="utf-8", xml_declaration=True)
     joint_limits = {
         joint.get("name"): {key: float(joint.find("limit").get(key)) for key in ("lower", "upper")}
         for joint in robot.findall("joint")
         if joint.get("type") == "revolute"
         and joint.get("name").startswith(("openarmx_left_joint", "openarmx_right_joint"))
     }
-    (WEBXR.parent / "config" / "robot-joint-limits.json").write_text(
-        json.dumps(joint_limits, indent=2) + "\n"
-    )
+    if not immersive:
+        (WEBXR.parent / "config" / "robot-joint-limits.json").write_text(
+            json.dumps(joint_limits, indent=2) + "\n"
+        )
     transforms = link_transforms(robot)
     visuals = visual_meshes(robot, packages)
     output = WEBXR / "public" / "models"
@@ -228,7 +301,9 @@ def main():
     ground = np.eye(4)
     ground[2, 3] = -robot_scene.bounds[0, 2]
     robot_scene.apply_transform(ground)
-    robot_path = output / "openflex-robot.glb"
+    if immersive:
+        robot_scene.metadata["model_variant"] = "immersive-l7r-v1"
+    robot_path = output / ("openflex-robot-immersive.glb" if immersive else "openflex-robot.glb")
     robot_path.write_bytes(robot_scene.export(file_type="glb"))
 
     names = {"base": "openarmx_left_hand", "left_finger": "openarmx_left_left_finger", "right_finger": "openarmx_left_right_finger"}
@@ -244,7 +319,9 @@ def main():
     for name, link in names.items():
         parts = visuals[link]
         add_parts(gripper_scene, name, [next(reduced) for _ in parts], tcp_inverse @ transforms[link])
-    gripper_path = output / "openflex-gripper.glb"
+    if immersive:
+        gripper_scene.metadata["model_variant"] = "immersive-l7r-v1"
+    gripper_path = output / ("openflex-gripper-immersive.glb" if immersive else "openflex-gripper.glb")
     gripper_path.write_bytes(gripper_scene.export(file_type="glb"))
     for path, scene in [(robot_path, robot_scene), (gripper_path, gripper_scene)]:
         print(json.dumps(stats(path, scene), ensure_ascii=False))
