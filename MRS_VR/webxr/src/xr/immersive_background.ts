@@ -39,6 +39,7 @@ export class ImmersiveBackground {
 	private texture: CanvasTexture | null = null;
 	private layout: VideoLayout = "mono";
 	private lastFrameAt = -Infinity;
+	private sourceTimestampUs: number | undefined;
 	private wasEnabled = false;
 	private needsRecenter = true;
 	private position = new Vector3();
@@ -74,7 +75,7 @@ export class ImmersiveBackground {
 		}
 	}
 
-	setFrame(canvas: HTMLCanvasElement, layout: VideoLayout) {
+	setFrame(canvas: HTMLCanvasElement, layout: VideoLayout, sourceTimestampUs?: number) {
 		if (this.canvas !== canvas) {
 			this.texture?.dispose();
 			this.canvas = canvas;
@@ -86,17 +87,27 @@ export class ImmersiveBackground {
 			for (const mesh of this.meshes) mesh.material.uniforms.video.value = this.texture;
 		}
 		this.layout = layout;
-		if (!holdVideoTextures()) this.texture!.needsUpdate = true;
+		if (!holdVideoTextures()) {
+			this.texture!.needsUpdate = true;
+			this.sourceTimestampUs = sourceTimestampUs;
+		} else {
+			// A profiling freeze is not a reliable capture-time observation.
+			this.sourceTimestampUs = undefined;
+		}
 		this.lastFrameAt = performance.now();
 	}
 
 	clear() {
 		this.lastFrameAt = -Infinity;
+		this.sourceTimestampUs = undefined;
 		this.group.visible = false;
 	}
 
 	get registrationFrame(): Object3D { return this.group; }
 	get registrationVideoReady(): boolean { return this.group.visible && this.layout === "equirectangular_sbs"; }
+	get registrationSourceTimestampUs(): number | undefined {
+		return this.registrationVideoReady && !holdVideoTextures() ? this.sourceTimestampUs : undefined;
+	}
 
 	recenter() { this.needsRecenter = true; }
 
