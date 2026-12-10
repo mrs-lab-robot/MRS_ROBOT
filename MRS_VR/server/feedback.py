@@ -14,13 +14,14 @@ class JointFeedback:
         self.stale_after = stale_after
         self.positions = {}
         self.received = {}
+        self.joint_stamp_us = {}
         self.arm_targets = {}
         self.arm_targets_received = {}
         self.base_pose = None
         self.base_pose_received = -math.inf
         self.available = False
 
-    def update(self, joints):
+    def update(self, joints, stamp_us=None):
         if not isinstance(joints, dict):
             return
         now = time.monotonic()
@@ -28,6 +29,11 @@ class JointFeedback:
             if isinstance(name, str) and isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value):
                 self.positions[name] = value
                 self.received[name] = now
+                # Preserve the source ROS stamp, never replace it with arrival time.
+                if type(stamp_us) is int and 946684800000000 <= stamp_us <= 9007199254740991:
+                    self.joint_stamp_us[name] = stamp_us
+                else:
+                    self.joint_stamp_us.pop(name, None)
 
     def snapshot(self):
         now = time.monotonic()
@@ -39,6 +45,7 @@ class JointFeedback:
                   else "stale" if self.received else "waiting")
         return {"type": "robot_state", "data": {
             "status": status, "topic": self.topic, "joints": fresh, "arm_targets": targets,
+            "joint_stamp_us": {name: self.joint_stamp_us[name] for name in fresh if name in self.joint_stamp_us},
             "base_pose": self.base_pose if now - self.base_pose_received <= self.stale_after else None,
         }}
 
@@ -79,6 +86,8 @@ class JointFeedback:
                         self.update_arm_targets(message["arm_targets"])
                     elif isinstance(message, dict) and "base_pose" in message:
                         self.update_base_pose(message["base_pose"])
+                    elif isinstance(message, dict) and "joint_sample" in message:
+                        self.update(message["joint_sample"], message.get("stamp_us"))
                     else:
                         self.update(message)
                 except ValueError:
