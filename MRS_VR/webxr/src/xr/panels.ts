@@ -120,6 +120,7 @@ export class WorkspacePanel {
 
 	get immersiveRegistrationFrame(): Object3D { return this.immersiveHead.registrationFrame; }
 	get immersiveRegistrationVideoReady(): boolean { return this.immersiveHead.registrationVideoReady; }
+	get immersiveRegistrationTimestampUs(): number | undefined { return this.immersiveHead.registrationSourceTimestampUs; }
 
 	get videoDistance() {
 		return useAppStore.getState().headDisplay.mode === "immersive" ? this.immersiveVideoDistance : this.panelVideoDistance;
@@ -180,9 +181,9 @@ export class WorkspacePanel {
 		this.resetLayout();
 	}
 
-	setHeadVideo(canvas: HTMLCanvasElement, layout: VideoLayout) {
+	setHeadVideo(canvas: HTMLCanvasElement, layout: VideoLayout, sourceTimestampUs?: number) {
 		this.fisheye.setFrame(canvas, layout);
-		this.immersiveHead.setFrame(canvas, layout);
+		this.immersiveHead.setFrame(canvas, layout, sourceTimestampUs);
 	}
 
 	clearHeadVideo() {
