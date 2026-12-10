@@ -84,8 +84,25 @@ export const initWorld = async (
 		`[initWorld] Creating world with sessionMode: ${initialMode} (passthrough: ${initialPassthrough})`,
 	);
 
+	// Load a separate immersive model; never overwrite the panel-mode assets.
+	const sessionAssets: AssetManifest = { ...assets };
+	const immersiveUrls = ["./models/openflex-robot-immersive.glb", "./models/openflex-gripper-immersive.glb"] as const;
+	const available = await Promise.all(immersiveUrls.map(async url => {
+		try {
+			const response = await fetch(url, { method: "HEAD", cache: "no-store" });
+			return response.ok && !(response.headers.get("content-type") ?? "").includes("text/html");
+		} catch { return false; }
+	}));
+	GlobalRefs.immersiveL7rAssets = available.every(Boolean);
+	if (GlobalRefs.immersiveL7rAssets) {
+		sessionAssets.robotModelImmersive = { url: immersiveUrls[0], type: AssetType.GLTF, priority: "critical" };
+		sessionAssets.gripperModelImmersive = { url: immersiveUrls[1], type: AssetType.GLTF, priority: "critical" };
+		console.info("[MRS_VR] immersive-l7r-v1 assets detected; panel assets unchanged");
+	} else {
+		console.warn("[MRS_VR] L7R immersive assets missing; using legacy model. Export and rebuild before L7R validation.");
+	}
 	const world = await World.create(container as HTMLDivElement, {
-		assets,
+		assets: sessionAssets,
 		xr: {
 			sessionMode: initialMode,
 			offer: "none",
