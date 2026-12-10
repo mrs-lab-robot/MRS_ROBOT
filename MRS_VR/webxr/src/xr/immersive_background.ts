@@ -1,13 +1,14 @@
 import { holdVideoTextures } from "./xr_profile";
 import { submitVideoFrame } from "./video_diagnostics";
 import {
-	BackSide, CanvasTexture, Euler, Group, LinearFilter, Mesh, type Object3D,
+	BackSide, CanvasTexture, Group, LinearFilter, Matrix4, Mesh, type Object3D,
 	SphereGeometry, Quaternion, ShaderMaterial, SRGBColorSpace, Vector3,
 } from "three";
 import { getHeadImmersiveConfig } from "./head_display_config";
 import { createFisheyeUniforms, fisheyeSamplingGLSL, updateFisheyeUniforms } from "./fisheye_background";
 import type { HeadDisplaySettings } from "./fisheye_config";
 import type { VideoLayout } from "./video";
+import { ImmersiveReference } from "./immersive_reference";
 
 const vertexShader = `
 attribute vec3 samplingDirection;
@@ -43,10 +44,10 @@ export class ImmersiveBackground {
 	private wasEnabled = false;
 	private needsRecenter = true;
 	private position = new Vector3();
-	private offset = new Vector3();
 	private orientation = new Quaternion();
-	private parentOrientation = new Quaternion();
-	private euler = new Euler(0, 0, 0, "YXZ");
+	private reference = new ImmersiveReference();
+	private referenceValid = false;
+	private localMatrix = new Matrix4();
 
 	constructor(root: Object3D) {
 		const { dome, render } = getHeadImmersiveConfig();
@@ -103,39 +104,42 @@ export class ImmersiveBackground {
 		this.group.visible = false;
 	}
 
-	get registrationFrame(): Object3D { return this.group; }
+	get registrationWorldMatrix(): Matrix4 | undefined { return this.referenceValid ? this.reference.world : undefined; }
 	get registrationVideoReady(): boolean { return this.group.visible && this.layout === "equirectangular_sbs"; }
 	get registrationSourceTimestampUs(): number | undefined {
 		return this.registrationVideoReady && !holdVideoTextures() ? this.sourceTimestampUs : undefined;
 	}
 
-	recenter() { this.needsRecenter = true; }
+	recenter() { this.needsRecenter = true; this.referenceValid = false; }
 
-	update(head: Object3D, settings: HeadDisplaySettings, enabled: boolean, hidden: boolean, presenting: boolean) {
+	update(head: Object3D, settings: HeadDisplaySettings, enabled: boolean, hidden: boolean, presenting: boolean, tracking: boolean) {
 		if (enabled && !this.wasEnabled) this.recenter();
 		this.wasEnabled = enabled;
 		this.group.visible = false;
-		if (!enabled) return;
+		this.referenceValid = false;
+		if (!enabled || !tracking) return;
 		// Maintain the shared reference even without a fresh or enabled video.
 		const { dome, render } = getHeadImmersiveConfig();
 		if (this.needsRecenter) {
 			head.getWorldQuaternion(this.orientation);
-			const yaw = this.euler.setFromQuaternion(this.orientation, "YXZ").y;
-			this.euler.set(dome.pitchOffsetDeg * Math.PI / 180,
-				yaw + dome.yawOffsetDeg * Math.PI / 180, dome.rollOffsetDeg * Math.PI / 180, "YXZ");
-			this.group.quaternion.setFromEuler(this.euler);
-			this.group.quaternion.premultiply(this.group.parent!.getWorldQuaternion(this.parentOrientation).invert());
+			this.reference.capture(this.orientation, dome.pitchOffsetDeg, dome.yawOffsetDeg, dome.rollOffsetDeg);
+			console.info("[MRS_VR] immersive-world-anchor-v2 captured");
 		}
 		if (dome.followHeadPosition || this.needsRecenter) {
 			head.getWorldPosition(this.position);
-			this.offset.set(0, 0, -dome.forwardOffset)
-				.applyQuaternion(this.group.getWorldQuaternion(this.orientation));
-			this.position.add(this.offset);
-			this.group.parent!.worldToLocal(this.position);
-			this.group.position.copy(this.position);
+			this.reference.updatePosition(this.position, dome.forwardOffset);
 		}
+		this.reference.updateWorld();
+		// Convert the fixed world direction to the CURRENT entity parent, not
+		// the parent pose at entry. The renderer and model use the same matrix.
+		const parent = this.group.parent;
+		if (!parent) return;
+		parent.updateWorldMatrix(true, false);
+		this.reference.toLocal(parent.matrixWorld, this.localMatrix)
+			.decompose(this.group.position, this.group.quaternion, this.group.scale);
 		this.needsRecenter = false;
 		this.group.updateWorldMatrix(true, false);
+		this.referenceValid = true;
 		this.group.visible = !hidden && this.canvas !== null && (this.layout === "equirectangular_sbs" || this.layout === "mono")
 			&& performance.now() - this.lastFrameAt < render.frameTimeoutMs;
 		for (let i = 0; i < this.meshes.length; i++) {
