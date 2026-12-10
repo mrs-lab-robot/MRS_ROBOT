@@ -11,10 +11,15 @@ import type { VideoLayout } from "./video";
 
 const vertexShader = `
 attribute vec3 samplingDirection;
+uniform float eyeCentered;
 varying vec3 panoramaDirection;
 void main() {
     panoramaDirection = samplingDirection;
-    gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+    vec4 viewPosition = modelViewMatrix * vec4(position, 1.0);
+    // Sample directions from each XR eye's origin; the SBS images already
+    // contain the physical stereo baseline.
+    if (eyeCentered > 0.5) viewPosition.xyz = mat3(modelViewMatrix) * position;
+    gl_Position = projectionMatrix * viewPosition;
 }`;
 
 const fragmentShader = `
@@ -56,7 +61,7 @@ export class ImmersiveBackground {
 		for (const layer of [1, 2, 0]) {
 			const material = new ShaderMaterial({ vertexShader, fragmentShader, side: BackSide,
 				depthTest: true, depthWrite: false,
-				uniforms: createFisheyeUniforms() });
+				uniforms: { ...createFisheyeUniforms(), eyeCentered: { value: 0 } } });
 			const mesh = new Mesh<SphereGeometry, ShaderMaterial>(this.geometry, material);
 			mesh.name = `mrs-head-hemisphere-eye-${layer}`;
 			mesh.layers.set(layer);
@@ -90,13 +95,17 @@ export class ImmersiveBackground {
 		this.group.visible = false;
 	}
 
+	get registrationFrame(): Object3D { return this.group; }
+	get registrationVideoReady(): boolean { return this.group.visible && this.layout === "equirectangular_sbs"; }
+
 	recenter() { this.needsRecenter = true; }
 
 	update(head: Object3D, settings: HeadDisplaySettings, enabled: boolean, hidden: boolean, presenting: boolean) {
 		if (enabled && !this.wasEnabled) this.recenter();
 		this.wasEnabled = enabled;
 		this.group.visible = false;
-		if (!enabled || hidden) return;
+		if (!enabled) return;
+		// Maintain the shared reference even without a fresh or enabled video.
 		const { dome, render } = getHeadImmersiveConfig();
 		if (this.needsRecenter) {
 			head.getWorldQuaternion(this.orientation);
@@ -115,11 +124,13 @@ export class ImmersiveBackground {
 			this.group.position.copy(this.position);
 		}
 		this.needsRecenter = false;
-		this.group.visible = this.canvas !== null && (this.layout === "equirectangular_sbs" || this.layout === "mono")
+		this.group.updateWorldMatrix(true, false);
+		this.group.visible = !hidden && this.canvas !== null && (this.layout === "equirectangular_sbs" || this.layout === "mono")
 			&& performance.now() - this.lastFrameAt < render.frameTimeoutMs;
 		for (let i = 0; i < this.meshes.length; i++) {
 			const mesh = this.meshes[i];
 			mesh.visible = i === 2 ? !presenting : presenting;
+			mesh.material.uniforms.eyeCentered.value = Number(presenting && dome.followHeadPosition && dome.forwardOffset === 0);
 			updateFisheyeUniforms(mesh.material.uniforms, settings, i === 1,
 				this.canvas ? this.canvas.width / (this.layout === "mono" ? 1 : 2) / this.canvas.height : 1,
 				this.group.visible, this.layout === "equirectangular_sbs", this.layout === "mono");
