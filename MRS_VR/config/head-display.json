@@ -4,7 +4,8 @@
     "description": "机器人输出每眼160°×120°经纬纹理，必须与机器人映射及沉浸模式source一致。",
     "horizontalFovDeg": 160,
     "verticalFovDeg": 120,
-    "layout": "equirectangular_sbs"
+    "layout": "equirectangular_sbs",
+    "calibrationId": ""
   },
   "lens": {
     "projection": "equisolid",
