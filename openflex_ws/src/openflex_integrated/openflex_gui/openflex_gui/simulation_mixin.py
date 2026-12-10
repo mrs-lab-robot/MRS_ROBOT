@@ -2074,6 +2074,9 @@ class SimulationMixin:
                 inference_running and self._inference_paused
             )
             self.inference_stop_button.setEnabled(inference_running)
+            self.inference_human_takeover_button.setEnabled(
+                self.runtime_mode == 'real' and inference_running
+            )
             if not inference_running and not inference_checking:
                 if arena_mode and self._arena_evaluation_conflicts_with_collection(
                     self._selected_inference_machine_profile()
@@ -3415,6 +3418,7 @@ class SimulationMixin:
 
 
     def _on_simulation_inference_finished(self, code: int):
+        self._stop_hil_vr_source()
         batch_eval_active = getattr(self, '_arena_batch_eval_active', False)
         self._inference_paused = False
         if code == 0:
@@ -3494,6 +3498,7 @@ class SimulationMixin:
         )
         self._inference_paused = False
         self.simulation_inference_runner.stop()
+        self._stop_hil_vr_source()
         self._refresh_simulation_task_buttons()
 
 

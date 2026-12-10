@@ -10,6 +10,7 @@ import json
 import os
 import re
 import signal
+import shlex
 import sys
 import time
 import subprocess
@@ -202,6 +203,104 @@ class TrainingMixin:
         from .pages.inference_page import build
         return build(self)
 
+
+
+    def _hil_vr_source_config_path(self) -> Path:
+        return (
+            Path(_SRC_DIR)
+            / 'openflex_armx/openarmx_teleop_vr/config'
+            / 'teleop_params_intervention.yaml'
+        )
+
+    def _hil_vr_source_running(self) -> bool:
+        process = getattr(self, '_proc_hil_vr', None)
+        return process is not None and process.state() != QProcess.NotRunning
+
+    def _start_hil_vr_source(self) -> bool:
+        """Start VR arm commands on /intervention/* without touching the robot controllers."""
+        if self._hil_vr_source_running():
+            return True
+        # A previous GUI instance may have left the intervention launch running.
+        # Only match the HIL-specific YAML marker; do not touch the normal VR teleop.
+        try:
+            subprocess.run(
+                ['pkill', '-f', 'teleop_params_intervention.yaml'],
+                capture_output=True, timeout=3, check=False,
+            )
+        except (OSError, subprocess.SubprocessError):
+            pass
+        config = self._hil_vr_source_config_path()
+        if not config.is_file():
+            self.inference_log.append(f'[遥操作接管] 配置文件不存在：{config}')
+            return False
+        cmd = (
+            f'{self._local_ros_environment_source()} && '
+            'ros2 launch openarmx_lerobot wholebody_vr_teleop.launch.py '
+            'enable_joystick_control:=false enable_button_lift:=false '
+            'enable_head_teleop:=false enable_waist_control:=false '
+            f'arm_teleop_config_file:={shlex.quote(str(config))}'
+        )
+        process = QProcess(self)
+        process.setProcessChannelMode(QProcess.MergedChannels)
+        process.readyReadStandardOutput.connect(
+            lambda: self._append_log(
+                bytes(process.readAllStandardOutput()).decode(errors='replace')
+            )
+        )
+        process.finished.connect(self._on_hil_vr_source_finished)
+        env = self._ros_process_environment()
+        existing = env.value('PYTHONPATH', '')
+        env.insert(
+            'PYTHONPATH',
+            '/usr/lib/python3/dist-packages' + (f':{existing}' if existing else ''),
+        )
+        process.setProcessEnvironment(env)
+        process.start('setsid', ['--wait', 'bash', '-c', cmd])
+        if not process.waitForStarted(5000):
+            self.inference_log.append('[遥操作接管] 通道启动失败')
+            process.deleteLater()
+            return False
+        self._proc_hil_vr = process
+        self.inference_log.append(
+            '[遥操作接管] 通道已启动（/intervention/*，仅手臂/夹爪；不直连机器人）'
+        )
+        return True
+
+    def _on_hil_vr_source_finished(self, code: int, _status):
+        process = getattr(self, '_proc_hil_vr', None)
+        self._proc_hil_vr = None
+        if process is not None and code not in (0, 130, -2):
+            self.inference_log.append(f'[遥操作接管] 通道已退出（退出码 {code}）')
+
+    def _stop_hil_vr_source(self):
+        process = getattr(self, '_proc_hil_vr', None)
+        if process is None or process.state() == QProcess.NotRunning:
+            self._proc_hil_vr = None
+            return
+        try:
+            pid = process.processId()
+            os.killpg(os.getpgid(pid), signal.SIGINT)
+        except (OSError, ProcessLookupError, PermissionError):
+            process.terminate()
+        self._proc_hil_vr = None
+        self.inference_log.append('[遥操作接管] 通道已停止')
+
+    def _on_inference_human_takeover(self):
+        """Phase-1 HIL: keep inference running and arm VR in-episode intervention."""
+        if self.runtime_mode != 'real':
+            self.inference_log.append('[遥操作接管] 仅真机模式可用。')
+            return
+        if not self.simulation_inference_runner.is_running:
+            self.inference_log.append(
+                '[遥操作接管] 请先开始推理；接管会在同一回合内生效。'
+            )
+            return
+        if not self._start_hil_vr_source():
+            return
+        self.inference_log.append(
+            '[遥操作接管] 通道已就绪：按住 Pico 左手或右手 Grip 即可接管手臂/夹爪；'
+            '松开恢复策略，整个回合会带 intervention 标记保存。'
+        )
 
 
 # Method: _inference_checkpoint_sort_key (lines 3532-3538)
