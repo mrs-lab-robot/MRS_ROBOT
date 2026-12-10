@@ -43,6 +43,7 @@ import { FisheyeBackground } from "./fisheye_background";
 import { headWindowDimensions, sidePanelHeight } from "./head_window";
 import { getHeadDisplayConfig, getHeadImmersiveConfig } from "./head_display_config";
 import { ImmersiveBackground } from "./immersive_background";
+import { shouldShowWristWindow } from "./wrist_visibility";
 
 const DOCK_SCALE = 4;
 
@@ -368,16 +369,24 @@ if (name !== "console" && name !== "dock") {
 		}
 	}
 
-	private updateImmersiveWrists(session: XRSession, frame: XRFrame, space: XRReferenceSpace) {
+	private updateWristWindows(session: XRSession, frame: XRFrame, space: XRReferenceSpace, immersive: boolean) {
 		const input = this.world.input;
 		for (const side of ["left", "right"] as const) {
 			const key = `wrist_${side}`;
 			const panel = this.cameraFrames.get(key)!.object3D!;
 			const gamepad = input.gamepads[side];
 			const source = gamepad?.inputSource;
-			if (useAppStore.getState().cameraConfig[key] === false ||
-				!source || !source.gripSpace || !Array.from(session.inputSources).includes(source) ||
-				!frame.getPose(source.gripSpace, space)) continue;
+			// Only display a side whose existing Grip control state is active.
+			// Keep input sampling, command transmission, and video transport unchanged.
+			const tracked = Boolean(source && source.handedness === side && source.gripSpace &&
+				Array.from(session.inputSources).includes(source) &&
+				frame.getPose(source.targetRaySpace, space) && frame.getPose(source.gripSpace, space) &&
+				!input.isPrimary("hand", side));
+			if (!shouldShowWristWindow(useAppStore.getState(), side, tracked)) continue;
+			if (!immersive) {
+				panel.visible = true;
+				continue;
+			}
 			const controller = input.isPrimary("controller", side)
 				? this.world.player.gripSpaces[side] : this.world.player.secondaryGripSpaces[side];
 			controller.getWorldPosition(this.position);
@@ -475,8 +484,10 @@ if (name !== "console" && name !== "dock") {
 			this.world.renderer.xr.isPresenting, immersiveTracking);
 		this.cameraFrames.get("head")!.object3D!.visible = false;
 		this.cameraGroup.object3D!.visible = !hidden;
+		// Fail closed on release, tracking loss, pause, disconnect or hidden workspace.
+		// Both eyes, the video, label and background inherit this panel visibility.
 		for (const key of ["wrist_left", "wrist_right"])
-			this.cameraFrames.get(key)!.object3D!.visible = !immersive;
+			this.cameraFrames.get(key)!.object3D!.visible = false;
 		for (const entity of [this.panelEntity, this.statusPanel, this.robotPanel]) {
 			const object = entity.object3D!;
 			object.visible = !hidden && !immersive;
@@ -519,8 +530,8 @@ if (name !== "console" && name !== "dock") {
 		}
 		if (!immersive) this.layoutSidePanels();
 		if (!this.dragging && (!interacting || positionDock)) this.facePanels();
-		if (immersive && !hidden && state.connectionStatus === "connected" && session.visibilityState === "visible")
-			this.updateImmersiveWrists(session, frame, space);
+		if (immersiveTracking)
+			this.updateWristWindows(session, frame, space, immersive);
 		this.positionedSession = session;
 	}
 }
