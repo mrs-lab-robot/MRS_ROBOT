@@ -140,7 +140,17 @@ class PassiveModbusRtuMonitor:
 
     def open(self) -> None:
         if self._fd is not None:
-            return
+            # A USB reconnect can replace the device behind the same by-id path.
+            # Reads from the removed tty may return empty bytes without raising.
+            try:
+                current = os.stat(self._port)
+                opened = os.fstat(self._fd)
+            except OSError:
+                self.close()
+                raise
+            if (current.st_dev, current.st_ino) == (opened.st_dev, opened.st_ino):
+                return
+            self.close()
         fd = os.open(self._port, os.O_RDONLY | os.O_NOCTTY | os.O_NONBLOCK)
         try:
             lock_serial_port(fd, self._port)

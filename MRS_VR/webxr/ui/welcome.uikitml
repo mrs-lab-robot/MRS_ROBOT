@@ -1,0 +1,7 @@
+<Panel border-radius="20" background-color="#101a28" padding="28" gap="16">
+  <Text font-size="32" font-weight="bold" color="#e8eef4" text="OpenFlex / MRS VR"></Text>
+  <Text font-size="20" color="#91a3b8" text="Your spatial teleoperation workspace."></Text>
+  <Button id="xr-button" background-color="#24473f" border-radius="12" padding="18">
+    <Text font-size="22" color="#9be4d1" text="Enter XR"></Text>
+  </Button>
+</Panel>

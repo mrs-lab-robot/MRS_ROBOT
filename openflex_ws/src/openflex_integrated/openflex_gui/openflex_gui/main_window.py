@@ -36,7 +36,7 @@ from PySide6.QtWidgets import (
     QPushButton, QTextEdit, QLabel, QGroupBox, QSizePolicy, QFrame, QCheckBox,
     QToolButton, QStyle, QStackedWidget, QScrollArea, QSplitter, QButtonGroup,
     QGridLayout, QInputDialog, QLineEdit, QSpinBox, QComboBox, QFileDialog, QMessageBox,
-    QDialog, QDialogButtonBox, QFormLayout, QListWidget, QListWidgetItem,
+    QDialog, QDialogButtonBox, QFormLayout, QListWidget, QListWidgetItem, QAbstractItemView,
     QProgressBar, QAbstractSpinBox, QDoubleSpinBox, QPlainTextEdit
 )
 from PySide6.QtCore import Qt, QProcess, QProcessEnvironment, QSettings, Signal, QObject, QTimer, QSignalBlocker, QRectF, QEvent
@@ -70,6 +70,8 @@ from .theme_manager import ThemeManager
 from .theme_styles import apply_theme_to_window
 from .collection_requirements import schema_dependencies, collection_requirements, tactile_topics
 from .ui_kit import StatusDot, button as ui_button, build_log_panel as ui_build_log_panel, build_control_step as ui_build_control_step
+from .tactile_orientation_bridge import TactileOrientationBridge
+from .vr_reference_bridge import VRReferenceBridge
 from .sensor_bridges import (
     CameraPreviewBridge, SensorRateBridge, TopicSnapshotBridge,
     BatteryStatusBridge, _battery_power_label, _battery_power_short_label,
@@ -223,6 +225,10 @@ class MainWindow(SceneArenaMixin, SensorMixin, MotorMixin, DataCollectionMixin, 
         self._signals.log_html.connect(self._append_log_html)
         self._signals.ui.connect(self._run_ui_callback)
         self.settings = settings if settings is not None else QSettings('OpenFlex', 'ControlCenter')
+        self._battery_bus_mode = 'passive'
+        self._battery_last_mode_switch_at = time.monotonic()
+        self._battery_manual_mode_until = 0.0
+        self._battery_last_start_attempt = 0.0
         self.simulation_profile_store = SimulationMachineProfileStore(
             simulation_profile_directory
         )
@@ -425,6 +431,14 @@ class MainWindow(SceneArenaMixin, SensorMixin, MotorMixin, DataCollectionMixin, 
 
         # 子进程管理
         self._proc_bringup: QProcess | None = None
+        # A GUI restart loses the QProcess that launched bringup.  Keep the
+        # detached process group so the new GUI can adopt it instead of
+        # refusing to start a duplicate controller_manager.
+        self._external_bringup_pid: int | None = None
+        self._external_bringup_pgid: int | None = None
+        self._external_bringup_watch = QTimer(self)
+        self._external_bringup_watch.setInterval(2000)
+        self._external_bringup_watch.timeout.connect(self._check_external_bringup)
         self._proc_battery: QProcess | None = None
         self._battery_stop_requested = False
         self._battery_status_bridge = BatteryStatusBridge(self.ros_domain_id)
@@ -432,14 +446,24 @@ class MainWindow(SceneArenaMixin, SensorMixin, MotorMixin, DataCollectionMixin, 
         self._battery_status_bridge.error.connect(self._log_err)
         self._battery_subscription_running = False
         self._battery_monitor_owned = False
+        self._battery_mode_switch_pending = False
         self._battery_level = None
         self._battery_power_status = None
         self._battery_last_reading_at = None
+        self._battery_last_charging_at = 0.0
+        self._battery_last_active_yield_at = 0.0
+        self._low_battery_warned = False
+        self._low_battery_popup = None
         self._battery_timeout_timer = QTimer(self)
         self._battery_timeout_timer.setInterval(1000)
         self._battery_timeout_timer.timeout.connect(self._check_battery_timeout)
         self._proc_vr: QProcess | None = None
+        self._proc_higvr: QProcess | None = None
+        self._proc_hand_bridge: QProcess | None = None
         self._proc_video: QProcess | None = None
+        self._proc_vr_web: QProcess | None = None
+        self._vr_web_wait_attempts = 0
+        self._vr_web_ready = False
         self._proc_camera: QProcess | None = None
         self._proc_camera_ros: QProcess | None = None
         self._proc_lidar: QProcess | None = None
@@ -451,6 +475,18 @@ class MainWindow(SceneArenaMixin, SensorMixin, MotorMixin, DataCollectionMixin, 
         self._syncing_camera_profile = False
         self.camera_controls = {}
         self.camera_preview_labels = {}
+        self._tactile_display_logged = set()
+        self._tactile_orientation_states = {}
+        self._tactile_orientation_busy = False
+        self._pending_tactile_control = None
+        self._tactile_orientation_ack_at = {}
+        self._tactile_orientation_bridge = TactileOrientationBridge()
+        self._tactile_orientation_bridge.states.connect(self._on_tactile_orientation_states)
+        self._tactile_orientation_bridge.result.connect(self._on_tactile_orientation_result)
+        self._tactile_orientation_bridge.error.connect(self._sensor_log_err)
+        self._vr_reference_bridge = VRReferenceBridge()
+        self._vr_reference_bridge.result.connect(self._on_vr_reference_result)
+        self._vr_reference_bridge.error.connect(self._log_err)
         self._camera_preview_bridge = CameraPreviewBridge(self.ros_domain_id)
         self._camera_preview_bridge.frame.connect(self._on_camera_preview_frame)
         self._camera_preview_bridge.tactile_frame.connect(self._on_tactile_preview_frame)
@@ -482,13 +518,18 @@ class MainWindow(SceneArenaMixin, SensorMixin, MotorMixin, DataCollectionMixin, 
         self._data_collection_current_episode = 0
         self._data_collection_total_episodes = 0
         self._shutdown_all_pending = False
+        self._data_collection_closed = True
         self._camera_stop_pending = False
         self._video_stop_requested = False
+        self._tactile_stop_requested = False
         self._start_sequence_after_can = False
         self._auto_start_vr_pending = False
         self._combined_start_active = False
+        self._combined_preflight_active = False
+        self._combined_preflight_waiting_status = False
         self._combined_bringup_owned = False
         self._combined_vr_owned = False
+        self._combined_vr_web_owned = False
         self._combined_stop_pending = False
         self._o6_mode = False
 
@@ -519,6 +560,13 @@ class MainWindow(SceneArenaMixin, SensorMixin, MotorMixin, DataCollectionMixin, 
         self.resize(1360, 820)
         self._last_episode_switch_key_at = 0.0
         QApplication.instance().installEventFilter(self)
+        # If the previous GUI was closed while bringup kept running, adopt it.
+        QTimer.singleShot(1200, self._adopt_external_bringup_on_start)
+        from .vr_collection_bridge import VrCollectionBridge
+        try:
+            self._vr_collection = VrCollectionBridge(self)
+        except OSError as error:
+            self._log_err(f'VR 采集连接未启用：{error}')
 
     # ── UI 构建 ──────────────────────────────────────────────────
     def _build_ui(self):
@@ -549,19 +597,34 @@ class MainWindow(SceneArenaMixin, SensorMixin, MotorMixin, DataCollectionMixin, 
         self.battery_status.setObjectName('batteryStatus')
         battery_layout = QHBoxLayout(self.battery_status)
         battery_layout.setContentsMargins(0, 0, 0, 0)
-        battery_layout.setSpacing(2)
+        battery_layout.setSpacing(8)
+        battery_readout = QVBoxLayout()
+        battery_readout.setContentsMargins(0, 20, 0, 0)
+        battery_readout.setSpacing(0)
+        battery_value_row = QHBoxLayout()
+        battery_value_row.setContentsMargins(0, 0, 0, 0)
+        battery_value_row.setSpacing(3)
         self.battery_icon = QLabel()
         self.battery_icon.setObjectName('batteryIcon')
-        self.battery_icon.setFixedSize(23, 15)
+        self.battery_icon.setFixedSize(28, 18)
         self.battery_text = QLabel('--%')
         self.battery_text.setObjectName('batteryText')
-        self.battery_text.setMinimumWidth(34)
-        battery_layout.addWidget(self.battery_icon)
-        battery_layout.addWidget(self.battery_text)
+        self.battery_text.setMinimumWidth(42)
+        battery_value_row.addWidget(self.battery_icon)
+        battery_value_row.addWidget(self.battery_text)
+        battery_readout.addLayout(battery_value_row)
         self.battery_state_text = QLabel('无数据')
         self.battery_state_text.setObjectName('batteryStateText')
-        battery_layout.addWidget(self.battery_state_text)
+        self.battery_state_text.setAlignment(Qt.AlignCenter)
+        battery_readout.addWidget(self.battery_state_text)
+        battery_layout.addLayout(battery_readout)
         self.battery_status.setToolTip('等待 /battery_state 电量数据')
+        self.btn_battery_mode = QToolButton()
+        self.btn_battery_mode.setObjectName('batteryModeButton')
+        self.btn_battery_mode.setToolButtonStyle(Qt.ToolButtonTextOnly)
+        self.btn_battery_mode.setAutoRaise(True)
+        self.btn_battery_mode.clicked.connect(self._switch_battery_bus_mode)
+        self._refresh_battery_mode_button()
         platform = QLabel('ROS 2')
         platform.setObjectName('platformLabel')
         self.runtime_mode_selector = RuntimeModeSelector(self)
@@ -595,6 +658,7 @@ class MainWindow(SceneArenaMixin, SensorMixin, MotorMixin, DataCollectionMixin, 
         topbar_layout.addWidget(self.runtime_mode_status)
         topbar_layout.addStretch(1)
         topbar_layout.addWidget(self.battery_status)
+        topbar_layout.addWidget(self.btn_battery_mode)
         topbar_layout.addWidget(health)
         topbar_layout.addSpacing(10)
         topbar_layout.addWidget(platform)
@@ -935,6 +999,8 @@ class MainWindow(SceneArenaMixin, SensorMixin, MotorMixin, DataCollectionMixin, 
             self._refresh_navigation_visibility()
         if hasattr(self, 'btn_shutdown_all'):
             self.btn_shutdown_all.setVisible(not is_simulated)
+        if hasattr(self, 'dataset_conversion_panel'):
+            self.dataset_conversion_panel.setVisible(is_simulation)
         if hasattr(self, 'real_collection_segment'):
             self.real_collection_segment.setVisible(not is_simulation)
             self.sim_collection_segment.setVisible(is_simulation)
@@ -2212,6 +2278,7 @@ class MainWindow(SceneArenaMixin, SensorMixin, MotorMixin, DataCollectionMixin, 
             self.data_collection_status.setText(
                 '检查未通过 · ' + '；'.join(dict.fromkeys(errors))
             )
+            self.btn_data_collection_start.setToolTip(self.data_collection_status.text())
             self.btn_data_collection_start.setEnabled(False)
             return False
 
@@ -2225,85 +2292,56 @@ class MainWindow(SceneArenaMixin, SensorMixin, MotorMixin, DataCollectionMixin, 
                 )
                 self.btn_data_collection_start.setEnabled(False)
                 return False
-        self.data_collection_status.setText(
-            '检查通过，可以开始采集'
-        )
-        self.btn_data_collection_start.setEnabled(
-            not self._process_running(self._proc_data_collection)
-        )
+        running = self._process_running(self._proc_data_collection)
+        if self._shutdown_all_pending:
+            message = '正在关闭数采，等待录制进程清理结束…'
+        elif running:
+            message = '采集中 · 可使用停止采集结束当前任务'
+        elif self._data_collection_closed:
+            message = '数采已关闭 · 检查通过，可再次采集'
+        else:
+            message = '检查通过，可以开始采集'
+        self.data_collection_status.setText(message)
+        self.btn_data_collection_start.setToolTip(message)
+        self.btn_data_collection_start.setEnabled(not running and not self._shutdown_all_pending)
         return True
 
     _camera_topics_ready = staticmethod(camera_topics_ready)
 
     def _on_shutdown_all(self):
-        """Stop the complete collection stack in a hardware-safe order."""
+        """Stop collection tasks while preserving the shared hardware runtime."""
         if self._shutdown_all_pending:
             return
         self._shutdown_all_pending = True
-        self.btn_shutdown_all.setEnabled(False)
-        self._auto_start_vr_pending = False
-        self._log('正在关闭数据采集相关服务...')
-        self._append_data_collection_log('正在关闭数据采集相关服务...')
+        self._update_data_collection_close_button()
+        message = '正在关闭数据采集任务...'
+        self._log(message)
+        self._append_data_collection_log(message)
 
-        # Let the recorder discard its current unsaved episode before its
-        # input topics disappear. The finished callback resumes shutdown.
+        # Wait for the recorder to clean up its unsaved episode and workers.
+        # Sensors, whole-body control, VR and video are independently managed.
         if self._process_running(self._proc_data_collection):
             self._on_stop_data_collection()
             return
         self._continue_shutdown_all()
 
     def _continue_shutdown_all(self):
-        if not self._shutdown_all_pending:
-            return
-
-        if self._process_running(self._proc_video):
-            self._on_stop_video()
-        if self._process_running(self._proc_fast_lio):
-            self._on_stop_fast_lio()
-        if self._process_running(self._proc_lidar):
-            self._on_stop_lidar_viewer()
-        if self._process_running(self._proc_tactile):
-            self._on_stop_tactile()
-        if self._camera_process_running():
-            self._on_stop_camera_viewer()
-
-        if self._combined_start_active:
-            self._on_stop_bringup_vr()
-        else:
-            if self._process_running(self._proc_vr):
-                self._on_stop_vr()
-            if self._process_running(self._proc_bringup):
-                self._on_stop_bringup()
-        if self._process_running(self._proc_battery):
-            if self._battery_monitor_owned:
-                self._stop_battery_status_monitor()
-            else:
-                self._stop_battery_monitor()
-
-        QTimer.singleShot(250, self._poll_shutdown_all_finished)
+        if self._shutdown_all_pending:
+            self._poll_shutdown_all_finished()
 
     def _poll_shutdown_all_finished(self):
         if not self._shutdown_all_pending:
             return
-        processes = (
-            self._proc_data_collection,
-            self._proc_bringup,
-            self._proc_battery,
-            self._proc_vr,
-            self._proc_video,
-            self._proc_camera_ros,
-            self._proc_camera,
-            self._proc_lidar,
-            self._proc_fast_lio,
-            self._proc_tactile,
-        )
-        if any(self._process_running(proc) for proc in processes):
+        if self._process_running(self._proc_data_collection):
             QTimer.singleShot(250, self._poll_shutdown_all_finished)
             return
 
         self._shutdown_all_pending = False
-        self.btn_shutdown_all.setEnabled(True)
-        message = '数据采集相关服务已全部关闭。'
+        self._data_collection_closed = True
+        self._update_data_collection_close_button()
+        self._set_data_collection_progress(phase='已关闭')
+        self._on_data_preflight(prepare_runtime=False)
+        message = '数据采集任务已全部关闭；传感器、整机控制和 VR 状态保持不变。'
         self._log_ok(message)
         self._append_data_collection_log(message)
 
@@ -2444,6 +2482,8 @@ class MainWindow(SceneArenaMixin, SensorMixin, MotorMixin, DataCollectionMixin, 
         process_labels = (
             (self._proc_bringup, '整机控制仍在运行'),
             (self._proc_vr, 'VR 遥操作仍在运行'),
+            (self._proc_higvr, 'HIGVR 手套仍在运行'),
+            (self._proc_hand_bridge, 'HIGVR→O6 桥接仍在运行'),
             (self._proc_video, '图传仍在运行'),
             (self._proc_camera_ros, 'RealSense ROS 任务仍在运行'),
             (self._proc_camera, 'RealSense Viewer 仍在运行'),
@@ -2470,6 +2510,11 @@ class MainWindow(SceneArenaMixin, SensorMixin, MotorMixin, DataCollectionMixin, 
             self.btn_bringup_vr_stop,
             self.btn_vr_start,
             self.btn_vr_stop,
+            self.btn_higvr_start,
+            self.btn_higvr_stop,
+            self.btn_hand_bridge_start,
+            self.btn_hand_bridge_stop,
+            self.btn_vr_reference_capture,
             self.btn_video_head,
             self.btn_video_left,
             self.btn_video_right,
@@ -2534,7 +2579,12 @@ class MainWindow(SceneArenaMixin, SensorMixin, MotorMixin, DataCollectionMixin, 
 
     # ── 日志 ─────────────────────────────────────────────────────
     def _append_log(self, text: str):
-        self._append_general_diagnostic(text)
+        # 普通日志统一用绿色（错误仍走 _log_err 的红色）
+        import html as _html
+        if not text:
+            return
+        safe = _html.escape(str(text)).replace('\n', '<br>')
+        self._append_general_diagnostic(f'<span style="color:#2ecc71">{safe}</span>')
 
     def _append_log_html(self, html: str):
         self._append_general_diagnostic(html)
@@ -2547,7 +2597,9 @@ class MainWindow(SceneArenaMixin, SensorMixin, MotorMixin, DataCollectionMixin, 
             targets.append(main_log)
 
         page_stack = getattr(self, 'page_stack', None)
-        if page_stack is not None:
+        if page_stack is not None and page_stack.currentIndex() not in {
+            PAGE_DATA_COLLECTION, PAGE_DATA_MANAGEMENT,
+        }:
             page = page_stack.currentWidget()
             if page is not None:
                 page_log = next(
@@ -2566,14 +2618,20 @@ class MainWindow(SceneArenaMixin, SensorMixin, MotorMixin, DataCollectionMixin, 
             view.moveCursor(QTextCursor.End)
 
     def _log(self, msg: str):
-        """线程安全日志"""
-        self._signals.log.emit(msg)
+        """线程安全日志（普通信息用绿色；错误用 _log_err 显示红色）"""
+        import html as _html
+        self._signals.log_html.emit(
+            f'<span style="color:#2ecc71">{_html.escape(str(msg))}</span>')
 
     def _log_ok(self, msg: str):
-        self._signals.log_html.emit(f'<span style="color:#2ecc71">{msg}</span>')
+        import html as _html
+        self._signals.log_html.emit(
+            f'<span style="color:#2ecc71">{_html.escape(str(msg))}</span>')
 
     def _log_err(self, msg: str):
-        self._signals.log_html.emit(f'<span style="color:#e74c3c">{msg}</span>')
+        import html as _html
+        self._signals.log_html.emit(
+            f'<span style="color:#e74c3c">{_html.escape(str(msg))}</span>')
 
     def _call_ui(self, callback):
         self._signals.ui.emit(callback)
@@ -2634,6 +2692,80 @@ class MainWindow(SceneArenaMixin, SensorMixin, MotorMixin, DataCollectionMixin, 
 
         self._call_ui(lambda: self.dot_status.set_state('idle'))
         self._call_ui(lambda: self.btn_status.setEnabled(True))
+        if getattr(self, '_combined_preflight_waiting_status', False):
+            self._call_ui(lambda: self._on_combined_status_finished(all_ok))
+
+    def _start_combined_status_check(self):
+        if not self._combined_preflight_active:
+            return
+        if self._combined_preflight_waiting_status:
+            return
+        self._combined_preflight_waiting_status = True
+        self._log('CAN 已就绪，开始自动检查全部电机状态...')
+        self._on_check_status()
+
+    def _on_combined_can_ready(self):
+        if not self._combined_preflight_active or not self._start_sequence_after_can:
+            return
+        self._start_sequence_after_can = False
+        QTimer.singleShot(200, self._start_combined_status_check)
+
+    def _on_combined_status_finished(self, all_ok: bool):
+        self._combined_preflight_waiting_status = False
+        if not self._combined_preflight_active:
+            return
+        if not all_ok:
+            self._abort_combined_start('电机状态检查未通过，已取消自动启动')
+            return
+        bringup_owned = self._combined_bringup_owned
+        self._combined_preflight_active = False
+        self._log_ok('网页服务、CAN和电机状态检查完成，准备启动整机+VR控制')
+        self._begin_combined_ready_poll(bringup_owned)
+
+    def _begin_combined_preflight(self, bringup_owned: bool):
+        self._combined_preflight_active = True
+        self._combined_preflight_waiting_status = False
+        self._combined_bringup_owned = bringup_owned
+        self._combined_vr_web_owned = False
+        self._combined_stop_pending = False
+        self._set_combined_buttons(False, True)
+
+        if not self._vr_web_port_open():
+            previous_web_process = self._proc_vr_web
+            self._on_start_vr_web()
+            self._combined_vr_web_owned = (
+                previous_web_process is None
+                and self._proc_vr_web is not None
+            )
+
+        if all(self._iface_exists(iface) and self._iface_up(iface)
+               for iface in ROBOT_CAN_CONFIG):
+            self._start_combined_status_check()
+            return
+
+        if not os.path.isfile(CAN_HELPER):
+            self._abort_combined_start(f'CAN helper 不存在: {CAN_HELPER}')
+            return
+        self._start_sequence_after_can = True
+        self._log('CAN 尚未全部启用，开始自动启用全部 CAN 通道...')
+        self._run_can_helper(CAN_HELPER, '启用')
+
+    def _stop_combined_vr_web(self):
+        if not self._combined_vr_web_owned:
+            return
+        self._combined_vr_web_owned = False
+        self._on_stop_vr_web()
+
+    def _abort_combined_start(self, message: str):
+        bringup_owned = self._combined_bringup_owned
+        self._log_err(message)
+        self._start_sequence_after_can = False
+        self._combined_preflight_active = False
+        self._combined_preflight_waiting_status = False
+        self._stop_combined_vr_web()
+        if bringup_owned:
+            self._on_stop_bringup()
+        self._finish_combined_workflow()
 
     _iface_exists = staticmethod(iface_exists)
 
@@ -2646,8 +2778,12 @@ class MainWindow(SceneArenaMixin, SensorMixin, MotorMixin, DataCollectionMixin, 
     def _finish_combined_workflow(self):
         self._auto_start_vr_pending = False
         self._combined_start_active = False
+        self._combined_preflight_active = False
+        self._combined_preflight_waiting_status = False
+        self._start_sequence_after_can = False
         self._combined_bringup_owned = False
         self._combined_vr_owned = False
+        self._combined_vr_web_owned = False
         self._combined_stop_pending = False
         self._set_combined_buttons(True, False)
 
@@ -2671,9 +2807,10 @@ class MainWindow(SceneArenaMixin, SensorMixin, MotorMixin, DataCollectionMixin, 
             return
 
         if self._proc_bringup is None or self._proc_bringup.state() == QProcess.NotRunning:
-            self._log_err('整机控制未保持运行，已取消自动启动 VR')
-            self._finish_combined_workflow()
-            return
+            if not self._external_bringup_alive():
+                self._log_err('整机控制未保持运行，已取消自动启动 VR')
+                self._finish_combined_workflow()
+                return
 
         self._log_ok('整机控制已启动，等待 4 秒后自动启动 VR 遥操作')
         self._auto_start_vr_pending = False
@@ -2686,7 +2823,7 @@ class MainWindow(SceneArenaMixin, SensorMixin, MotorMixin, DataCollectionMixin, 
     def _on_start_bringup_vr(self):
         if self._deployment_blocks_action('启动整机控制+VR'):
             return
-        if self._combined_start_active:
+        if self._combined_start_active or self._combined_preflight_active:
             self._log('整机控制+VR 已在启动或运行中')
             return
         if self._proc_vr and self._proc_vr.state() != QProcess.NotRunning:
@@ -2695,27 +2832,141 @@ class MainWindow(SceneArenaMixin, SensorMixin, MotorMixin, DataCollectionMixin, 
 
         if self._proc_bringup and self._proc_bringup.state() != QProcess.NotRunning:
             self._log('整机控制已在运行中，开始等待控制器就绪...')
-            self._begin_combined_ready_poll(bringup_owned=False)
+            self._begin_combined_preflight(bringup_owned=False)
+            return
+        if self._external_bringup_alive():
+            self._log('整机控制已在运行中（已接管外部进程），开始等待控制器就绪...')
+            self._begin_combined_preflight(bringup_owned=False)
             return
 
         self._on_start_bringup()
+        if self._external_bringup_alive():
+            self._begin_combined_preflight(bringup_owned=False)
+            return
         if self._proc_bringup is None or self._proc_bringup.state() == QProcess.NotRunning:
             self._finish_combined_workflow()
             return
-        self._begin_combined_ready_poll(bringup_owned=True)
+        self._begin_combined_preflight(bringup_owned=True)
 
     def _start_bringup_then_wait_for_vr(self):
         """Compatibility entry point for a combined start without CAN orchestration."""
         self._on_start_bringup_vr()
 
     def _on_hand_mode_toggled(self, enabled: bool):
+        if bool(enabled) != self._o6_mode and any(
+            (
+                self._process_is_running(self._proc_bringup),
+                self._external_bringup_alive(),
+                self._process_is_running(self._proc_vr),
+                self._process_is_running(self._proc_higvr),
+                self._process_is_running(self._proc_hand_bridge),
+            )
+        ):
+            blocker = QSignalBlocker(self.btn_hand_mode)
+            self.btn_hand_mode.setChecked(self._o6_mode)
+            del blocker
+            self._log_err('请先停止整机、VR和灵巧手链路，再切换夹爪/灵巧手模式')
+            return
         self._o6_mode = bool(enabled)
+        if hasattr(self, 'o6_hand_panel'):
+            self.o6_hand_panel.setVisible(self._o6_mode)
         if self._o6_mode:
             self.btn_hand_mode.setText('灵巧手')
             self.btn_hand_mode.setToolTip('切换为夹爪模式')
+            self.control_page_subtitle.setText(
+                '灵巧手模式：先启动整机控制，再启动 VR；手套链路控制 O6 手指。'
+            )
         else:
             self.btn_hand_mode.setText('夹爪')
             self.btn_hand_mode.setToolTip('切换为灵巧手模式')
+            self.control_page_subtitle.setText(
+                '按启动顺序完成 CAN、执行器检查，再启动整机控制。'
+            )
+
+    def _start_o6_hand_pipeline(self):
+        if not self._o6_mode:
+            return
+        self._on_start_higvr()
+        QTimer.singleShot(700, self._start_o6_hand_bridge_if_needed)
+
+    def _start_o6_hand_bridge_if_needed(self):
+        if (
+            self._o6_mode
+            and self._proc_higvr is not None
+            and self._proc_higvr.state() != QProcess.NotRunning
+        ):
+            self._on_start_hand_bridge()
+
+    def _on_start_higvr(self):
+        if not self._o6_mode:
+            self._log_err('请先切换到灵巧手模式')
+            return
+        if self._proc_higvr and self._proc_higvr.state() != QProcess.NotRunning:
+            self._log('HIGVR 手套已在运行中')
+            return
+        cmd = (
+            f'{self._local_ros_environment_source()} && '
+            'ros2 launch openarmx_hands_hig higvr_both.launch.py'
+        )
+        self._higvr_stop_requested = False
+        self._proc_higvr = self._launch_process(
+            cmd, self.dot_higvr, self.btn_higvr_start,
+            self.btn_higvr_stop, 'HIGVR 手套'
+        )
+
+    def _on_stop_higvr(self):
+        self._higvr_stop_requested = True
+        self._stop_process(
+            self._proc_higvr, self.dot_higvr,
+            self.btn_higvr_start, self.btn_higvr_stop, 'HIGVR 手套'
+        )
+
+    def _on_start_hand_bridge(self):
+        if not self._o6_mode:
+            self._log_err('请先切换到灵巧手模式')
+            return
+        if self._proc_hand_bridge and self._proc_hand_bridge.state() != QProcess.NotRunning:
+            self._log('HIGVR→O6 桥接已在运行中')
+            return
+        cmd = (
+            f'{self._local_ros_environment_source()} && '
+            'ros2 launch openarmx_hands_bridge higvr_to_o6.launch.py hand:=both'
+        )
+        self._hand_bridge_stop_requested = False
+        self._proc_hand_bridge = self._launch_process(
+            cmd, self.dot_hand_bridge, self.btn_hand_bridge_start,
+            self.btn_hand_bridge_stop, 'HIGVR→O6 桥接'
+        )
+
+    def _on_stop_hand_bridge(self):
+        self._hand_bridge_stop_requested = True
+        self._stop_process(
+            self._proc_hand_bridge, self.dot_hand_bridge,
+            self.btn_hand_bridge_start, self.btn_hand_bridge_stop,
+            'HIGVR→O6 桥接'
+        )
+
+    def _stop_o6_hand_pipeline(self):
+        if self._proc_hand_bridge and self._proc_hand_bridge.state() != QProcess.NotRunning:
+            self._on_stop_hand_bridge()
+        if self._proc_higvr and self._proc_higvr.state() != QProcess.NotRunning:
+            self._on_stop_higvr()
+
+    def _on_capture_vr_reference(self):
+        if not self._o6_mode:
+            self._log_err('请先切换到灵巧手模式')
+            return
+        if self._proc_vr is None or self._proc_vr.state() == QProcess.NotRunning:
+            self._log_err('请先启动 VR 遥操作，再进行 VR参考标定')
+            return
+        self._log('正在读取左右手柄当前位姿，请保持双手柄自然中位...')
+        self._vr_reference_bridge.request_capture(self.ros_domain_id)
+
+    def _on_vr_reference_result(self, success: bool, message: str):
+        if success:
+            self._log_ok(f'VR参考标定完成：{message}')
+        else:
+            self._log_err(f'VR参考标定失败：{message}')
 
     # ── 3. 整机控制 ──────────────────────────────────────────────
     def _on_start_bringup(self):
@@ -2724,8 +2975,22 @@ class MainWindow(SceneArenaMixin, SensorMixin, MotorMixin, DataCollectionMixin, 
         if self._proc_bringup and self._proc_bringup.state() != QProcess.NotRunning:
             self._log('整机控制已在运行中')
             return
+        if self._external_bringup_alive():
+            self._log('整机控制已在运行中（已接管外部进程）')
+            self.dot_bringup.set_state('running')
+            self.btn_bringup_start.setEnabled(False)
+            self.btn_bringup_stop.setEnabled(True)
+            return
+        if self._external_bringup_pgid:
+            self._external_bringup_closed()
         control_issue = self._real_control_process_issue(starting=True)
         if control_issue:
+            info = None
+            if '发现多套整机控制' not in control_issue:
+                info = self._find_external_bringup()
+            if info:
+                self._adopt_external_bringup(info)
+                return
             self._log_err(control_issue)
             self.dot_bringup.set_state('error')
             return
@@ -2777,6 +3042,7 @@ class MainWindow(SceneArenaMixin, SensorMixin, MotorMixin, DataCollectionMixin, 
 
     def _on_stop_bringup(self):
         self._auto_start_vr_pending = False
+        self._stop_o6_hand_pipeline()
         # 先失能底盘（controller_manager 还在），再杀 bringup 进程
         self._log('正在失能底盘...')
         self._deactivate_chassis(then_stop_bringup=True)
@@ -2818,6 +3084,9 @@ class MainWindow(SceneArenaMixin, SensorMixin, MotorMixin, DataCollectionMixin, 
             self._call_ui(self._do_stop_bringup)
 
     def _do_stop_bringup(self):
+        if self._external_bringup_pgid:
+            self._stop_external_bringup()
+            return
         if (
             self._combined_stop_pending
             and (
@@ -2832,22 +3101,40 @@ class MainWindow(SceneArenaMixin, SensorMixin, MotorMixin, DataCollectionMixin, 
 
     def _stop_owned_combined_bringup(self):
         if not self._combined_bringup_owned:
+            if self._external_bringup_alive():
+                self._log('正在停止已接管的整机控制...')
+                self._deactivate_chassis(then_stop_bringup=True)
+                return
             self._finish_combined_workflow()
             return
         proc = self._proc_bringup
         if proc is None or proc.state() == QProcess.NotRunning:
+            if self._external_bringup_alive():
+                self._log('正在停止已接管的整机控制...')
+                self._deactivate_chassis(then_stop_bringup=True)
+                return
             self._finish_combined_workflow()
             return
         self._log('正在失能组合启动的底盘...')
         self._deactivate_chassis(then_stop_bringup=True)
 
     def _on_stop_bringup_vr(self):
-        if not self._combined_start_active:
+        if not self._combined_start_active and not self._combined_preflight_active:
             self._log('整机控制+VR 未在运行')
             return
         self._auto_start_vr_pending = False
         self._combined_stop_pending = True
         self._set_combined_buttons(False, False)
+        if self._combined_preflight_active:
+            bringup_owned = self._combined_bringup_owned
+            self._combined_preflight_active = False
+            self._combined_preflight_waiting_status = False
+            self._start_sequence_after_can = False
+            self._stop_combined_vr_web()
+            if bringup_owned:
+                self._on_stop_bringup()
+            self._finish_combined_workflow()
+            return
         if self._combined_vr_owned:
             proc = self._proc_vr
             if proc and proc.state() != QProcess.NotRunning:
@@ -2857,6 +3144,8 @@ class MainWindow(SceneArenaMixin, SensorMixin, MotorMixin, DataCollectionMixin, 
                 )
                 return
             self._combined_vr_owned = False
+        self._stop_combined_vr_web()
+        self._stop_o6_hand_pipeline()
         self._stop_owned_combined_bringup()
 
     # ── 4. VR 遥操作 ─────────────────────────────────────────────
@@ -2883,22 +3172,350 @@ class MainWindow(SceneArenaMixin, SensorMixin, MotorMixin, DataCollectionMixin, 
         self._log('启动 VR 遥操作...')
 
         vr_chassis = 'true' if self.chk_vr_chassis.isChecked() else 'false'
+        robot_type = 'o6' if self._o6_mode else 'gripper'
         cmd = (
             f'{self._local_ros_environment_source()} && '
+            'export PYTHONPATH="/usr/lib/python3/dist-packages:$PYTHONPATH" && '
             'ros2 launch openarmx_integrated_bringup integrated_vr_teleop.launch.py '
-            f'vr_chassis:={vr_chassis}'
+            f'vr_chassis:={vr_chassis} robot_type:={robot_type}'
         )
 
         self._proc_vr = self._launch_process(
             cmd, self.dot_vr, self.btn_vr_start, self.btn_vr_stop, 'VR 遥操作'
         )
+        if self._proc_vr.state() != QProcess.NotRunning and self._o6_mode:
+            self._start_o6_hand_pipeline()
         if self._proc_vr.state() != QProcess.NotRunning:
             self._update_motor_page_lock()
 
     def _on_stop_vr(self):
         self._auto_start_vr_pending = False
+        if self._o6_mode:
+            self._stop_o6_hand_pipeline()
         self._stop_process(self._proc_vr, self.dot_vr,
                            self.btn_vr_start, self.btn_vr_stop, 'VR 遥操作')
+
+
+    # ── 4.2 VR 网页服务 ──────────────────────────────────────────
+    VR_WEB_PORT = 4443
+
+    def _vr_web_url(self) -> str:
+        addresses = []
+        try:
+            result = subprocess.run(
+                ['ip', '-4', '-o', 'addr', 'show', 'scope', 'global'],
+                capture_output=True, text=True, timeout=3, check=False,
+            )
+            for line in result.stdout.splitlines():
+                addresses.extend(_simulation_lan_ipv4_addresses(line))
+        except (OSError, subprocess.SubprocessError):
+            addresses = []
+        if not addresses:
+            import socket
+            try:
+                probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+                probe.connect(('8.8.8.8', 80))
+                addresses = [probe.getsockname()[0]]
+                probe.close()
+            except OSError:
+                addresses = ['127.0.0.1']
+        preferred = next(
+            (address for address in addresses if address.startswith('192.168.2.')),
+            addresses[0],
+        )
+        return f'https://{preferred}:{self.VR_WEB_PORT}/'
+
+    @staticmethod
+    def _vr_web_port_open() -> bool:
+        import socket
+        try:
+            with socket.create_connection(('127.0.0.1', 4443), timeout=0.6):
+                return True
+        except OSError:
+            return False
+
+    def _on_start_vr_web(self):
+        if self._proc_vr_web is not None and self._proc_vr_web.state() != QProcess.NotRunning:
+            return
+        if self._vr_web_port_open():
+            # 服务已在运行（本程序或外部启动）：按钮保持灰色，只重新打开网页
+            self._vr_web_ready = True
+            self._refresh_vr_web_buttons()
+            self._log(f'网页服务已在运行：{self._vr_web_url()}')
+            self._open_vr_web_page()
+            return
+        root = Path(_WORKSPACE_DIR).parent / 'MRS_VR'
+        script = root / '.runtime' / 'start-webxr.sh'
+        if not script.is_file():
+            self._log_err(f'网页服务启动脚本不存在：{script}')
+            return
+        proc = QProcess(self)
+        proc.setProcessEnvironment(self._ros_process_environment())
+        proc.setProcessChannelMode(QProcess.MergedChannels)
+        proc.readyReadStandardOutput.connect(
+            lambda: self._append_log(bytes(proc.readAllStandardOutput()).decode(errors='replace'))
+        )
+        proc.finished.connect(self._on_vr_web_finished)
+        proc.start('setsid', ['--wait', 'bash', str(script)])
+        if not proc.waitForStarted(5000):
+            self._log_err('网页服务启动失败')
+            proc.deleteLater()
+            return
+        self._proc_vr_web = proc
+        self._vr_web_wait_attempts = 0
+        self._vr_web_ready = False
+        self._refresh_vr_web_buttons()
+        self.btn_vr_web.setText('网页服务启动中…')
+        self._log(f'启动网页服务：{self._vr_web_url()}')
+        QTimer.singleShot(700, self._wait_vr_web_ready)
+
+    def _wait_vr_web_ready(self):
+        if self._vr_web_port_open():
+            self._vr_web_ready = True
+            self._refresh_vr_web_buttons()
+            self._log_ok(f'网页服务已就绪：{self._vr_web_url()}')
+            self._open_vr_web_page()
+            return
+        self._vr_web_wait_attempts += 1
+        if self._vr_web_wait_attempts < 20:
+            QTimer.singleShot(700, self._wait_vr_web_ready)
+            return
+        self._log_err('网页服务启动超时，请查看运行诊断日志')
+        self._reset_vr_web_state()
+
+    def _on_vr_web_finished(self, code: int, _status):
+        proc = self._proc_vr_web
+        self._proc_vr_web = None
+        self._reset_vr_web_state()
+        if proc is not None and code not in (0, 130, -2):
+            self._log_err(f'网页服务已退出（退出码 {code}）')
+
+    def _refresh_vr_web_buttons(self):
+        """启动/停止按钮外观与“启动 VR / 停止”保持一致。"""
+        if not hasattr(self, 'btn_vr_web'):
+            return
+        proc = self._proc_vr_web
+        proc_running = proc is not None and proc.state() != QProcess.NotRunning
+        active = self._vr_web_ready or proc_running
+        start_btn = self.btn_vr_web
+        if active:
+            start_btn.setEnabled(False)
+            if self._vr_web_ready:
+                start_btn.setText('网页服务运行中')
+            start_btn.setToolTip('网页服务正在运行；点击“停止网页服务”可关闭')
+        else:
+            start_btn.setEnabled(True)
+            start_btn.setText('启动网页服务')
+            start_btn.setToolTip(
+                '启动 WebXR 网页服务，并在 VR 头显中打开当前局域网地址'
+            )
+        stop_btn = getattr(self, 'btn_vr_web_stop', None)
+        if stop_btn is not None:
+            stop_btn.setEnabled(active)
+
+    def _reset_vr_web_state(self):
+        self._vr_web_ready = False
+        self._vr_web_wait_attempts = 0
+        self._refresh_vr_web_buttons()
+
+    def _on_stop_vr_web(self):
+        if not self._vr_web_ready and self._proc_vr_web is None:
+            self._log('网页服务未在运行')
+            self._reset_vr_web_state()
+            return
+        self._log('停止网页服务...')
+        self._stop_vr_web_service()
+        if self._vr_web_port_open():
+            self._kill_vr_web_by_port()
+        self._reset_vr_web_state()
+
+    def _kill_vr_web_by_port(self):
+        """结束占用 VR 网页端口的残留进程（服务不是本程序启动时使用）。"""
+        killed = []
+        try:
+            result = subprocess.run(
+                ['fuser', '-n', 'tcp', str(self.VR_WEB_PORT)],
+                capture_output=True, text=True, timeout=3, check=False,
+            )
+        except (OSError, subprocess.SubprocessError):
+            return killed
+        for token in result.stdout.split():
+            try:
+                pid = int(token)
+            except ValueError:
+                continue
+            if pid <= 0:
+                continue
+            try:
+                os.kill(pid, signal.SIGINT)
+                killed.append(pid)
+            except (OSError, ProcessLookupError, PermissionError):
+                pass
+        if killed:
+            self._log(f'已结束占用端口 {self.VR_WEB_PORT} 的网页服务进程：{killed}')
+        return killed
+
+    def _stop_vr_web_service(self):
+        proc = self._proc_vr_web
+        self._vr_web_ready = False
+        if proc is None or proc.state() == QProcess.NotRunning:
+            self._proc_vr_web = None
+            self._reset_vr_web_state()
+            return
+        try:
+            pid = proc.processId()
+            os.killpg(os.getpgid(pid), signal.SIGINT)
+        except (OSError, ProcessLookupError, PermissionError):
+            proc.terminate()
+        self._proc_vr_web = None
+        self._reset_vr_web_state()
+
+    @staticmethod
+    def _adb_device_serials() -> list[str]:
+        try:
+            result = subprocess.run(
+                ['adb', 'devices'], capture_output=True, text=True, timeout=5, check=False,
+            )
+        except (OSError, subprocess.SubprocessError):
+            return []
+        serials = []
+        for line in result.stdout.splitlines()[1:]:
+            if '\tdevice' in line:
+                serial = line.split('\t', 1)[0].strip()
+                if serial:
+                    serials.append(serial)
+        return serials
+
+    @staticmethod
+    def _port_open(host: str, port: int, timeout: float = 0.25) -> bool:
+        import socket
+        try:
+            with socket.create_connection((host, port), timeout=timeout):
+                return True
+        except OSError:
+            return False
+
+    def _headset_adb_candidates(self) -> list[str]:
+        """Find likely headset ADB endpoints on the robot Wi-Fi."""
+        import concurrent.futures
+        candidates = []
+
+        def add(value):
+            value = str(value or '').strip()
+            if value and value not in candidates:
+                candidates.append(value)
+
+        stored = str(self.settings.value('vr/adb_address', '') or '').strip()
+        if stored:
+            add(stored if ':' in stored else f'{stored}:5555')
+
+        # adb wireless debugging (Android 11+) and Pico services advertise via mDNS.
+        for service, default_port in (
+            ('_adb-tls-connect._tcp', None),
+        ):
+            try:
+                result = subprocess.run(
+                    ['avahi-browse', '-p', '-r', '-t', service],
+                    capture_output=True, text=True, timeout=2, check=False,
+                )
+                output = result.stdout
+            except (OSError, subprocess.SubprocessError):
+                continue
+            for line in output.splitlines():
+                fields = line.split(';')
+                if len(fields) >= 10 and fields[0] == '=':
+                    address = fields[7].strip()
+                    port = fields[8].strip() or str(default_port or '')
+                    if address and port:
+                        add(f'{address}:{port}')
+
+        try:
+            result = subprocess.run(
+                ['ip', 'neigh'], capture_output=True, text=True, timeout=3, check=False,
+            )
+            neighbours = [
+                line.split()[0] for line in result.stdout.splitlines()
+                if line.split() and line.split()[0].startswith('192.168.2.')
+            ]
+        except (OSError, subprocess.SubprocessError):
+            neighbours = []
+        if neighbours:
+            with concurrent.futures.ThreadPoolExecutor(
+                max_workers=min(32, len(neighbours))
+            ) as pool:
+                flags = pool.map(
+                    lambda host: self._port_open(host, 5555, 0.25), neighbours,
+                )
+                for host, is_open in zip(neighbours, flags):
+                    if is_open:
+                        add(f'{host}:5555')
+
+        # Last resort: scan the robot Wi-Fi /24 for wireless debugging.
+        if not candidates:
+            subnet = [f'192.168.2.{index}' for index in range(2, 255)]
+            with concurrent.futures.ThreadPoolExecutor(max_workers=64) as pool:
+                flags = pool.map(
+                    lambda host: self._port_open(host, 5555, 0.2), subnet,
+                )
+                for host, is_open in zip(subnet, flags):
+                    if is_open:
+                        add(f'{host}:5555')
+        return candidates
+
+    def _open_vr_web_page(self):
+        url = self._vr_web_url()
+        serials = self._adb_device_serials()
+        if not serials:
+            candidates = self._headset_adb_candidates()
+            for address in candidates:
+                self._log(f'尝试连接 VR 头显 ADB：{address}')
+                try:
+                    subprocess.run(
+                        ['adb', 'connect', address],
+                        capture_output=True, text=True, timeout=4, check=False,
+                    )
+                except (OSError, subprocess.SubprocessError):
+                    continue
+                serials = self._adb_device_serials()
+                if serials:
+                    break
+        if serials:
+            serial = next(
+                (item for item in serials if item.startswith('192.168.2.')),
+                serials[0],
+            )
+            # 先明确指定 PICO 浏览器；不带包名的 VIEW 可能只被系统接收但不切到浏览器。
+            commands = (
+                ['adb', '-s', serial, 'shell', 'am', 'start', '-W',
+                 '-a', 'android.intent.action.VIEW', '-d', url,
+                 '-p', 'com.pico.browser'],
+                ['adb', '-s', serial, 'shell', 'am', 'start', '-W',
+                 '-a', 'android.intent.action.VIEW', '-d', url],
+            )
+            last_output = ''
+            for command in commands:
+                try:
+                    result = subprocess.run(
+                        command, capture_output=True, text=True, timeout=10, check=False,
+                    )
+                except (OSError, subprocess.SubprocessError) as exc:
+                    self._log_err(f'通过 ADB 打开网页失败：{exc}')
+                    continue
+                output = (result.stdout + result.stderr).strip()
+                last_output = output
+                lowered = output.lower()
+                if result.returncode == 0 and 'status: ok' in lowered and 'error' not in lowered:
+                    self._log_ok(f'已在 VR 头显中打开：{url}')
+                    return
+            detail = f'（{last_output.splitlines()[-1]}）' if last_output else ''
+            self._log_err(f'头显 ADB 已连接，但浏览器未能打开网页{detail}；请在头显中手动打开。')
+            return
+        self._log(
+            '未发现 VR 头显 ADB 连接，无法远程打开网页。请先在头显中开启'
+            '“设置 → 开发者 → 无线调试/USB 调试”（或用 USB 连接头显），'
+            '开启后再次点击此按钮会自动连接并打开页面。'
+            f'（网页地址：{url}）'
+        )
 
     # ── 4.1 VR 图传 ──────────────────────────────────────────────
     def _set_video_source_buttons_enabled(self, enabled: bool):
@@ -2934,7 +3551,7 @@ class MainWindow(SceneArenaMixin, SensorMixin, MotorMixin, DataCollectionMixin, 
 
         topics = set(self._topic_snapshot)
         required_topics = {
-            'enable_head_video': '/cam_head/color/image',
+            'enable_head_video': self._sensor_camera_topic('head'),
             'enable_left_hand_video': '/cam_left/color/image',
             'enable_right_hand_video': '/cam_right/color/image',
             'enable_base_video': '/cam_base/color/image',
@@ -2962,6 +3579,7 @@ class MainWindow(SceneArenaMixin, SensorMixin, MotorMixin, DataCollectionMixin, 
         self._log('启动图传...')
         self._sensor_log('启动 VR 图传，复用已运行的相机话题...')
         forwarders = []
+        head_config_command = ''
         for name, node_name, topic, port in (
             ('enable_head_video', 'vr_video_head', '/cam_head/color/image', 5600),
             ('enable_left_hand_video', 'vr_video_left', '/cam_left/color/image', 5601),
@@ -2969,15 +3587,34 @@ class MainWindow(SceneArenaMixin, SensorMixin, MotorMixin, DataCollectionMixin, 
             ('enable_base_video', 'vr_video_base', '/cam_base/color/image', 5603),
         ):
             if selected[name]:
+                stereo = name == 'enable_head_video' and self._head_camera_is_stereo()
+                if stereo:
+                    config_script = Path(_WORKSPACE_DIR).parent / 'MRS_VR' / 'server' / 'head_display.py'
+                    head_config_command = (
+                        f'MRS_HEAD_LENS_TEXT=$(python3 {shlex.quote(str(config_script))} --ros-args) && '
+                        'mapfile -t MRS_HEAD_LENS_ARGS <<< "$MRS_HEAD_LENS_TEXT" && '
+                    )
+                stereo_args = (
+                    '-p compressed_image_topic:=/cam_head/color/image/compressed '
+                    '-p prefer_compressed_image:=true '
+                    '-p target_fps:=30 -p video_bitrate_kbps:=24000 '
+                    '-p output_width:=0 -p output_height:=0 '
+                    '-p video_pixel_format:=yuv420p -p keyframe_interval:=15 '
+                    '-p encoder_threads:=4 -p packet_pacing_us:=25 '
+                    '-p prefer_hardware_encoder:=true '
+                    '-p align_output_to_macroblocks:=false '
+                    '"${MRS_HEAD_LENS_ARGS[@]}" '
+                ) if stereo else ''
                 forwarders.append(
                     'ros2 run openarmx_head_vision_h264 vr_video_forwarder '
                     f'--ros-args -r __node:={node_name} '
                     f'-p image_topic:={shlex.quote(topic)} '
-                    f'-p udp_port:={port} -p flip_vertical:=false'
+                    f'-p udp_port:={port} -p flip_vertical:=false {stereo_args}'
                 )
         process_group = '\n'.join(f'  {command} &' for command in forwarders)
         cmd = (
             f'{self._local_ros_environment_source()} && '
+            f'{head_config_command}'
             '{\n'
             f'{process_group}\n'
             '  wait\n'
@@ -3023,8 +3660,17 @@ class MainWindow(SceneArenaMixin, SensorMixin, MotorMixin, DataCollectionMixin, 
             self._sensor_log_err(sensor_issue)
             return
         topics = set(self._topic_snapshot)
-        if not {'/livox/lidar', '/livox/imu'}.issubset(topics):
-            message = 'FAST-LIO2 未启动：请先启动雷达，并确认点云与 IMU 都已就绪'
+        required_topics = {'/livox/lidar', '/livox/imu'}
+        missing_topics = sorted(required_topics - topics)
+        if missing_topics:
+            if self._process_running(self._proc_lidar):
+                missing = '、'.join(missing_topics)
+                message = (
+                    f'FAST-LIO2 未启动：Livox 驱动进程在运行，但未发布 {missing}；'
+                    '请查看传感日志中的 Livox 初始化信息，并检查雷达网线、设备 IP 与主机网卡配置。'
+                )
+            else:
+                message = 'FAST-LIO2 未启动：请先启动雷达，并确认点云与 IMU 都已就绪'
             self._log_err(message)
             self._sensor_log_err(message)
             self._refresh_sensor_runtime_statuses()
@@ -3148,7 +3794,15 @@ class MainWindow(SceneArenaMixin, SensorMixin, MotorMixin, DataCollectionMixin, 
             self._append_sensor_log(text)
 
     def _on_proc_finished(self, code, status, dot, btn_start, btn_stop, label):
-        stopped_by_user = label == '图传' and self._video_stop_requested
+        stopped_by_user = (
+            (label == '图传' and self._video_stop_requested)
+            or (label == '柔电触觉' and self._tactile_stop_requested)
+            or (label == '语音控制' and getattr(self, '_voice_stop_requested', False))
+            or (label == 'HIGVR 手套' and getattr(self, '_higvr_stop_requested', False))
+            or (label == 'HIGVR→O6 桥接' and getattr(self, '_hand_bridge_stop_requested', False))
+        )
+        if label == '语音控制':
+            self._voice_stop_requested = False
         if label == '整机控制':
             self._auto_start_vr_pending = False
             if self._combined_bringup_owned:
@@ -3165,6 +3819,8 @@ class MainWindow(SceneArenaMixin, SensorMixin, MotorMixin, DataCollectionMixin, 
         elif label == 'VR 遥操作' and self._combined_vr_owned:
             self._combined_vr_owned = False
             if self._combined_stop_pending:
+                self._stop_combined_vr_web()
+                self._stop_o6_hand_pipeline()
                 self._stop_owned_combined_bringup()
         elif label == '图传':
             self._video_stop_requested = False
@@ -3180,13 +3836,23 @@ class MainWindow(SceneArenaMixin, SensorMixin, MotorMixin, DataCollectionMixin, 
                 QTimer.singleShot(0, self._on_stop_camera_viewer)
         elif label == '柔电触觉':
             self._proc_tactile = None
+            self._reset_tactile_orientation_controls()
+            self._tactile_stop_requested = False
             self._camera_preview_bridge.stop()
             self._clear_tactile_previews()
             for control in self.tactile_controls.values():
                 control['enabled'].setEnabled(True)
+                control['flip_ud'].setEnabled(False)
+                control['flip_lr'].setEnabled(False)
                 control['display'].setEnabled(control['enabled'].isChecked())
             self._sync_preview_bridge()
             QTimer.singleShot(0, self._refresh_sensor_runtime_statuses)
+        elif label == 'HIGVR 手套':
+            self._proc_higvr = None
+            self._higvr_stop_requested = False
+        elif label == 'HIGVR→O6 桥接':
+            self._proc_hand_bridge = None
+            self._hand_bridge_stop_requested = False
         if code == 0 or stopped_by_user:
             self._log(f'{label} 已正常退出')
             dot.set_state('idle')
@@ -3230,6 +3896,8 @@ class MainWindow(SceneArenaMixin, SensorMixin, MotorMixin, DataCollectionMixin, 
 
     # ── 窗口关闭 ─────────────────────────────────────────────────
     def closeEvent(self, event):
+        self._tactile_orientation_bridge.stop()
+        self._vr_reference_bridge.stop()
         if hasattr(self, 'task_center_refresh_timer'):
             self.task_center_refresh_timer.stop()
         self._preview_display_timer.stop()
@@ -3237,6 +3905,9 @@ class MainWindow(SceneArenaMixin, SensorMixin, MotorMixin, DataCollectionMixin, 
         self._flush_sensor_log()
         self._battery_status_bridge.stop()
         self._battery_timeout_timer.stop()
+        self._stop_hil_vr_source()
+        self._stop_vr_web_service()
+        self._battery_mode_switch_pending = False
         self._stop_battery_status_monitor()
         self._invalidate_inference_publisher_probe()
         self._camera_preview_bridge.stop()
@@ -3285,6 +3956,22 @@ class MainWindow(SceneArenaMixin, SensorMixin, MotorMixin, DataCollectionMixin, 
             if hasattr(self.isaacsim_runner, 'wait_for_finished'):
                 self.isaacsim_runner.wait_for_finished(10000)
         # 关窗前先同步失能底盘（controller_manager 还活着）
+        if self._external_bringup_pgid and self._external_bringup_alive():
+            cmd = (
+                f'{self._local_ros_environment_source()} && '
+                'ros2 control set_controller_state swerve_drive_controller inactive && '
+                'ros2 control set_hardware_component_state swerve_drive_system inactive'
+            )
+            try:
+                subprocess.run(['bash', '-c', cmd], timeout=8,
+                               env=self._ros_subprocess_environment(),
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            except Exception:
+                pass
+            try:
+                os.killpg(self._external_bringup_pgid, signal.SIGINT)
+            except (ProcessLookupError, PermissionError, OSError):
+                pass
         if self._proc_bringup and self._proc_bringup.state() != QProcess.NotRunning:
             cmd = (
                 f'{self._local_ros_environment_source()} && '
@@ -3299,6 +3986,7 @@ class MainWindow(SceneArenaMixin, SensorMixin, MotorMixin, DataCollectionMixin, 
                 pass
 
         processes = [
+            getattr(self, '_proc_voice', None),
             self._training_process,
             self._training_connection_process,
             self._proc_data_management,
@@ -3306,6 +3994,8 @@ class MainWindow(SceneArenaMixin, SensorMixin, MotorMixin, DataCollectionMixin, 
             self._proc_battery,
             self._proc_bringup,
             self._proc_vr,
+            self._proc_hand_bridge,
+            self._proc_higvr,
             self._proc_video,
             self._proc_lidar,
             self._proc_fast_lio,
@@ -3360,6 +4050,8 @@ class MainWindow(SceneArenaMixin, SensorMixin, MotorMixin, DataCollectionMixin, 
             self._battery_last_reading_at = None
             self._update_battery_display()
         if self.runtime_mode != 'real':
+            self._battery_mode_switch_pending = False
+            self._refresh_battery_mode_button()
             self._stop_battery_status_monitor()
         if self.runtime_mode == 'real' and self.isVisible() and not self._battery_subscription_running:
             self._battery_status_bridge.start()
@@ -3368,15 +4060,122 @@ class MainWindow(SceneArenaMixin, SensorMixin, MotorMixin, DataCollectionMixin, 
             QTimer.singleShot(0, self._start_battery_status_monitor)
 
 
-    def _start_battery_status_monitor(self):
-        """Launch the real robot's passive battery reader when none is publishing."""
+    def _refresh_battery_mode_button(self):
+        if not hasattr(self, 'btn_battery_mode'):
+            return
+        self.btn_battery_mode.setEnabled(not self._battery_mode_switch_pending)
+        if self._battery_mode_switch_pending:
+            self.btn_battery_mode.setText('切换中')
+            self.btn_battery_mode.setToolTip('正在停止旧电池节点并启动新模式')
+        elif self._battery_bus_mode == 'active':
+            self.btn_battery_mode.setText('active')
+            self.btn_battery_mode.setToolTip('主动读取（仅独立电池总线使用）；点击切换到 controller')
+        elif self._battery_bus_mode == 'passive':
+            self.btn_battery_mode.setText('passive')
+            self.btn_battery_mode.setToolTip('只读监听（不主动读取，空闲时可能没有电量）；点击切换到 active')
+        else:
+            self.btn_battery_mode.setText('controller')
+            self.btn_battery_mode.setToolTip('正常模式：主动读取电量，并与中控/充电器共享总线；点击切换到 passive')
+
+    def _set_battery_bus_mode(self, mode: str, reason: str = ''):
+        if mode == self._battery_bus_mode or self._battery_mode_switch_pending:
+            return
+        if self.runtime_mode != 'real':
+            return
+        self._battery_bus_mode = mode
+        self._battery_last_mode_switch_at = time.monotonic()
+        self._battery_level = None
+        self._battery_power_status = None
+        self._battery_last_reading_at = None
+        self._update_battery_display()
+        self._log(f'电池通信切换为 {mode} 模式' + (f'（{reason}）' if reason else ''))
+        self._restart_battery_monitor()
+
+    def _restart_battery_monitor(self):
+        """Stop any battery reader (owned or orphaned) and relaunch in the current mode."""
+        self._battery_mode_switch_pending = True
+        self._refresh_battery_mode_button()
+        if self._battery_monitor_owned and self._process_running(self._proc_battery):
+            self._stop_battery_status_monitor()
+        try:
+            subprocess.run(
+                ['pkill', '-f', 'openarmx_battery_monitor/auto_pack_overlay.launch.py'],
+                capture_output=True, timeout=3, check=False,
+            )
+            subprocess.run(
+                ['pkill', '-f', 'jd_battery_master_dual_node'],
+                capture_output=True, timeout=3, check=False,
+            )
+        except (OSError, subprocess.SubprocessError):
+            pass
+        self._battery_monitor_owned = False
+        self._proc_battery = None
+        QTimer.singleShot(1500, self._finish_battery_mode_switch)
+
+    def _finish_battery_mode_switch(self):
+        self._battery_mode_switch_pending = False
+        self._refresh_battery_mode_button()
+        self._start_battery_status_monitor(switching=True)
+
+    def _auto_manage_battery_mode(self):
+        """Passive first; fall back to active only when idle and no frames."""
+        if self.runtime_mode != 'real' or not self._battery_monitor_owned:
+            return
+        if self._battery_mode_switch_pending:
+            return
+        now = time.monotonic()
+        if now < self._battery_manual_mode_until:
+            return
+        if now - self._battery_last_mode_switch_at < 20.0:
+            return
+        controller_running = self._process_running(getattr(self, '_proc_bringup', None))
+        status = self._battery_power_status
+        level = self._battery_level
+        if controller_running and self._battery_bus_mode != 'passive':
+            self._set_battery_bus_mode('passive', '整机控制已启动')
+            return
+        # 只在充电或整机控制时强制 passive；是否主动读取由用户按钮决定
+        if self._battery_bus_mode == 'active' and status in (1, 4):
+            self._set_battery_bus_mode('passive', '检测到充电，改为被动监听')
+
+    def _switch_battery_bus_mode(self):
+        if self._battery_mode_switch_pending or self.runtime_mode != 'real':
+            return
+        if self._process_running(self._proc_battery) and not self._battery_monitor_owned:
+            self._log_err('电池节点由其他流程启动，无法从标题栏切换模式')
+            return
+        if not self._battery_monitor_owned and self._real_topic_has_publisher('/battery_state'):
+            self._log_err('检测到外部电池节点，请先停止该节点再切换模式')
+            return
+        order = ('controller', 'passive', 'active')
+        try:
+            index = order.index(self._battery_bus_mode)
+        except ValueError:
+            index = 0
+        next_mode = order[(index + 1) % len(order)]
+        self._battery_manual_mode_until = time.monotonic() + 600.0
+        self._set_battery_bus_mode(next_mode, '手动切换')
+
+    def _on_battery_monitor_process_finished(self, proc):
+        if proc is not self._proc_battery:
+            return
+        self._battery_monitor_owned = False
+        if self._battery_mode_switch_pending:
+            self._battery_mode_switch_pending = False
+            self._refresh_battery_mode_button()
+            QTimer.singleShot(300, lambda: self._start_battery_status_monitor(switching=True))
+
+    def _start_battery_status_monitor(self, *, switching: bool = False):
+        """Launch the real robot's battery reader when none is publishing."""
+        if os.environ.get('MRS_ROBOT_LOCAL_DEV') == '1':
+            return
         if self.runtime_mode != 'real' or not self.isVisible():
             return
         if self._process_running(self._proc_battery):
             return
         if not (Path(_WORKSPACE_DIR) / 'install' / 'setup.bash').is_file():
             return
-        if self._real_topic_has_publisher('/battery_state'):
+        if not switching and self._real_topic_has_publisher('/battery_state'):
             return
         serial_port = self.settings.value(
             BATTERY_SERIAL_PORT_SETTING_KEY, '/dev/ttyACM0', type=str,
@@ -3384,7 +4183,7 @@ class MainWindow(SceneArenaMixin, SensorMixin, MotorMixin, DataCollectionMixin, 
         command = (
             f'{self._local_ros_environment_source()} && '
             'ros2 launch openarmx_battery_monitor auto_pack_overlay.launch.py '
-            'start_rviz:=false bus_mode:=passive '
+            f'start_rviz:=false bus_mode:={self._battery_bus_mode} poll_hz:=2.0 '
             f'serial_port:={shlex.quote(serial_port)} '
             'fix_serial_permission:=false'
         )
@@ -3397,7 +4196,7 @@ class MainWindow(SceneArenaMixin, SensorMixin, MotorMixin, DataCollectionMixin, 
             lambda: self._append_log(bytes(proc.readAllStandardError()).decode(errors='replace'))
         )
         proc.finished.connect(self._on_battery_finished)
-        proc.finished.connect(lambda *_: setattr(self, '_battery_monitor_owned', False))
+        proc.finished.connect(lambda *_: self._on_battery_monitor_process_finished(proc))
         proc.start('setsid', ['--wait', 'bash', '-c', command])
         if not proc.waitForStarted(5000):
             self._log_err('电池监控启动失败，电量暂不可用')
@@ -3417,7 +4216,7 @@ class MainWindow(SceneArenaMixin, SensorMixin, MotorMixin, DataCollectionMixin, 
         self._battery_monitor_owned = False
         pid = proc.processId()
         try:
-            os.killpg(os.getpgid(pid), signal.SIGINT)
+            os.killpg(os.getpgid(pid), signal.SIGTERM)
         except (OSError, ProcessLookupError, PermissionError):
             proc.terminate()
 
@@ -3429,9 +4228,81 @@ class MainWindow(SceneArenaMixin, SensorMixin, MotorMixin, DataCollectionMixin, 
         self._battery_level = level
         self._battery_power_status = status if level is not None else None
         self._battery_last_reading_at = time.monotonic() if level is not None else None
+        if status in (1, 4):
+            self._battery_last_charging_at = time.monotonic()
         self._update_battery_display()
+        self._maybe_warn_low_battery(level)
+
+    def _maybe_warn_low_battery(self, level):
+        """Pop a non-blocking reminder when the robot battery is at or below 10%."""
+        if level is None:
+            return
+        if level <= 10 and not self._low_battery_warned:
+            self._low_battery_warned = True
+            try:
+                self._log_err(f'[电量] 机器人电量仅剩 {level}%，请立即充电。')
+            except Exception:
+                pass
+            dialog = QDialog(self)
+            dialog.setWindowTitle('电量不足')
+            dialog.setWindowModality(Qt.NonModal)
+            dialog.setAttribute(Qt.WA_DeleteOnClose, True)
+            dialog.setAutoFillBackground(True)
+            palette = dialog.palette()
+            palette.setColor(QPalette.Window, QColor('#ffffff'))
+            palette.setColor(QPalette.WindowText, QColor('#1f2937'))
+            dialog.setPalette(palette)
+            layout = QVBoxLayout(dialog)
+            layout.setContentsMargins(24, 20, 24, 16)
+            layout.setSpacing(12)
+            title = QLabel(f'机器人电量仅剩 {level}%！')
+            title.setStyleSheet('color: #c0392b; font-size: 18px; font-weight: 700;')
+            title.setWordWrap(True)
+            body = QLabel(
+                '请立即连接充电器，避免突然断电导致机器人关机、任务中断或数据丢失。'
+            )
+            body.setStyleSheet('color: #1f2937; font-size: 13px;')
+            body.setWordWrap(True)
+            ok_button = QPushButton('知道了')
+            ok_button.setMinimumWidth(96)
+            ok_button.clicked.connect(dialog.accept)
+            button_row = QHBoxLayout()
+            button_row.addStretch(1)
+            button_row.addWidget(ok_button)
+            layout.addWidget(title)
+            layout.addWidget(body)
+            layout.addLayout(button_row)
+            dialog.resize(560, 200)
+            dialog.finished.connect(lambda _=0: setattr(self, '_low_battery_popup', None))
+            self._low_battery_popup = dialog
+            dialog.show()
+            screen = self.screen()
+            if screen is not None:
+                dialog.move(screen.availableGeometry().center() - dialog.rect().center())
+            dialog.raise_()
+            dialog.activateWindow()
+        elif level > 15:
+            self._low_battery_warned = False
 
     def _check_battery_timeout(self):
+        try:
+            self._auto_manage_battery_mode()
+        except Exception:
+            pass
+        try:
+            now = time.monotonic()
+            if (
+                self.runtime_mode == 'real'
+                and self.isVisible()
+                and not self._battery_monitor_owned
+                and not self._process_running(self._proc_battery)
+                and now - self._battery_last_start_attempt > 5.0
+                and not self._real_topic_has_publisher('/battery_state')
+            ):
+                self._battery_last_start_attempt = now
+                self._start_battery_status_monitor()
+        except Exception:
+            pass
         if (self._battery_last_reading_at is not None
                 and time.monotonic() - self._battery_last_reading_at > 5.0):
             self._battery_level = None
@@ -3447,7 +4318,7 @@ class MainWindow(SceneArenaMixin, SensorMixin, MotorMixin, DataCollectionMixin, 
             text_color = '#8b9aab' if self.theme_manager.current_theme == 'day' else '#9eacc0'
             icon_color = text_color
             self.battery_text.setText('--%')
-            self.battery_state_text.setText('无' if self.width() < 1100 else '无数据')
+            self.battery_state_text.setText('无数据')
             self.battery_status.setToolTip('等待 /battery_state 电量数据')
         else:
             is_day = self.theme_manager.current_theme == 'day'
@@ -3459,19 +4330,17 @@ class MainWindow(SceneArenaMixin, SensorMixin, MotorMixin, DataCollectionMixin, 
             )
             self.battery_text.setText(f'{level}%')
             power_label = _battery_power_label(self._battery_power_status)
-            self.battery_state_text.setText(
-                _battery_power_short_label(self._battery_power_status)
-                if self.width() < 1100 else power_label
-            )
+            self.battery_state_text.setText(power_label)
             self.battery_status.setToolTip(f'机器人电量：{level}%；{power_label}（/battery_state）')
-        self.battery_text.setStyleSheet(f'color: {text_color}; font-size: 11px; font-weight: 700;')
+        self.battery_text.setStyleSheet(f'color: {text_color}; font-size: 14px; font-weight: 700;')
         self.battery_state_text.setStyleSheet(
             f'color: {text_color if level is not None else icon_color}; font-size: 10px;'
         )
-        pixmap = QPixmap(23, 15)
+        pixmap = QPixmap(28, 18)
         pixmap.fill(Qt.transparent)
         painter = QPainter(pixmap)
         painter.setRenderHint(QPainter.Antialiasing)
+        painter.scale(28 / 23, 18 / 15)
         pen = QPen(QColor(icon_color))
         pen.setWidthF(1.3)
         painter.setPen(pen)
@@ -3481,6 +4350,127 @@ class MainWindow(SceneArenaMixin, SensorMixin, MotorMixin, DataCollectionMixin, 
             painter.fillRect(3, 4, round(14 * level / 100), 7, QColor(icon_color))
         painter.end()
         self.battery_icon.setPixmap(pixmap)
+
+    # ── 接管外部整机控制 ────────────────────────────────────────
+    def _external_bringup_alive(self) -> bool:
+        pgid = self._external_bringup_pgid
+        if not pgid:
+            return False
+        try:
+            os.killpg(pgid, 0)
+            return True
+        except ProcessLookupError:
+            return False
+        except PermissionError:
+            return True
+
+    def _find_external_bringup(self):
+        """Return the single running bringup process, if the GUI lost it."""
+        try:
+            processes = subprocess.run(
+                ['ps', '-ewwo', 'pid=,args='], capture_output=True,
+                text=True, timeout=3, check=True,
+            ).stdout.splitlines()
+        except (OSError, subprocess.SubprocessError) as exc:
+            self._log_err(f'检查已有整机控制失败：{exc}')
+            return None
+        launches = []
+        for line in processes:
+            line = line.strip()
+            if 'ros2 launch' in line and (
+                'integrated_robot_bringup.launch.py' in line
+                or 'integrated_robot_o6_bringup.launch.py' in line
+            ):
+                launches.append(line)
+        if len(launches) != 1:
+            if len(launches) > 1:
+                self._log_err(f'发现 {len(launches)} 套整机控制，未自动接管')
+            return None
+        match = re.match(r'^(\d+)\s+(.*)$', launches[0])
+        if not match:
+            return None
+        pid = int(match.group(1))
+        try:
+            pgid = os.getpgid(pid)
+        except OSError:
+            return None
+        return {'pid': pid, 'pgid': pgid, 'line': match.group(2)}
+
+    def _adopt_external_bringup_on_start(self):
+        proc = self._proc_bringup
+        if proc is not None and proc.state() != QProcess.NotRunning:
+            return
+        if self._external_bringup_alive():
+            return
+        threading.Thread(target=self._adopt_external_bringup_worker, daemon=True).start()
+
+    def _adopt_external_bringup_worker(self):
+        info = self._find_external_bringup()
+        if info:
+            self._call_ui(lambda: self._adopt_external_bringup(info))
+
+    def _adopt_external_bringup(self, info: dict):
+        self._external_bringup_pid = info['pid']
+        self._external_bringup_pgid = info['pgid']
+        self._log_ok(
+            f'已接管已在运行的整机控制（PID {info["pid"]}）；'
+            '点击“停止整机”会结束该进程'
+        )
+        self.dot_bringup.set_state('running')
+        self.btn_bringup_start.setEnabled(False)
+        self.btn_bringup_stop.setEnabled(True)
+        self._external_bringup_watch.start()
+        self._update_motor_page_lock()
+
+    def _check_external_bringup(self):
+        if not self._external_bringup_pgid:
+            self._external_bringup_watch.stop()
+            return
+        if self._external_bringup_alive():
+            return
+        self._external_bringup_closed()
+
+    def _external_bringup_closed(self):
+        pid = self._external_bringup_pid
+        self._external_bringup_pid = None
+        self._external_bringup_pgid = None
+        self._external_bringup_watch.stop()
+        if pid is not None:
+            self._log(f'整机控制进程已退出（PID {pid}）')
+        proc = self._proc_bringup
+        if proc is None or proc.state() == QProcess.NotRunning:
+            self.dot_bringup.set_state('idle')
+            self.btn_bringup_start.setEnabled(True)
+            self.btn_bringup_stop.setEnabled(False)
+            self._update_motor_page_lock()
+        if self._combined_stop_pending:
+            self._finish_combined_workflow()
+
+    def _stop_external_bringup(self):
+        pgid = self._external_bringup_pgid
+        if not pgid or not self._external_bringup_alive():
+            self._external_bringup_closed()
+            return
+        self._log('正在停止已接管的整机控制...')
+        try:
+            os.killpg(pgid, signal.SIGINT)
+        except (ProcessLookupError, PermissionError, OSError):
+            pass
+        QTimer.singleShot(
+            FORCE_STOP_TIMEOUT_MS,
+            lambda: self._force_kill_external_bringup(pgid),
+        )
+
+    def _force_kill_external_bringup(self, pgid: int):
+        if self._external_bringup_pgid != pgid:
+            return
+        if not self._external_bringup_alive():
+            return
+        self._log('整机控制未响应 SIGINT，强制终止进程组')
+        try:
+            os.killpg(pgid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError, OSError):
+            pass
 
     def _real_runtime_snapshot(self):
         """Inspect OS processes and the live ROS graph, including external launches."""
@@ -3555,8 +4545,16 @@ class MainWindow(SceneArenaMixin, SensorMixin, MotorMixin, DataCollectionMixin, 
             'integrated_vr_teleop.launch.py',
             'wholebody_vr_teleop.launch.py',
         )
-        matches = [line.strip() for line in processes if any(pattern in line for pattern in patterns)]
-        vr_nodes = [node.strip() for node in nodes if 'vr_teleop' in node.lower()]
+        matches = [
+            line.strip() for line in processes
+            if any(pattern in line for pattern in patterns)
+            and 'teleop_params_intervention.yaml' not in line
+        ]
+        vr_nodes = [
+            node.strip() for node in nodes
+            if 'vr_teleop' in node.lower()
+            and 'openarmx_teleop_vr' not in node.lower()
+        ]
         if matches or vr_nodes:
             return '已有真机动作来源，已阻止同时控制机器人：\n' + '\n'.join(
                 matches + [f'ROS 节点 {node}' for node in vr_nodes]
@@ -3580,7 +4578,12 @@ class MainWindow(SceneArenaMixin, SensorMixin, MotorMixin, DataCollectionMixin, 
             processes, nodes, topics = self._real_runtime_snapshot()
         except RuntimeError as exc:
             return str(exc)
-        matches = [line.strip() for line in processes if any(pattern in line for pattern in patterns[kind])]
+        process_patterns = (
+            ('/lib/openflex_tactile_driver/tactile_node',
+             'ros2 launch openflex_tactile_driver tactile.launch.py')
+            if kind == 'tactile' else patterns[kind]
+        )
+        matches = [line.strip() for line in processes if any(pattern in line for pattern in process_patterns)]
         node_matches = [node.strip() for node in nodes if any(pattern in node for pattern in patterns[kind])]
         published = [topic for topic in sensor_topics[kind] if topic in topics and self._real_topic_has_publisher(topic)]
         if matches or node_matches or published:

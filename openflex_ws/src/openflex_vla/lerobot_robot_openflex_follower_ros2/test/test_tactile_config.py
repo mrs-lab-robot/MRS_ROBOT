@@ -9,9 +9,8 @@ def test_load_tactile_config(tmp_path: Path) -> None:
     path = tmp_path / "tactile.yaml"
     path.write_text(
         """
-version: 1
-representation: raw_adc
-dtype: float32
+version: 2
+representation: pyflexitac
 required: true
 max_age_ms: 80
 sensors:
@@ -33,17 +32,18 @@ sensors:
     assert config.max_age_ms == 80
 
 
-def test_tactile_config_rejects_non_raw_representation(tmp_path: Path) -> None:
+def test_tactile_config_rejects_non_pyflexitac_representation(tmp_path: Path) -> None:
     path = tmp_path / "tactile.yaml"
     path.write_text(
         """
+version: 2
 representation: normalized
 sensors:
   finger: {enabled: true, topic: /tactile/finger/frame, rows: 2, cols: 3}
 """,
         encoding="utf-8",
     )
-    with pytest.raises(ValueError, match="raw_adc"):
+    with pytest.raises(ValueError, match="pyflexitac"):
         load_tactile_config(str(path))
 
 

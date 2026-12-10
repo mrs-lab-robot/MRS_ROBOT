@@ -20,6 +20,7 @@ from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
 from sensor_msgs.msg import JointState
 from std_msgs.msg import Bool, Float32, Float64MultiArray, String
+from std_srvs.srv import Trigger
 
 
 class OpenArmXTeleopVRNode(Node):
@@ -293,6 +294,8 @@ class OpenArmXTeleopVRNode(Node):
         self.relative_right_raw_pose = None
         self.relative_left_reference_pose = None
         self.relative_right_reference_pose = None
+        self.manual_left_reference_pose = None
+        self.manual_right_reference_pose = None
         self.relative_left_enabled = False
         self.relative_right_enabled = False
         self.relative_left_pose = None
@@ -474,7 +477,9 @@ class OpenArmXTeleopVRNode(Node):
 
         reference = getattr(self, reference_attr)
         if not was_enabled or reference is None:
-            setattr(self, reference_attr, self._copy_pose(raw_pose))
+            manual_reference = getattr(self, f"manual_{arm}_reference_pose")
+            reference = manual_reference if manual_reference is not None else raw_pose
+            setattr(self, reference_attr, self._copy_pose(reference))
             relative_pose = self._identity_relative_pose(raw_pose.timestamp)
         else:
             relative_pose = self._compute_raw_relative_pose(reference, raw_pose)
@@ -623,6 +628,12 @@ class OpenArmXTeleopVRNode(Node):
             10,
             callback_group=self.cb_group,
         )
+        self.capture_reference_srv = self.create_service(
+            Trigger,
+            'capture_reference',
+            self._capture_reference_callback,
+            callback_group=self.cb_group,
+        )
 
         self.left_cmd_pub = self.create_publisher(
             Float64MultiArray, p("left_cmd_topic").value, 10
@@ -646,6 +657,32 @@ class OpenArmXTeleopVRNode(Node):
                 Float64MultiArray, right_topic, 10
             )
         self.get_logger().info("ROS2 relative teleop interfaces configured")
+
+    def _capture_reference_callback(self, _request, response):
+        now = time.monotonic()
+        with self.pose_mutex:
+            left_pose = self.relative_left_raw_pose
+            right_pose = self.relative_right_raw_pose
+            left_fresh = (
+                left_pose is not None
+                and now - left_pose.timestamp <= self.relative_stream_timeout_sec
+            )
+            right_fresh = (
+                right_pose is not None
+                and now - right_pose.timestamp <= self.relative_stream_timeout_sec
+            )
+            if not left_fresh or not right_fresh:
+                response.success = False
+                response.message = '左右手柄位姿未同时在线，无法标定VR参考位'
+                return response
+            self.manual_left_reference_pose = self._copy_pose(left_pose)
+            self.manual_right_reference_pose = self._copy_pose(right_pose)
+            self.relative_left_reference_pose = self._copy_pose(left_pose)
+            self.relative_right_reference_pose = self._copy_pose(right_pose)
+        response.success = True
+        response.message = '已记录左右手柄当前位姿；不会修改机械臂或灵巧手电机零位'
+        self.get_logger().info(response.message)
+        return response
 
     def _relative_left_pose_callback(self, msg: PoseStamped):
         with self.pose_mutex:
@@ -682,6 +719,8 @@ class OpenArmXTeleopVRNode(Node):
             self.current_mode = None
             self.relative_left_reference_pose = None
             self.relative_right_reference_pose = None
+            self.manual_left_reference_pose = None
+            self.manual_right_reference_pose = None
             self.relative_left_enabled = False
             self.relative_right_enabled = False
             self.left_hold_command = None

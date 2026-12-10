@@ -1,0 +1,34 @@
+{
+  "description": "头部显示两种模式：沉浸模式按原经纬方向显示球面，固定1倍；平面模式在现有工作区头部窗口固定取中央110度透视画面，以16:9平面承载，imageScale仅改变头部窗口宽高。平面窗口沿用工作区定位、固定/跟随及距离控制，无相机IMU稳定。",
+  "imageScale": 0.8,
+  "dome": {
+    "radius": 30,
+    "forwardOffset": 0,
+    "horizontalSpanDeg": 160,
+    "verticalSpanDeg": 120,
+    "yawOffsetDeg": 0,
+    "pitchOffsetDeg": 0,
+    "rollOffsetDeg": 0,
+    "followHeadPosition": true,
+    "widthSegments": 96,
+    "heightSegments": 64
+  },
+  "render": {
+    "frameTimeoutMs": 1500,
+    "renderOrder": 1
+  },
+  "wristPanels": {
+    "sizeScale": 0.25,
+    "rearDistance": 0.04,
+    "topGap": 0.03,
+    "sourceWidth": 480,
+    "sourceHeight": 270
+  },
+  "perspectiveScreen": {
+    "horizontalFovDeg": 110,
+    "aspectWidth": 16,
+    "aspectHeight": 9,
+    "distance": 2.5,
+    "width": 5.0
+  }
+}

@@ -1753,42 +1753,61 @@ void main() {
         }
     }
 
-    const char* HandRotationButtonText(bool rotated, bool left) const {
-        if (left) {
-            return rotated ? (use_chinese_ ? "左手：恢复方向" : "Left: Reset")
-                           : (use_chinese_ ? "左手：旋转180" : "Left: Rotate 180");
+    const char* VideoFlipButtonText(bool horizontal, bool enabled) const {
+        if (horizontal) {
+            return enabled ? (use_chinese_ ? "左右翻转：开" : "Flip H: ON")
+                           : (use_chinese_ ? "左右翻转：关" : "Flip H: OFF");
         }
-        return rotated ? (use_chinese_ ? "右手：恢复方向" : "Right: Reset")
-                       : (use_chinese_ ? "右手：旋转180" : "Right: Rotate 180");
+        return enabled ? (use_chinese_ ? "上下翻转：开" : "Flip V: ON")
+                       : (use_chinese_ ? "上下翻转：关" : "Flip V: OFF");
     }
 
-    void UpdateHandRotationButtonAppearance() {
-        if (left_hand_status_window_ && left_hand_status_rotate_button_id_ >= 0) {
-            left_hand_status_window_->UpdateText(
-                    left_hand_status_rotate_button_id_,
-                    HandRotationButtonText(left_hand_video_rotated_, true));
-        }
-        if (right_hand_status_window_ && right_hand_status_rotate_button_id_ >= 0) {
-            right_hand_status_window_->UpdateText(
-                    right_hand_status_rotate_button_id_,
-                    HandRotationButtonText(right_hand_video_rotated_, false));
-        }
+    void UpdateVideoFlipButtonAppearance() {
+        auto update = [this](const std::shared_ptr<GuiWindow>& window,
+                             const std::shared_ptr<VideoPlane>& plane,
+                             int vertical_button_id, int horizontal_button_id) {
+            if (!window || !plane) {
+                return;
+            }
+            auto update_button = [this, &window](int id, bool horizontal, bool enabled) {
+                if (id < 0) {
+                    return;
+                }
+                window->UpdateText(id, VideoFlipButtonText(horizontal, enabled));
+                window->SetComponentBgColor(id, enabled ? 0.0f : 0.18f,
+                                            enabled ? 0.55f : 0.22f,
+                                            0.28f, 1.0f);
+            };
+            update_button(vertical_button_id, false, plane->IsFlipVertical());
+            update_button(horizontal_button_id, true, plane->IsFlipHorizontal());
+        };
+        update(video_control_window_, video_plane_,
+               head_video_flip_vertical_button_id_, head_video_flip_horizontal_button_id_);
+        update(left_hand_status_window_, left_hand_video_plane_,
+               left_hand_flip_vertical_button_id_, left_hand_flip_horizontal_button_id_);
+        update(right_hand_status_window_, right_hand_video_plane_,
+               right_hand_flip_vertical_button_id_, right_hand_flip_horizontal_button_id_);
     }
 
-    void ToggleLeftHandVideoRotation() {
-        left_hand_video_rotated_ = !left_hand_video_rotated_;
-        if (left_hand_video_renderer_) {
-            left_hand_video_renderer_->SetRotate180(left_hand_video_rotated_);
+    void AddVideoFlipButtons(const std::shared_ptr<GuiWindow>& window,
+                             VideoPlane* plane,
+                             int& vertical_button_id, int& horizontal_button_id,
+                             int x, int y, int button_width) {
+        vertical_button_id = window->AddButton(
+                VideoFlipButtonText(false, plane->IsFlipVertical()), x, y, [this, plane]() {
+                    plane->SetFlipVertical(!plane->IsFlipVertical());
+                    UpdateVideoFlipButtonAppearance();
+                });
+        horizontal_button_id = window->AddButton(
+                VideoFlipButtonText(true, plane->IsFlipHorizontal()),
+                x + button_width + 10, y, [this, plane]() {
+                    plane->SetFlipHorizontal(!plane->IsFlipHorizontal());
+                    UpdateVideoFlipButtonAppearance();
+                });
+        for (int id : {vertical_button_id, horizontal_button_id}) {
+            window->SetComponentSize(id, button_width, 52);
+            window->SetComponentTextSize(id, 22);
         }
-        UpdateHandRotationButtonAppearance();
-    }
-
-    void ToggleRightHandVideoRotation() {
-        right_hand_video_rotated_ = !right_hand_video_rotated_;
-        if (right_hand_video_renderer_) {
-            right_hand_video_renderer_->SetRotate180(right_hand_video_rotated_);
-        }
-        UpdateHandRotationButtonAppearance();
     }
 
     bool ShouldShowHand2DStatusWindows() const {
@@ -2231,22 +2250,17 @@ void main() {
     }
 
     std::shared_ptr<GuiWindow> CreateHandVideoStatusWindow(
-            int& rotate_button_id, bool left) {
+            VideoPlane* plane, int& vertical_button_id, int& horizontal_button_id) {
         GuiWindow::Builder builder;
-        auto window = builder.SetSize(240, 78)
+        auto window = builder.SetSize(520, 78)
                 .SetBgColor(0.05f, 0.07f, 0.09f, 0.94f)
                 .SetText("")
                 .SetFontSize(18)
                 .SetTextColor(0.86f, 0.92f, 1.0f, 1.0f)
                 .NoScrollbar()
                 .Build();
-        std::function<void()> rotate_callback =
-                left ? std::function<void()>([this]() { ToggleLeftHandVideoRotation(); })
-                     : std::function<void()>([this]() { ToggleRightHandVideoRotation(); });
-        rotate_button_id = window->AddButton(
-                HandRotationButtonText(false, left), 10, 10, rotate_callback);
-        window->SetComponentSize(rotate_button_id, 220, 58);
-        window->SetComponentTextSize(rotate_button_id, 18);
+        AddVideoFlipButtons(window, plane, vertical_button_id, horizontal_button_id,
+                            10, 10, 245);
         window->SetRendered(false);
         return window;
     }
@@ -2310,9 +2324,11 @@ void main() {
         gui_scene.AddObject(right_hand_video_plane_);
 
         left_hand_status_window_ = CreateHandVideoStatusWindow(
-                left_hand_status_rotate_button_id_, true);
+                left_hand_video_plane_.get(),
+                left_hand_flip_vertical_button_id_, left_hand_flip_horizontal_button_id_);
         right_hand_status_window_ = CreateHandVideoStatusWindow(
-                right_hand_status_rotate_button_id_, false);
+                right_hand_video_plane_.get(),
+                right_hand_flip_vertical_button_id_, right_hand_flip_horizontal_button_id_);
         left_hand_status_plane_ = AttachHandVideoStatusWindow(
                 left_hand_video_plane_, left_hand_status_window_);
         right_hand_status_plane_ = AttachHandVideoStatusWindow(
@@ -2321,7 +2337,7 @@ void main() {
         PLOGI("Video plane created with stereo mode: %s", enable_stereo_ ? "enabled" : "disabled");
 
         GuiWindow::Builder builder;
-        video_control_window_ = builder.SetSize(960, 140)
+        video_control_window_ = builder.SetSize(960, 200)
                 .SetBgColor(0.06f, 0.08f, 0.11f, 0.94f)
                 .SetText("")
                 .SetFontSize(18)
@@ -2334,7 +2350,7 @@ void main() {
         video_control_window_->SetComponentTextColor(video_title_text_id_, 0.95f, 0.98f, 1.0f, 1.0f);
 
         video_status_text_id_ = video_control_window_->AddText(
-                use_chinese_ ? "视频：等待发送端" : "Video: waiting for sender", 24, 70);
+                use_chinese_ ? "视频：等待发送端" : "Video: waiting for sender", 24, 150);
         video_control_window_->SetComponentTextSize(video_status_text_id_, 20);
         video_control_window_->SetComponentTextColor(video_status_text_id_, 1.0f, 0.7f, 0.2f, 1.0f);
 
@@ -2369,9 +2385,13 @@ void main() {
         video_control_window_->SetComponentBgColor(close_button_id, 0.55f, 0.14f, 0.14f, 1.0f);
         video_control_window_->SetComponentTextColor(close_button_id, 1.0f, 0.94f, 0.94f, 1.0f);
 
+        AddVideoFlipButtons(video_control_window_, video_plane_.get(),
+                            head_video_flip_vertical_button_id_, head_video_flip_horizontal_button_id_,
+                            24, 88, 220);
+
         XrPosef header_pose = {{0.0f, 0.0f, 0.0f, 1.0f},
-                               {0.0f, kMainVideoPanelHeight * 0.5f + 0.12f, 0.02f}};
-        XrVector3f header_scale = {kMainVideoPanelWidth, 0.20f, 1.0f};
+                               {0.0f, kMainVideoPanelHeight * 0.5f + 0.16f, 0.02f}};
+        XrVector3f header_scale = {kMainVideoPanelWidth, 0.28f, 1.0f};
         auto video_header_plane = std::make_shared<GuiPlane>(header_pose, header_scale, video_control_window_);
         video_header_plane->SetRenderDepthable(false);
         video_plane_->AddChild(video_header_plane);
@@ -2379,6 +2399,7 @@ void main() {
         AddFullscreenVideoExitButton();
         UpdateVideoFollowButtonAppearance();
         UpdateHandVideoButtonAppearance();
+        UpdateVideoFlipButtonAppearance();
     }
 
     void AddFullscreenVideoExitButton() {
@@ -2828,6 +2849,7 @@ void main() {
             UpdateVideoFollowButtonAppearance();
             UpdateVideoStatusText(CurrentVideoStats());
         }
+        UpdateVideoFlipButtonAppearance();
         if (fullscreen_video_exit_window_ && fullscreen_video_exit_button_id_ >= 0) {
             fullscreen_video_exit_window_->UpdateText(fullscreen_video_exit_button_id_, FullscreenVideoExitButtonText());
         }
@@ -4000,8 +4022,12 @@ private:
     int video_status_text_id_ = -1;                    ///< 视频栏状态文字 ID
     int left_hand_video_button_id_ = -1;                ///< 左手视频显示按钮 ID
     int right_hand_video_button_id_ = -1;               ///< 右手视频显示按钮 ID
-    int left_hand_status_rotate_button_id_ = -1;
-    int right_hand_status_rotate_button_id_ = -1;
+    int head_video_flip_vertical_button_id_ = -1;
+    int head_video_flip_horizontal_button_id_ = -1;
+    int left_hand_flip_vertical_button_id_ = -1;
+    int left_hand_flip_horizontal_button_id_ = -1;
+    int right_hand_flip_vertical_button_id_ = -1;
+    int right_hand_flip_horizontal_button_id_ = -1;
     int video_follow_button_id_ = -1;                  ///< 视频跟随按钮 ID
     int fullscreen_video_exit_button_id_ = -1;         ///< 3D 全屏视频退出按钮 ID
     float chassis_linear_speed_setting_ = 0.3f;        ///< 底盘平移速度上限 (m/s)
@@ -4036,8 +4062,6 @@ private:
     bool hand_video_enabled_ = false;
     bool left_hand_video_enabled_ = false;
     bool right_hand_video_enabled_ = false;
-    bool left_hand_video_rotated_ = false;
-    bool right_hand_video_rotated_ = false;
     bool pending_hand_video_start_ = false;
     bool pending_hand_video_stop_ = false;
     VideoStreamClient video_stream_client_;                 ///< PC 视频流客户端（已弃用，保留兼容）

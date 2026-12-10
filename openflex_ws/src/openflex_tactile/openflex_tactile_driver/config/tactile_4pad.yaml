@@ -1,66 +1,68 @@
+# PyFlexiTac: AA55 + 384 uint8 samples; MUX 0-11; 1 Mbps validated on deployed CH340 boards.
 publish_rate_hz: 30.0
 diagnostics_rate_hz: 1.0
-
-# The four boards are assigned by USB hub port so ttyUSB enumeration order is
-# irrelevant. Install each board at the matching physical position below.
 sensors:
   l_l_inner:
     enabled: true
     port: /dev/serial/by-path/pci-0000:c6:00.3-usb-0:4.1:1.0-port0
     topic: /tactile/l_l_inner/frame
     frame_id: tactile_l_l_inner
-    rows: 16
+    rows: 12
     cols: 32
-    baud: 2000000
-    sample_bytes: 2
-    sequence_bytes: 2
+    baud: 1000000
     init_frames: 30
+    warmup_frames: 100
+    calibration_timeout_s: 10.0
+    baseline_stability_adc: 3.0
     threshold: 25.0
-    max_signal: 100.0
-    read_timeout_s: 3.0
+    read_timeout_s: 5.0
     reconnect_interval_s: 2.0
+    noise_scale: 30.0
   l_r_inner:
     enabled: true
     port: /dev/serial/by-path/pci-0000:c6:00.3-usb-0:4.2:1.0-port0
     topic: /tactile/l_r_inner/frame
     frame_id: tactile_l_r_inner
-    rows: 16
+    rows: 12
     cols: 32
-    baud: 2000000
-    sample_bytes: 2
-    sequence_bytes: 2
+    baud: 1000000
     init_frames: 30
+    warmup_frames: 100
+    calibration_timeout_s: 10.0
+    baseline_stability_adc: 3.0
     threshold: 25.0
-    max_signal: 100.0
-    read_timeout_s: 3.0
+    read_timeout_s: 5.0
     reconnect_interval_s: 2.0
+    noise_scale: 30.0
   r_l_inner:
     enabled: true
     port: /dev/serial/by-path/pci-0000:c6:00.3-usb-0:4.3:1.0-port0
     topic: /tactile/r_l_inner/frame
     frame_id: tactile_r_l_inner
-    rows: 16
+    rows: 12
     cols: 32
-    baud: 2000000
-    sample_bytes: 2
-    sequence_bytes: 2
+    baud: 1000000
     init_frames: 30
+    warmup_frames: 100
+    calibration_timeout_s: 10.0
+    baseline_stability_adc: 3.0
     threshold: 25.0
-    max_signal: 100.0
-    read_timeout_s: 3.0
+    read_timeout_s: 5.0
     reconnect_interval_s: 2.0
+    noise_scale: 30.0
   r_r_inner:
     enabled: true
     port: /dev/serial/by-path/pci-0000:c6:00.3-usb-0:4.4:1.0-port0
     topic: /tactile/r_r_inner/frame
     frame_id: tactile_r_r_inner
-    rows: 16
+    rows: 12
     cols: 32
-    baud: 2000000
-    sample_bytes: 2
-    sequence_bytes: 2
+    baud: 1000000
     init_frames: 30
+    warmup_frames: 100
+    calibration_timeout_s: 10.0
+    baseline_stability_adc: 3.0
     threshold: 25.0
-    max_signal: 100.0
-    read_timeout_s: 3.0
+    read_timeout_s: 5.0
     reconnect_interval_s: 2.0
+    noise_scale: 30.0

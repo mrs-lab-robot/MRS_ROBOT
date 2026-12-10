@@ -35,6 +35,7 @@ show_usage() {
   delete-episodes     复制数据集并删除指定的episode
   split               按比例或episode列表分割数据集（生成多个子数据集）
   merge               合并多个数据集为一个新数据集
+  verify              只读复核编辑结果（全部视频 RGB、Arrow、统计和追溯归档）
   remove-feature      移除数据集中的指定特征（生成副本或就地修改）
   info                显示数据集统计信息（原始功能）
 
@@ -175,7 +176,8 @@ show_usage() {
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
 💡 提示:
-  - 所有修改操作（modify-task, delete-episodes）都会创建新数据集，原数据集保持不变
+  - modify-task、delete-episodes、split、merge 都先校验再发布新数据集，拒绝覆盖已有目录
+  - 复核示例: lerobot-edit-dataset.sh verify --root <数据集父目录> --repo_ids '["输出数据集"]'
   - LeRobot 原生命令临时生成的 <数据集>_old 备份会在成功后自动清理
   - 如需保留 _old 备份，可设置 OPENFLEX_KEEP_OLD_DATASET_BACKUP=1
   - 使用 list-episodes 查看episode详情后，再决定删除哪些
@@ -546,282 +548,23 @@ print("=" * 90)
 PYTHON_SCRIPT
 }
 
-# 命令: modify-task
-cmd_modify_task() {
-    local root=""
-    local repo_id=""
-    local new_repo_id=""
-    local new_task=""
-
-    while [[ $# -gt 0 ]]; do
-        case "$1" in
-            --root) root="$2"; shift 2 ;;
-            --repo_id) repo_id="$2"; shift 2 ;;
-            --new_repo_id) new_repo_id="$2"; shift 2 ;;
-            --new_task) new_task="$2"; shift 2 ;;
-            *) error "未知参数: $1" ;;
-        esac
-    done
-
-    [[ -z "$root" ]] && error "缺少 --root 参数"
-    [[ -z "$repo_id" ]] && error "缺少 --repo_id 参数"
-    [[ -z "$new_repo_id" ]] && error "缺少 --new_repo_id 参数"
-    [[ -z "$new_task" ]] && error "缺少 --new_task 参数"
-
-    local source_path
-    source_path="$(validate_dataset "$root" "$repo_id")"
-    local target_path="${root}/${new_repo_id}"
-
-    if [[ -d "$target_path" ]]; then
-        error "目标数据集已存在: $target_path\n请使用不同的 --new_repo_id 或删除现有数据集"
-    fi
-
-    echo "=========================================="
-    echo "复制数据集并修改任务名称"
-    echo "=========================================="
-    echo "源数据集: $source_path"
-    echo "目标数据集: $target_path"
-    echo "新任务名称: $new_task"
-    echo "=========================================="
-    echo ""
-
-    info "[1/3] 复制数据集..."
-    cp -r "$source_path" "$target_path"
-    success "数据集复制完成"
-    echo ""
-
-    info "[2/3] 修改任务名称..."
-    call_lerobot_edit_dataset \
-        --root "$root" \
-        --repo_id "$new_repo_id" \
-        --operation.type=modify_tasks \
-        --operation.new_task="$new_task"
-    success "任务名称修改完成"
-    echo ""
-
-    info "[3/3] 验证结果..."
-    echo ""
-    cmd_show_tasks --root "$root" --repo_id "$new_repo_id"
-    echo ""
-    success "完成！新数据集已创建: $new_repo_id"
-    info "原数据集保持不变: $repo_id"
+# 四项编辑操作使用事务式 Arrow 编辑器，校验完成才发布正式目录。
+call_openflex_safe_edit() {
+    export PYTHONPATH="${OPENFLEX_VLA_SRC}/lerobot_robot_openflex_follower_ros2:${OPENFLEX_VLA_SRC}/lerobot_teleoperator_openflex_leader_ros2:${OPENFLEX_VLA_SRC}/openarmx_lerobot:${PYTHONPATH:-}"
+    "$LEROBOT_PYTHON" "${SCRIPT_DIR}/openflex_edit_dataset.py" "$@"
 }
 
-# 命令: delete-episodes
-cmd_delete_episodes() {
-    local root=""
-    local repo_id=""
-    local new_repo_id=""
-    local episode_indices=""
+cmd_modify_task() { call_openflex_safe_edit modify-task "$@"; }
+cmd_delete_episodes() { call_openflex_safe_edit delete-episodes "$@"; }
+cmd_split() { call_openflex_safe_edit split "$@"; }
+cmd_merge() { call_openflex_safe_edit merge "$@"; }
 
-    while [[ $# -gt 0 ]]; do
-        case "$1" in
-            --root) root="$2"; shift 2 ;;
-            --repo_id) repo_id="$2"; shift 2 ;;
-            --new_repo_id) new_repo_id="$2"; shift 2 ;;
-            --episode_indices) episode_indices="$2"; shift 2 ;;
-            *) error "未知参数: $1" ;;
-        esac
-    done
-
-    [[ -z "$root" ]] && error "缺少 --root 参数"
-    [[ -z "$repo_id" ]] && error "缺少 --repo_id 参数"
-    [[ -z "$new_repo_id" ]] && error "缺少 --new_repo_id 参数"
-    [[ -z "$episode_indices" ]] && error "缺少 --episode_indices 参数"
-
-    local source_path
-    source_path="$(validate_dataset "$root" "$repo_id")"
-    local target_path="${root}/${new_repo_id}"
-
-    if [[ -d "$target_path" ]]; then
-        error "目标数据集已存在: $target_path\n请使用不同的 --new_repo_id 或删除现有数据集"
-    fi
-
-    echo "=========================================="
-    echo "复制数据集并删除指定episode"
-    echo "=========================================="
-    echo "源数据集: $source_path"
-    echo "目标数据集: $target_path"
-    echo "要删除的episode: $episode_indices"
-    echo "=========================================="
-    echo ""
-
-    info "[1/4] 源数据集信息:"
-    call_lerobot_edit_dataset --root "$root" --repo_id "$repo_id" --operation.type=info
-    echo ""
-
-    info "[2/4] 复制数据集..."
-    cp -r "$source_path" "$target_path"
-    success "数据集复制完成"
-    echo ""
-
-    info "[3/4] 删除指定episode..."
-    call_lerobot_edit_dataset \
-        --root "$root" \
-        --repo_id "$new_repo_id" \
-        --operation.type=delete_episodes \
-        --operation.episode_indices="$episode_indices"
-    success "Episode删除完成"
-    echo ""
-
-    info "[4/4] 验证结果（新数据集信息）:"
-    call_lerobot_edit_dataset --root "$root" --repo_id "$new_repo_id" --operation.type=info
-    echo ""
-    success "完成！新数据集已创建: $new_repo_id"
-    info "原数据集保持不变: $repo_id"
-}
-
-# 校验JSON格式（使用python）
+# 原生 remove-feature 操作仍使用此 JSON 格式校验。
 validate_json() {
     local json_str="$1"
     local field_name="$2"
     "$LEROBOT_PYTHON" -c "import json,sys; json.loads(sys.argv[1])" "$json_str" 2>/dev/null \
         || error "${field_name} 不是合法的JSON: ${json_str}"
-}
-
-# 命令: split
-cmd_split() {
-    local root=""
-    local repo_id=""
-    local splits=""
-
-    while [[ $# -gt 0 ]]; do
-        case "$1" in
-            --root) root="$2"; shift 2 ;;
-            --repo_id) repo_id="$2"; shift 2 ;;
-            --splits|--operation.splits) splits="$2"; shift 2 ;;
-            --splits=*) splits="${1#--splits=}"; shift ;;
-            --operation.splits=*) splits="${1#--operation.splits=}"; shift ;;
-            *) error "未知参数: $1" ;;
-        esac
-    done
-
-    [[ -z "$root" ]] && error "缺少 --root 参数"
-    [[ -z "$repo_id" ]] && error "缺少 --repo_id 参数"
-    [[ -z "$splits" ]] && error "缺少 --splits 参数（如 '{\"train\": 0.8, \"val\": 0.2}'）"
-
-    local source_path
-    source_path="$(validate_dataset "$root" "$repo_id")"
-    validate_json "$splits" "--splits"
-
-    # 解析split名称并校验输出是否已存在
-    local split_names
-    split_names=$("$LEROBOT_PYTHON" -c "import json,sys; print(' '.join(json.loads(sys.argv[1]).keys()))" "$splits")
-    for name in $split_names; do
-        local out="${root}/${repo_id}_${name}"
-        [[ -e "$out" ]] && error "输出数据集已存在: $out\n请先删除或更换split名称"
-    done
-
-    echo "=========================================="
-    echo "分割数据集"
-    echo "=========================================="
-    echo "源数据集: $source_path"
-    echo "分割配置: $splits"
-    echo "输出位置: ${root}/${repo_id}_<split名>"
-    echo "=========================================="
-    echo ""
-
-    info "[1/2] 执行分割..."
-    call_lerobot_edit_dataset \
-        --root "$root" \
-        --repo_id "$repo_id" \
-        --operation.type=split \
-        --operation.splits="$splits"
-    echo ""
-
-    info "[2/2] 验证结果..."
-    for name in $split_names; do
-        echo ""
-        echo "--- 子数据集: ${repo_id}_${name} ---"
-        call_lerobot_edit_dataset --root "$root" --repo_id "${repo_id}_${name}" --operation.type=info
-    done
-    echo ""
-    success "完成！分割数据集已创建"
-    info "原数据集保持不变: $repo_id"
-}
-
-# 命令: merge
-cmd_merge() {
-    local root=""
-    local new_repo_id=""
-    local repo_ids=""
-
-    while [[ $# -gt 0 ]]; do
-        case "$1" in
-            --root) root="$2"; shift 2 ;;
-            --new_repo_id|--repo_id) new_repo_id="$2"; shift 2 ;;
-            --repo_ids|--operation.repo_ids) repo_ids="$2"; shift 2 ;;
-            --repo_ids=*) repo_ids="${1#--repo_ids=}"; shift ;;
-            --operation.repo_ids=*) repo_ids="${1#--operation.repo_ids=}"; shift ;;
-            *) error "未知参数: $1" ;;
-        esac
-    done
-
-    [[ -z "$root" ]] && error "缺少 --root 参数"
-    [[ -z "$new_repo_id" ]] && error "缺少 --new_repo_id 参数（合并后的数据集名称）"
-    [[ -z "$repo_ids" ]] && error "缺少 --repo_ids 参数（如 '[\"ds_a\", \"ds_b\"]'）"
-
-    validate_json "$repo_ids" "--repo_ids"
-
-    # 校验每个输入数据集都存在
-    local input_list
-    input_list=$("$LEROBOT_PYTHON" -c "import json,sys; print('\n'.join(json.loads(sys.argv[1])))" "$repo_ids")
-    local count=0
-    while IFS= read -r rid; do
-        [[ -z "$rid" ]] && continue
-        validate_dataset "$root" "$rid" > /dev/null
-        count=$((count + 1))
-    done <<< "$input_list"
-    [[ "$count" -lt 2 ]] && warning "只提供了 ${count} 个输入数据集，合并通常需要至少2个"
-
-    local target_path="${root}/${new_repo_id}"
-    if [[ -e "$target_path" ]]; then
-        error "目标数据集已存在: $target_path\n请使用不同的 --new_repo_id 或删除现有数据集"
-    fi
-
-    echo "=========================================="
-    echo "合并数据集"
-    echo "=========================================="
-    echo "输入数据集 (${count}个):"
-    while IFS= read -r rid; do
-        [[ -z "$rid" ]] && continue
-        echo "  - ${root}/${rid}"
-    done <<< "$input_list"
-    echo "输出数据集: $target_path"
-    echo "=========================================="
-    echo ""
-
-    info "[1/2] 执行合并..."
-    # 注意: lerobot CLI 的 handle_merge 把同一个 --root 传给所有输入数据集，
-    # 而 LeRobotDataset(repo_id, root=X) 将 X 直接用作数据集目录（非父目录），
-    # 导致所有输入均尝试加载同一个路径并失败，随后触发 huggingface.co 网络请求。
-    # 绕过 CLI，直接调用 Python API，为每个输入数据集传入正确的独立目录。
-    export PYTHONPATH="${OPENFLEX_VLA_SRC}/lerobot_robot_openflex_follower_ros2:${OPENFLEX_VLA_SRC}/lerobot_teleoperator_openflex_leader_ros2:${OPENFLEX_VLA_SRC}/openarmx_lerobot:${PYTHONPATH:-}"
-    "$LEROBOT_PYTHON" - "$root" "$new_repo_id" "$repo_ids" << 'PYTHON_SCRIPT'
-import json, logging, sys
-from pathlib import Path
-logging.basicConfig(level=logging.INFO, format="INFO %(asctime)s %(filename)s:%(lineno)d %(message)s",
-                    datefmt="%Y-%m-%d %H:%M:%S")
-from lerobot.datasets.lerobot_dataset import LeRobotDataset
-from lerobot.datasets.dataset_tools import merge_datasets
-
-root = Path(sys.argv[1])
-new_repo_id = sys.argv[2]
-repo_ids = json.loads(sys.argv[3])
-
-# 每个数据集用自己的目录作为 root，避免 handle_merge 的 shared-root 问题
-datasets = [LeRobotDataset(rid, root=root / rid) for rid in repo_ids]
-output_dir = root / new_repo_id
-merged = merge_datasets(datasets, output_repo_id=new_repo_id, output_dir=output_dir)
-logging.info(f"合并完成: episodes={merged.meta.total_episodes}, frames={merged.meta.total_frames}")
-PYTHON_SCRIPT
-    echo ""
-
-    info "[2/2] 验证结果（合并后数据集信息）:"
-    call_lerobot_edit_dataset --root "$root" --repo_id "$new_repo_id" --operation.type=info
-    echo ""
-    success "完成！合并数据集已创建: $new_repo_id"
-    info "所有源数据集保持不变"
 }
 
 # 命令: remove-feature
@@ -1031,6 +774,9 @@ main() {
             ;;
         merge)
             cmd_merge "$@"
+            ;;
+        verify)
+            call_openflex_safe_edit verify "$@"
             ;;
         remove-feature)
             cmd_remove_feature "$@"

@@ -7,6 +7,8 @@ adapter local avoids modifying the external LeRobot checkout.
 
 from __future__ import annotations
 
+import json
+from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -27,8 +29,9 @@ def add_tactile_dataset_features(
             raise ValueError(f"Invalid tactile dataset key: {key}")
         normalized = dict(feature)
         shape = tuple(normalized.get("shape", ()))
-        if normalized.get("dtype") != "float32" or len(shape) != 2:
-            raise ValueError(f"Tactile feature {key} must be a float32 matrix")
+        expected_dtype = "uint8" if key.endswith(".raw") else "float32" if key.endswith(".normalized") else None
+        if expected_dtype is None or normalized.get("dtype") != expected_dtype or len(shape) != 2:
+            raise ValueError(f"Tactile feature {key} must be a raw uint8 or normalized float32 matrix")
         normalized["shape"] = shape
         normalized.setdefault("names", ["row", "column"])
         if key in result and result[key] != normalized:
@@ -49,7 +52,7 @@ def build_tactile_dataset_frame(
             continue
         if key not in observation:
             raise ValueError(f"Missing 柔电触觉 observation: {key}")
-        value = np.asarray(observation[key], dtype=np.float32)
+        value = np.asarray(observation[key], dtype=np.dtype(feature["dtype"]))
         expected_shape = tuple(feature["shape"])
         if value.shape != expected_shape:
             raise ValueError(
@@ -63,12 +66,28 @@ def tactile_metadata(tactile_features: dict[str, dict[str, Any]] | None) -> dict
     """Return compact metadata suitable for logs and future dataset manifests."""
 
     return {
-        "representation": "raw_adc",
-        "dtype": "float32",
-        "sensors": {
+        "representation": "pyflexitac",
+        "fields": {
             key.removeprefix(TACTILE_PREFIX): {
                 "shape": list(feature["shape"]),
+                "dtype": feature["dtype"],
             }
             for key, feature in (tactile_features or {}).items()
         },
     }
+
+
+def save_tactile_metadata(root, features, orientations, *, resume: bool) -> None:
+    """Check direction before resume; never replace an old dataset's unknown direction."""
+    path = Path(root) / "meta" / "tactile.json"
+    metadata = tactile_metadata(features)
+    metadata["orientation"] = orientations
+    metadata["matrix_axes"] = {"row": "down", "column": "right"}
+    if resume:
+        if not path.is_file():
+            raise ValueError("原数据集缺少触觉方向元数据，不能安全续录")
+        previous = json.loads(path.read_text(encoding="utf-8"))
+        if previous != metadata:
+            raise ValueError("触觉方向、字段或矩阵定义与原数据集不一致，拒绝续录")
+    else:
+        path.write_text(json.dumps(metadata, ensure_ascii=False, indent=2), encoding="utf-8")

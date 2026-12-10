@@ -11,8 +11,8 @@ namespace PVRSampleFW {
         void SetTextureId(uint32_t texture_id);
         void SetStereoMode(bool enabled);
         bool IsStereoMode() const;
-        void SetRotate180(bool enabled);
-        bool IsRotate180() const;
+        void SetFlipVertical(bool enabled);
+        bool IsFlipVertical() const;
         void SetFlipHorizontal(bool enabled);
         bool IsFlipHorizontal() const;
         uint32_t GetColorTexId() const override;
@@ -24,7 +24,7 @@ namespace PVRSampleFW {
 
         uint32_t texture_id_{0};
         bool stereo_mode_{false};
-        bool rotate_180_{false};
+        bool flip_vertical_{false};
         bool flip_horizontal_{false};
     };
 }  // namespace PVRSampleFW

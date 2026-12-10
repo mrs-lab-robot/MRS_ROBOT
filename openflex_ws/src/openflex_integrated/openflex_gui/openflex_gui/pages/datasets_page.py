@@ -21,6 +21,29 @@ from ..main_window import (
     os
 )
 from ..machine_selector import populate_machine_combo, selected_machine_profile
+from ..dataset_management import build_edit_card
+
+
+_DATASET_MANAGEMENT_BUTTON_STYLE = """
+    QPushButton {
+        background: #e5e7eb;
+        color: #475569;
+        border: 1px solid #cbd5e1;
+    }
+    QPushButton:hover { background: #d1d5db; }
+    QPushButton:disabled {
+        background: #e5e7eb;
+        color: #94a3b8;
+        border-color: #cbd5e1;
+    }
+    QPushButton[datasetManagementRunning="true"],
+    QPushButton[datasetManagementRunning="true"]:hover,
+    QPushButton[datasetManagementRunning="true"]:disabled {
+        background: #1e5bd3;
+        color: #ffffff;
+        border-color: #1e5bd3;
+    }
+"""
 
 
 def build(self) -> QWidget:
@@ -61,7 +84,8 @@ def build(self) -> QWidget:
         self.dataset_machine_combo,
         self.simulation_profile_store,
         roles=('simulation',),
-        default_id='workstation-6000ada',
+        include_ids=('local',),
+        default_id='local' if self.runtime_mode == 'real' else 'workstation-6000ada',
     )
     initial_machine = selected_machine_profile(
         self.dataset_machine_combo, self.simulation_profile_store
@@ -152,63 +176,29 @@ def build(self) -> QWidget:
         '该功能开发中。'
     ))
     redirect_button = self._button('数据扩增（开发中）', 'secondary')
-    redirect_button.setObjectName('datasetRedirectButton')
     redirect_button.setEnabled(False)
-    redirect_button.setToolTip(
-        '只有带 mimic_annotation/ 标注的集可扩增；扫描后这里会显示标注情况。'
-    )
-    self.dataset_redirect_button = redirect_button
     redirect_layout.addWidget(redirect_button)
     redirect_layout.addStretch(1)
     conversion_row.addWidget(redirect_card, 1)
-    root_layout.addLayout(conversion_row)
+    self.dataset_conversion_panel = QWidget()
+    self.dataset_conversion_panel.setObjectName('datasetConversionPanel')
+    self.dataset_conversion_panel.setLayout(conversion_row)
+    self.dataset_conversion_panel.setVisible(self.runtime_mode == 'sim')
+    root_layout.addWidget(self.dataset_conversion_panel)
 
+    self.dataset_management_buttons = {}
     view_card = QGroupBox('查看')
     view_layout = QHBoxLayout(view_card)
     for text, command in (('查看信息', 'info'), ('查看任务', 'show-tasks'), ('列出 Episodes', 'list-episodes')):
         button = self._button(text, 'secondary')
+        button.setProperty('datasetManagementRunning', False)
+        button.setStyleSheet(_DATASET_MANAGEMENT_BUTTON_STYLE)
+        self.dataset_management_buttons[command] = button
         button.clicked.connect(lambda _checked=False, cmd=command: self._run_dataset_management(cmd))
         view_layout.addWidget(button)
     root_layout.addWidget(view_card)
 
-    edit_card = QGroupBox('编辑与整理（均输出到新数据集）')
-    edit_layout = QGridLayout(edit_card)
-    edit_layout.setHorizontalSpacing(10)
-    edit_layout.setVerticalSpacing(8)
-    edit_layout.addWidget(QLabel('新数据集名称'), 0, 0)
-    self.edit_manage_new_repo = QLineEdit()
-    self.edit_manage_new_repo.setPlaceholderText('modify/delete 使用')
-    edit_layout.addWidget(self.edit_manage_new_repo, 0, 1, 1, 3)
-    edit_layout.addWidget(QLabel('新任务描述'), 1, 0)
-    self.edit_manage_task = QLineEdit()
-    self.edit_manage_task.setPlaceholderText('修改任务时填写')
-    edit_layout.addWidget(self.edit_manage_task, 1, 1, 1, 3)
-    edit_layout.addWidget(QLabel('删除 Episodes'), 2, 0)
-    self.edit_manage_episodes = QLineEdit()
-    self.edit_manage_episodes.setPlaceholderText('例如 0,5,10 或 0-9')
-    edit_layout.addWidget(self.edit_manage_episodes, 2, 1, 1, 3)
-    edit_layout.addWidget(QLabel('分割配置 JSON'), 3, 0)
-    self.edit_manage_splits = QLineEdit('{"train": 0.8, "val": 0.2}')
-    self.edit_manage_splits.setToolTip('也支持按 episode：{"train": [0,1], "val": [2]}')
-    edit_layout.addWidget(self.edit_manage_splits, 3, 1, 1, 3)
-    edit_layout.addWidget(QLabel('合并输出名称'), 4, 0)
-    self.edit_manage_merge_repo = QLineEdit()
-    edit_layout.addWidget(self.edit_manage_merge_repo, 4, 1)
-    edit_layout.addWidget(QLabel('输入数据集'), 4, 2)
-    self.edit_manage_merge_inputs = QLineEdit()
-    self.edit_manage_merge_inputs.setPlaceholderText('dataset_a,dataset_b')
-    edit_layout.addWidget(self.edit_manage_merge_inputs, 4, 3)
-
-    buttons = QHBoxLayout()
-    for text, command in (
-        ('修改任务', 'modify-task'), ('删除 Episodes', 'delete-episodes'),
-        ('分割数据集', 'split'), ('合并数据集', 'merge'),
-    ):
-        button = self._button(text, 'primary' if command == 'modify-task' else 'secondary')
-        button.clicked.connect(lambda _checked=False, cmd=command: self._run_dataset_management(cmd))
-        buttons.addWidget(button)
-    edit_layout.addLayout(buttons, 5, 0, 1, 4)
-    root_layout.addWidget(edit_card)
+    root_layout.addWidget(build_edit_card(self, _DATASET_MANAGEMENT_BUTTON_STYLE))
 
     log_card, self.data_management_log, _ = self._build_log_panel(
         '管理日志', 'dataManagementLogCard', 'dataManagementLog',

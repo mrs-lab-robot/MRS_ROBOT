@@ -11,6 +11,7 @@
   <depend>geometry_msgs</depend>
   <depend>sensor_msgs</depend>
   <depend>std_msgs</depend>
+  <depend>std_srvs</depend>
   <depend>openarmx_arm_driver</depend>
   <depend>openarmx_description</depend>
 

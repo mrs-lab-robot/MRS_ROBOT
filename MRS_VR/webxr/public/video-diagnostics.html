@@ -1,0 +1,30 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>VR 视频延迟诊断</title><style>body{font:16px system-ui;background:#122030;color:#e4edf6;margin:24px}a{color:#95cfef}table{border-collapse:collapse;width:100%;margin:16px 0}th,td{padding:9px;border:1px solid #456;text-align:left}pre{white-space:pre-wrap}button{padding:10px;margin-right:12px}small{color:#bdcbd7}</style>
+<h1>VR 视频延迟诊断</h1><p>刷新 VR 网页后进入沉浸或平面模式，保持头显唤醒。这里每秒读取一次汇总。</p>
+<p><a id="service" target="_blank" rel="noopener">打开诊断服务</a> · <button id="download">下载最近记录</button></p>
+<p id="status">正在连接…</p><div id="results"></div>
+<small>T0 是相机 ROS 发布时间；T1–T5 为头显单调时间。源帧龄需校时；误差为网络往返估计，不能代替硬件同步。解码耗时含排队。T5 是提交渲染，不是 GPU 完成或屏幕发光。XR FPS 是可见会话渲染回调频率。</small>
+<script>
+const base=new URL(location.href);base.port='4444';base.pathname='/';base.search='';base.hash='';
+document.querySelector('#service').href=base.href;
+const format=v=>v==null?'—':Number(v).toFixed(2);
+const metric=v=>v?`${format(v.p50)} / ${format(v.p95)} / ${format(v.max)} (${v.n})`:'—';
+const label={receiveAgeMs:'T0→T1 接收帧龄',submitDecodeMs:'T1→T2 提交前等待',decodeMs:'T2→T3 解码含排队',canvasMs:'T3→T4 Canvas调用',waitRenderMs:'T4→T5 等待提交渲染',renderAgeMs:'T0→T5 提交帧龄',queue:'解码队列深度'};
+async function refresh(){try{
+ const response=await fetch(new URL('samples',base),{cache:'no-store'});if(!response.ok)throw Error(response.status);
+ const data=await response.json(),root=document.querySelector('#results');root.replaceChildren();
+ document.querySelector('#status').textContent=data.clients.length?'统计单位：毫秒；列为中位 / P95 / 最大（样本数）':'服务已连接，尚未收到头显数据。请刷新 VR 网页并进入 VR。';
+ for(const client of data.clients){
+  const h=document.createElement('h2');h.textContent=`${client.mode} · 会话 ${client.clientId}`;root.append(h);
+  const p=document.createElement('p');p.textContent=`记录距今 ${format((data.serverNowMs-client.serverReceivedMs)/1000)} 秒 · XR ${format(client.xr.fps)} FPS · >50ms长帧 ${client.xr.gapsOver50ms} · 校时误差约 ±${format(client.clock?.errorMs)}ms · 重置 ${client.resets} · 遥测超限丢弃 ${client.discarded}`;root.append(p);
+  for(const [view,stats] of Object.entries(client.streams)){
+   const title=document.createElement('h3');title.textContent=`${view} · 收集 ${stats.frames} 帧 / 提交 ${stats.submitted} 帧`;root.append(title);
+   const table=document.createElement('table');for(const [key,name] of Object.entries(label)){
+    const tr=table.insertRow();tr.insertCell().textContent=name;tr.insertCell().textContent=metric(stats[key]);
+   }root.append(table);
+  }
+ }
+}catch{document.querySelector('#status').textContent='诊断连接失败。请先打开上方诊断服务；若浏览器提示证书问题，按当前设备的信任设置处理后重试。'}}
+document.querySelector('#download').onclick=async()=>{try{const data=await(await fetch(new URL('history',base),{cache:'no-store'})).json();const url=URL.createObjectURL(new Blob([JSON.stringify(data,null,2)],{type:'application/json'}));const a=document.createElement('a');a.href=url;a.download='vr-video-timing.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);}catch{document.querySelector('#status').textContent='记录下载失败'}};
+refresh();setInterval(refresh,1000);
+</script></html>

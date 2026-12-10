@@ -1,0 +1,7 @@
+# Copy outside the repository only if an explicit initial orientation profile is needed.
+version: 1
+sensors:
+  l_l_inner: {flip_ud: false, flip_lr: false}
+  l_r_inner: {flip_ud: false, flip_lr: false}
+  r_l_inner: {flip_ud: false, flip_lr: false}
+  r_r_inner: {flip_ud: false, flip_lr: false}

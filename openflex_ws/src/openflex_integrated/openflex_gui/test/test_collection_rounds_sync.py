@@ -19,23 +19,6 @@ class CollectionRoundsSyncTest(unittest.TestCase):
 
     def setUp(self):
         test_tmp = tempfile.mkdtemp(prefix='rounds-sync-test-')
-        # 这两个环境变量会影响所有按 env 解析目录的代码（机器 profile、QSettings 路径）。
-        # 必须在 tearDown 里还原，否则后续测试文件会读到已删除的临时目录
-        # （表现为 test_simulation_machine_profiles 的 user profile 合并失效）。
-        previous_config_dir = os.environ.get('MRS_ROBOT_SIMULATION_CONFIG_DIR')
-        previous_xdg_config_home = os.environ.get('XDG_CONFIG_HOME')
-
-        def restore_env():
-            for name, value in (
-                ('MRS_ROBOT_SIMULATION_CONFIG_DIR', previous_config_dir),
-                ('XDG_CONFIG_HOME', previous_xdg_config_home),
-            ):
-                if value is None:
-                    os.environ.pop(name, None)
-                else:
-                    os.environ[name] = value
-
-        self.addCleanup(restore_env)
         os.environ['MRS_ROBOT_SIMULATION_CONFIG_DIR'] = os.path.join(test_tmp, 'profiles')
         os.environ['XDG_CONFIG_HOME'] = os.path.join(test_tmp, 'xdg')
         os.makedirs(os.environ['MRS_ROBOT_SIMULATION_CONFIG_DIR'], exist_ok=True)

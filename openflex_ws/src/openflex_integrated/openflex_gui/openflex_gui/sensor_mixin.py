@@ -21,7 +21,7 @@ from PySide6.QtWidgets import (
     QMessageBox, QFileDialog,
 )
 from PySide6.QtCore import QProcess, QTimer, Signal, Qt, QSignalBlocker
-from PySide6.QtGui import QPixmap, QImage, QFont, QTextCursor
+from PySide6.QtGui import QPixmap, QImage, QFont, QTextCursor, QPainter
 
 from .helpers import (
     process_running, camera_topics_ready, tactile_serial_blocker,
@@ -34,6 +34,7 @@ from .constants import (
     ARENA_BACKEND,
 )
 from .runtime_modes import SIM_MODE
+from .camera_selection import select_head_camera
 
 # Module-level constants for backward compatibility
 _TACTILE_CONFIG = TACTILE_CONFIG
@@ -142,7 +143,8 @@ class SensorMixin:
         self._data_source_rates = {}
         sources = {}
         for key, control in self.camera_controls.items():
-            sources[f'camera_{key}'] = (control['topic'], 'image')
+            topic = self._sensor_camera_topic(key)
+            sources[f'camera_{key}'] = (topic, 'compressed_image' if topic.endswith('/compressed') else 'image')
         for key, control in self.tactile_controls.items():
             sources[f'tactile_{key}'] = (control['topic'], 'tactile')
         self._data_rate_monitor_started_at = time.monotonic()
@@ -159,12 +161,14 @@ class SensorMixin:
     def _start_data_rate_monitor(self):
         self._data_source_rates = {}
         self._data_rate_monitor_started_at = time.monotonic()
-        compressed = self._camera_config_uses_compressed()
         sources = {}
         for key, control in self.data_source_controls.items():
             if key == 'vr':
                 continue
             topic = control['topic']
+            compressed = key.startswith('camera_') and self._camera_config_uses_compressed(
+                key.removeprefix('camera_')
+            )
             if key.startswith('camera_') and compressed:
                 topic = f'{topic}/compressed'
             type_name = (
@@ -217,18 +221,20 @@ class SensorMixin:
                 '/right_forward_position_controller/commands',
             ))
         topic = control['topic']
-        if key.startswith('camera_') and self._camera_config_uses_compressed():
+        if key.startswith('camera_') and self._camera_config_uses_compressed(key.removeprefix('camera_')):
             topic = f'{topic}/compressed'
         return topic in topics
 
 
-    def _camera_config_uses_compressed(self) -> bool:
+    def _camera_config_uses_compressed(self, camera_key: str | None = None) -> bool:
         if self.runtime_mode == SIM_MODE and self.simulation_backend == ARENA_BACKEND:
             return True
         try:
             with open(self.edit_data_camera.text().strip(), encoding='utf-8') as stream:
                 config = yaml.safe_load(stream) or {}
-            return bool((config.get('defaults') or {}).get('use_compressed', False))
+            default = bool((config.get('defaults') or {}).get('use_compressed', False))
+            key = {'left': 'left_wrist', 'right': 'right_wrist'}.get(camera_key, camera_key)
+            return bool((config.get('cameras', {}).get(key) or {}).get('use_compressed', default))
         except (OSError, yaml.YAMLError, AttributeError):
             return False
 
@@ -312,6 +318,11 @@ class SensorMixin:
         self.real_camera_preview_labels = self.camera_preview_labels
         self.real_tactile_controls = self.tactile_controls
         self.real_tactile_preview_labels = self.tactile_preview_labels
+        self.real_sensor_tactile_profile = self.sensor_tactile_profile
+        self.real_dot_tactile = self.dot_tactile
+        self.real_btn_tactile_start = self.btn_tactile_start
+        self.real_btn_tactile_stop = self.btn_tactile_stop
+        self.real_btn_tactile_confirm = self.btn_tactile_confirm
         self.real_sim_sensor_controls = self.sim_sensor_controls
         self.real_sim_sensor_rows = self.sim_sensor_rows
         self.real_sim_sensor_configuration_controls = self.sim_sensor_configuration_controls
@@ -358,6 +369,13 @@ class SensorMixin:
 
         simulation_page = build_simulation(self)
         self.simulation_sensor_page = simulation_page
+        self.simulation_tactile_controls = self.tactile_controls
+        self.simulation_tactile_preview_labels = self.tactile_preview_labels
+        self.simulation_sensor_tactile_profile = self.sensor_tactile_profile
+        self.simulation_dot_tactile = self.dot_tactile
+        self.simulation_btn_tactile_start = self.btn_tactile_start
+        self.simulation_btn_tactile_stop = self.btn_tactile_stop
+        self.simulation_btn_tactile_confirm = self.btn_tactile_confirm
         # Preserve the simulation-only maps before the compatibility aliases
         # are restored to the real-machine page below.
         self.simulation_sim_sensor_controls = self.sim_sensor_controls
@@ -391,6 +409,13 @@ class SensorMixin:
             self.sensor_runtime_labels = self.simulation_sensor_runtime_labels
             self.camera_controls = self.sim_camera_controls
             self.camera_preview_labels = self.sim_camera_preview_labels
+            self.tactile_controls = self.simulation_tactile_controls
+            self.tactile_preview_labels = self.simulation_tactile_preview_labels
+            self.sensor_tactile_profile = self.simulation_sensor_tactile_profile
+            self.dot_tactile = self.simulation_dot_tactile
+            self.btn_tactile_start = self.simulation_btn_tactile_start
+            self.btn_tactile_stop = self.simulation_btn_tactile_stop
+            self.btn_tactile_confirm = self.simulation_btn_tactile_confirm
             self.sim_sensor_controls = self.simulation_sim_sensor_controls
             self.sim_sensor_rows = self.simulation_sim_sensor_rows
             self.sim_sensor_configuration_controls = self.simulation_sim_sensor_configuration_controls
@@ -431,6 +456,13 @@ class SensorMixin:
         self.sensor_runtime_labels = self.real_sensor_runtime_labels
         self.camera_controls = self.real_camera_controls
         self.camera_preview_labels = self.real_camera_preview_labels
+        self.tactile_controls = self.real_tactile_controls
+        self.tactile_preview_labels = self.real_tactile_preview_labels
+        self.sensor_tactile_profile = self.real_sensor_tactile_profile
+        self.dot_tactile = self.real_dot_tactile
+        self.btn_tactile_start = self.real_btn_tactile_start
+        self.btn_tactile_stop = self.real_btn_tactile_stop
+        self.btn_tactile_confirm = self.real_btn_tactile_confirm
         self.sim_sensor_controls = self.real_sim_sensor_controls
         self.sim_sensor_rows = self.real_sim_sensor_rows
         self.sim_sensor_configuration_controls = self.real_sim_sensor_configuration_controls
@@ -603,7 +635,8 @@ class SensorMixin:
         camera_ready = True
         for key, controls in self.camera_controls.items():
             raw_topic = controls['topic']
-            ready = (raw_topic + '/compressed' in topics) if compressed else (raw_topic in topics)
+            live_topic = self._sensor_camera_topic(key)
+            ready = (raw_topic + '/compressed' in topics) if compressed else (live_topic in topics)
             rate = float(self._data_source_rates.get(f'camera_{key}', 0.0))
             if (
                 ready
@@ -633,7 +666,12 @@ class SensorMixin:
             for control in self.tactile_controls.values()
             if control['enabled'].isChecked()
         }
-        tactile_ready = bool(enabled_tactile_topics) and enabled_tactile_topics.issubset(topics)
+        tactile_ready = bool(enabled_tactile_topics) and enabled_tactile_topics.issubset(topics) and all(
+            value.get('valid') and value.get('confirmed') and not value.get('confirming')
+            and time.monotonic() - value.get('received', 0.0) < 1.0
+            for key, control in self.tactile_controls.items() if control['enabled'].isChecked()
+            for value in [self._tactile_orientation_states.get(key, {})]
+        )
         for key, control in self.tactile_controls.items():
             rate = float(self._data_source_rates.get(f'tactile_{key}', 0.0))
             ready = (
@@ -654,6 +692,7 @@ class SensorMixin:
         self._set_sensor_runtime_state('lidar', lidar_ready)
         self._set_sensor_runtime_state('fast_lio', fast_lio_ready)
         self._set_sensor_runtime_state('tactile', tactile_ready)
+        self._update_tactile_orientation_controls()
         if write_log:
             self._sensor_log(
                 '状态刷新：相机{}，VR 图传{}，雷达{}，定位{}，柔电触觉{}'.format(
@@ -665,6 +704,126 @@ class SensorMixin:
                 )
             )
 
+
+    def _on_tactile_orientation_states(self, states):
+        if self.runtime_mode == SIM_MODE or not self._process_running(self._proc_tactile):
+            return
+        for key, value in states.items():
+            if value['received'] >= self._tactile_orientation_ack_at.get(key, 0.0):
+                self._tactile_orientation_states[key] = value
+        pending = self._pending_tactile_control
+        if pending and pending.get('accepted'):
+            if pending['operation'] == 'set':
+                state = self._tactile_orientation_states.get(pending['key'], {})
+                done = (state.get('received', 0) >= pending['ack_at']
+                        and (state.get('flip_ud'), state.get('flip_lr')) == pending['flags'])
+            else:
+                values = list(self._tactile_orientation_states.values())
+                done = bool(values) and any(
+                    value.get('confirming') or value.get('message', '').startswith('方向确认失败')
+                    for value in values
+                )
+                done = done or bool(values) and all(value.get('confirmed') and value.get('valid') for value in values)
+            if done:
+                self._pending_tactile_control = None
+                self._tactile_orientation_busy = False
+        if not self._tactile_orientation_busy:
+            for key, value in self._tactile_orientation_states.items():
+                if key not in self.tactile_controls:
+                    continue
+                for field in ('flip_ud', 'flip_lr'):
+                    switch = self.tactile_controls[key][field]
+                    with QSignalBlocker(switch):
+                        switch.setChecked(value[field])
+        self._update_tactile_orientation_controls()
+
+    def _update_tactile_orientation_controls(self):
+        states = self._tactile_orientation_states
+        running = self._process_running(self._proc_tactile) and self.runtime_mode != SIM_MODE
+        locked = self._process_running(self._proc_data_collection) or any(v.get('locked') for v in states.values())
+        calibrating = any(v.get('confirming') or v.get('status') == 2 for v in states.values())
+        for key, control in self.tactile_controls.items():
+            value = states.get(key, {})
+            fresh = time.monotonic() - value.get('received', 0.0) < 1.0
+            enabled = (running and control['enabled'].isChecked() and fresh and value.get('valid')
+                       and not locked and not calibrating and not self._tactile_orientation_busy)
+            for field in ('flip_ud', 'flip_lr'):
+                control[field].setEnabled(bool(enabled))
+                control[field].setToolTip('录制期间方向锁定' if locked else '实时预览；改变方向后请点击确认保存')
+            if running and control['enabled'].isChecked():
+                text = ('未检测' if not fresh else '标定中' if value.get('confirming') or value.get('status') == 2
+                        else '数据无效' if not value.get('valid') else '录制锁定' if locked
+                        else '待确认' if not value.get('confirmed') else '标定警告' if value.get('message') != 'ok' else '已就绪')
+                control['status'].setText('● ' + text)
+        enabled_states = [states.get(key, {}) for key, control in self.tactile_controls.items() if control['enabled'].isChecked()]
+        needs_confirm = any(not v.get('confirmed') or not v.get('valid') or v.get('message') != 'ok' for v in enabled_states)
+        all_fresh = bool(enabled_states) and all(time.monotonic()-v.get('received', 0.0)<1.0 for v in enabled_states)
+        self.btn_tactile_confirm.setEnabled(bool(running and all_fresh and needs_confirm and not locked and not calibrating and not self._tactile_orientation_busy))
+        if running:
+            self.btn_tactile_stop.setEnabled(not locked)
+
+    def _on_tactile_flip_changed(self, key):
+        if self._tactile_orientation_busy:
+            return
+        control = self.tactile_controls[key]
+        flags = (control['flip_ud'].isChecked(), control['flip_lr'].isChecked())
+        self._tactile_orientation_busy = True
+        self._pending_tactile_control = {'operation': 'set', 'key': key, 'flags': flags}
+        self._update_tactile_orientation_controls()
+        self._tactile_orientation_bridge.request('set', key, *flags)
+
+    def _on_confirm_tactile_orientation(self):
+        self._tactile_orientation_busy = True
+        self._pending_tactile_control = {'operation': 'confirm', 'key': ''}
+        self._sensor_log('方向确认：请保持所有已启用触觉面无接触，正在重新建立基线')
+        self._update_tactile_orientation_controls()
+        self._tactile_orientation_bridge.request('confirm')
+
+    def _on_tactile_orientation_result(self, operation, key, accepted, message):
+        if accepted:
+            self._sensor_log(message)
+            pending = self._pending_tactile_control
+            if pending:
+                pending['accepted'] = True
+                pending['ack_at'] = time.monotonic()
+                if operation == 'set':
+                    self._tactile_orientation_ack_at[key] = pending['ack_at']
+                    self._camera_preview_bridge.discard_tactile_frames(key)
+                    self._tactile_display_logged.discard(key)
+                    label = self.tactile_preview_labels.get(key)
+                    if label is not None:
+                        label.setPixmap(QPixmap())
+                        if self.tactile_controls[key]['display'].isChecked():
+                            label.setText('等待触觉画面')
+                            label.setStyleSheet('background: #eef1f5; color: #9aa4b2; border: 1px solid #d7dee8;')
+                        else:
+                            label.setText('未选择预览')
+                            label.setStyleSheet('background: #dfe5ec; color: #63748b; border: 1px solid #c8d2df;')
+        else:
+            self._sensor_log_err(message)
+            self._pending_tactile_control = None
+            self._tactile_orientation_busy = False
+            self._on_tactile_orientation_states(self._tactile_orientation_states)
+        self._update_tactile_orientation_controls()
+
+    def _reset_tactile_orientation_controls(self):
+        from openflex_tactile_driver.orientation import load_orientations
+        self._tactile_orientation_bridge.stop()
+        self._tactile_orientation_states = {}
+        self._pending_tactile_control = None
+        self._tactile_orientation_busy = False
+        self._tactile_orientation_ack_at = {}
+        try:
+            saved = load_orientations()
+        except (OSError, ValueError, yaml.YAMLError) as exc:
+            self._sensor_log_err(str(exc))
+            saved = {}
+        for key, control in self.tactile_controls.items():
+            for field, checked in zip(('flip_ud', 'flip_lr'), saved.get(key, (False, False))):
+                with QSignalBlocker(control[field]):
+                    control[field].setChecked(checked)
+                control[field].setEnabled(False)
+        self.btn_tactile_confirm.setEnabled(False)
 
     def _sensor_tactile_command(self) -> str:
         config_path = self._tactile_runtime_config or _TACTILE_DRIVER_CONFIG
@@ -714,6 +873,10 @@ class SensorMixin:
                 if bool(sensors[key].get('enabled', False)) != enabled:
                     sensors[key]['enabled'] = enabled
                     changed = True
+                port = control['port'].strip()
+                if sensors[key].get('port', '') != port:
+                    sensors[key]['port'] = port
+                    changed = True
             if not changed:
                 self._tactile_runtime_config = None
             else:
@@ -747,15 +910,18 @@ class SensorMixin:
                 with handle:
                     yaml.safe_dump(dataset_config, handle, allow_unicode=True, sort_keys=False)
                 self._tactile_dataset_runtime_config = handle.name
+            return True
         except (OSError, yaml.YAMLError) as exc:
             self._tactile_runtime_config = None
             self._tactile_dataset_runtime_config = None
             self._sensor_log_err(f'无法生成柔电触觉运行配置：{exc}')
+            return False
 
     _tactile_serial_blocker = staticmethod(tactile_serial_blocker)
 
 
     def _on_start_tactile(self):
+        self._tactile_stop_requested = False
         if self._deployment_blocks_action('启动柔电触觉'):
             return
         if self._process_running(self._proc_tactile):
@@ -772,7 +938,8 @@ class SensorMixin:
             self.dot_tactile.set_state('error')
             return
         required_tactile = {
-            key for key, control in self.tactile_controls.items()
+            key: control['port'].strip()
+            for key, control in self.tactile_controls.items()
             if control['enabled'].isChecked()
         }
         blocker = self._tactile_serial_blocker(required_tactile)
@@ -783,7 +950,13 @@ class SensorMixin:
             self.dot_tactile.set_state('error')
             return
 
-        self._prepare_tactile_runtime_config()
+        if not self._prepare_tactile_runtime_config():
+            self.dot_tactile.set_state('error')
+            return
+        for key, control in self.tactile_controls.items():
+            self.settings.setValue(f'tactile/{key}/enabled', control['enabled'].isChecked())
+        for key, port in required_tactile.items():
+            self._sensor_log(f'柔电触觉 {key} 串口：{port}')
         rate = self._tactile_publish_rate_hz()
         self._log(f'启动柔电触觉驱动（{rate:g} Hz）...')
         self._sensor_log(f'启动柔电触觉驱动（{rate:g} Hz）...')
@@ -795,17 +968,28 @@ class SensorMixin:
             '柔电触觉',
         )
         if self._process_running(self._proc_tactile):
-            self._clear_tactile_previews('等待触觉数据')
+            self._clear_tactile_previews(waiting=True)
+            self._tactile_orientation_bridge.start(
+                {key: control['topic'] for key, control in self.tactile_controls.items() if control['enabled'].isChecked()},
+                self.ros_domain_id,
+            )
             self._sync_tactile_preview()
             QTimer.singleShot(2000, self._refresh_sensor_runtime_statuses)
             for control in self.tactile_controls.values():
                 control['enabled'].setEnabled(False)
+                control['flip_ud'].setEnabled(False)
+                control['flip_lr'].setEnabled(False)
                 control['display'].setEnabled(control['enabled'].isChecked())
 
 
     def _on_stop_tactile(self):
+        if self._process_running(self._proc_data_collection) or any(s.get('locked') for s in self._tactile_orientation_states.values()):
+            self._sensor_log_err('录制期间不能停止触觉，请先停止录制')
+            return
+        self._reset_tactile_orientation_controls()
         self._clear_tactile_previews()
         self._camera_preview_bridge.stop()
+        self._tactile_stop_requested = self._process_running(self._proc_tactile)
         self._stop_process(
             self._proc_tactile,
             self.dot_tactile,
@@ -815,9 +999,122 @@ class SensorMixin:
         )
         for control in self.tactile_controls.values():
             control['enabled'].setEnabled(True)
+            control['flip_ud'].setEnabled(False)
+            control['flip_lr'].setEnabled(False)
             control['display'].setEnabled(control['enabled'].isChecked())
         self._sync_preview_bridge()
 
+
+    def _head_camera_is_stereo(self) -> bool:
+        with open(self._sensor_camera_config_path(), encoding='utf-8') as stream:
+            config = yaml.safe_load(stream)
+        return config['cameras']['head'].get('camera_model') == 'USB_STEREO'
+
+    def _sensor_camera_config_path(self) -> str:
+        return getattr(self, '_sensor_runtime_camera_config', '') or self._sensor_camera_profile_by_id(
+            self.sensor_camera_profile.currentData()
+        )['camera_config']
+
+    def _prepare_sensor_camera_config(self):
+        profile = self._sensor_camera_profile_by_id(self.sensor_camera_profile.currentData())
+        with open(profile['camera_config'], encoding='utf-8') as stream:
+            config = yaml.safe_load(stream)
+        if self.camera_controls['head']['enabled'].isChecked():
+            if config['cameras']['head'].get('camera_model') == 'USB_STEREO':
+                stereo = config['cameras']['head']
+            else:
+                template = Path(SRC_DIR) / 'openflex_vla/config/cameras/head_usb_stereo.example.yaml'
+                with template.open(encoding='utf-8') as stream:
+                    stereo = yaml.safe_load(stream)['cameras']['head']
+            head, label = select_head_camera(
+                config['cameras']['head'], stereo, self.sensor_head_camera.currentData()
+            )
+            config['cameras']['head'] = head
+            self._sensor_log(f'头部相机选择：{label}')
+        runtime_dir = Path(SRC_DIR) / 'openflex_vla/.cache/openflex_gui'
+        runtime_dir.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(
+            mode='w', suffix='.yaml', prefix='camera_selection_',
+            dir=runtime_dir, delete=False, encoding='utf-8',
+        ) as stream:
+            yaml.safe_dump(config, stream, allow_unicode=True, sort_keys=False)
+        previous = getattr(self, '_sensor_runtime_camera_config', '')
+        self._sensor_runtime_camera_config = stream.name
+        if previous:
+            Path(previous).unlink(missing_ok=True)
+
+    def _on_apply_camera_and_video(self):
+        if self.runtime_mode == SIM_MODE or getattr(self, '_camera_apply_stage', ''):
+            return
+        if self._shutdown_all_pending or self._deployment_blocks_action('切换相机和 VR 图传'):
+            return
+        if self._process_running(self._proc_data_collection):
+            self._sensor_log_err('数据采集仍在运行，请先停止采集再切换相机。')
+            return
+        if not any(control['enabled'].isChecked() for control in self.camera_controls.values()):
+            self._sensor_log_err('请至少启用一路相机。')
+            return
+        self._camera_apply_stage = 'stopping'
+        self._camera_apply_deadline = time.monotonic() + 25.0
+        self._camera_apply_controls = (
+            self.btn_camera_apply, self.sensor_head_camera, self.sensor_camera_profile,
+        )
+        for control in self._camera_apply_controls:
+            control.setEnabled(False)
+        self._sensor_log('一键应用：停止旧相机与图传，随后识别并启动当前配置。')
+        self._on_stop_camera_viewer()
+        self._continue_camera_apply()
+
+    def _finish_camera_apply(self, message: str):
+        self._camera_apply_stage = ''
+        for control in self._camera_apply_controls:
+            control.setEnabled(True)
+        self._sensor_log(message)
+
+    def _continue_camera_apply(self):
+        stage = getattr(self, '_camera_apply_stage', '')
+        if not stage:
+            return
+        if self.runtime_mode == SIM_MODE or self._shutdown_all_pending:
+            self._finish_camera_apply('相机切换已取消。')
+            return
+        if time.monotonic() >= self._camera_apply_deadline:
+            self._finish_camera_apply('相机切换超时，请查看相机与图传日志；不会自动重复启动。')
+            return
+        if stage == 'stopping':
+            if not self._camera_process_running() and not self._process_running(self._proc_video):
+                self._on_start_camera_ros()
+                if not self._camera_process_running():
+                    self._finish_camera_apply('相机启动失败，一键应用已停止。')
+                    return
+                self._camera_apply_stage = 'waiting'
+                self._camera_apply_deadline = time.monotonic() + 30.0
+        else:
+            if not self._camera_process_running():
+                self._finish_camera_apply('相机进程已退出，一键应用已停止。')
+                return
+            required = {
+                self._sensor_camera_topic(key) for key, control in self.camera_controls.items()
+                if control['enabled'].isChecked()
+            }
+            if required.issubset(self._topic_snapshot):
+                for control in self.camera_controls.values():
+                    control['video'].setChecked(control['enabled'].isChecked())
+                self._on_start_video()
+                if not self._process_running(self._proc_video):
+                    self._finish_camera_apply('图传启动失败，请查看图传日志。')
+                    return
+                if not self._vr_web_port_open():
+                    self._on_start_vr_web()
+                self._finish_camera_apply('相机与 VR 图传已启动，采集配置已同步；请在头显中确认画面。')
+                return
+        QTimer.singleShot(300, self._continue_camera_apply)
+
+    def _sensor_camera_topic(self, key: str) -> str:
+        topic = self.camera_controls[key]['topic']
+        if self.runtime_mode != SIM_MODE and key == 'head' and self._head_camera_is_stereo():
+            return topic + '/compressed'
+        return topic
 
     def _sensor_camera_command(self) -> str:
         profile = self._sensor_camera_profile_by_id(
@@ -831,7 +1128,7 @@ class SensorMixin:
         return (
             f'{self._local_ros_environment_source()} && '
             'ros2 launch openarmx_lerobot camera_publisher.launch.py '
-            f"camera_config:={shlex.quote(profile['camera_config'])} "
+            f"camera_config:={shlex.quote(self._sensor_camera_config_path())} "
             'enable_depth:=false '
             f'enable_compressed:={compressed} {camera_flags}'
         )
@@ -886,33 +1183,56 @@ class SensorMixin:
     def _update_camera_placeholder(self, key: str):
         controls = self.camera_controls[key]
         label = self.camera_preview_labels[key]
-        if not controls['enabled'].isChecked():
-            label.clear()
-            label.setText('相机未启用')
-            label.setStyleSheet('background: #eef1f5; color: #9aa4b2; border: 1px solid #d7dee8;')
-        elif not controls['preview'].isChecked():
+        if not controls['preview'].isChecked():
             label.clear()
             label.setText('未选择预览')
             label.setStyleSheet('background: #dfe5ec; color: #63748b; border: 1px solid #c8d2df;')
+        elif not controls['enabled'].isChecked():
+            label.clear()
+            label.setText('相机未启用')
+            label.setStyleSheet('background: #eef1f5; color: #9aa4b2; border: 1px solid #d7dee8;')
+        elif not self._camera_process_running():
+            label.clear()
+            label.setText('相机未启动')
+            label.setStyleSheet('background: #eef1f5; color: #9aa4b2; border: 1px solid #d7dee8;')
+        elif label.pixmap().isNull():
+            label.setText('等待相机画面')
+            label.setStyleSheet('background: #eef1f5; color: #9aa4b2; border: 1px solid #d7dee8;')
+        else:
+            label.setStyleSheet('background: transparent; border: none;')
 
 
     def _clear_camera_previews(self, message: str = '相机未启动'):
         for key, label in self.camera_preview_labels.items():
             label.setPixmap(QPixmap())
-            label.setText(message if self.camera_controls[key]['enabled'].isChecked() else '相机未启用')
-            label.setStyleSheet('background: #eef1f5; color: #9aa4b2; border: 1px solid #d7dee8;')
+            controls = self.camera_controls[key]
+            if not controls['preview'].isChecked():
+                label.setText('未选择预览')
+                label.setStyleSheet('background: #dfe5ec; color: #63748b; border: 1px solid #c8d2df;')
+            else:
+                label.setText(message if controls['enabled'].isChecked() else '相机未启用')
+                label.setStyleSheet('background: #eef1f5; color: #9aa4b2; border: 1px solid #d7dee8;')
 
 
-    def _clear_tactile_previews(self, message: str = '触觉未启动'):
+    def _clear_tactile_previews(self, waiting: bool = False):
+        self._tactile_display_logged.clear()
         for key, label in self.tactile_preview_labels.items():
             label.setPixmap(QPixmap())
-            label.setText(message if self.tactile_controls[key]['enabled'].isChecked() else '未启用')
-            label.setStyleSheet('background: #eef1f5; color: #9aa4b2; border: 1px solid #d7dee8;')
+            control = self.tactile_controls[key]
+            if not control['display'].isChecked():
+                label.setText('未选择预览')
+                label.setStyleSheet('background: #dfe5ec; color: #63748b; border: 1px solid #c8d2df;')
+            else:
+                if waiting:
+                    label.setText('等待触觉画面' if control['enabled'].isChecked() else '触觉未启用')
+                else:
+                    label.setText('触觉未启动')
+                label.setStyleSheet('background: #eef1f5; color: #9aa4b2; border: 1px solid #d7dee8;')
 
 
     def _sync_camera_preview(self):
         topics = {
-            key: controls['topic']
+            key: self._sensor_camera_topic(key)
             for key, controls in self.camera_controls.items()
             if self._camera_process_running()
             and controls['enabled'].isChecked() and controls['preview'].isChecked()
@@ -929,6 +1249,15 @@ class SensorMixin:
 
     def _sync_tactile_preview(self):
         self._sync_preview_bridge()
+
+
+    def _on_tactile_display_mode_changed(self, key: str, dot_array: bool):
+        self._camera_preview_bridge.set_tactile_display_mode(key, dot_array)
+        self._tactile_display_logged.discard(key)
+        label = self.real_tactile_preview_labels.get(key)
+        if label is not None and self.real_tactile_controls[key]['display'].isChecked():
+            label.setPixmap(QPixmap())
+            label.setText('等待点阵图' if dot_array else '等待热力图')
 
 
     def _sync_preview_bridge(self, camera_topics: dict[str, str] | None = None):
@@ -991,7 +1320,7 @@ class SensorMixin:
             self._camera_preview_bridge.set_localhost_only(None)
             if camera_topics is None:
                 camera_topics = {
-                    key: controls['topic']
+                    key: self._sensor_camera_topic(key)
                     for key, controls in self.camera_controls.items()
                     if self._camera_process_running()
                     and controls['enabled'].isChecked() and controls['preview'].isChecked()
@@ -1007,12 +1336,23 @@ class SensorMixin:
                 self._update_camera_placeholder(key)
         for key, label in self.tactile_preview_labels.items():
             control = self.tactile_controls[key]
-            if not control['enabled'].isChecked():
-                label.setText('未启用')
+            if not control['display'].isChecked():
+                label.setPixmap(QPixmap())
+                label.setText('未选择预览')
+                label.setStyleSheet('background: #dfe5ec; color: #63748b; border: 1px solid #c8d2df;')
+            elif not self._process_running(self._proc_tactile):
+                label.setPixmap(QPixmap())
+                label.setText('触觉未启动')
                 label.setStyleSheet('background: #eef1f5; color: #9aa4b2; border: 1px solid #d7dee8;')
-            elif not control['display'].isChecked():
-                label.setText('未选择显示')
-                label.setStyleSheet('background: #e7ebf0; color: #7a8797; border: 1px solid #d0d8e2;')
+            elif not control['enabled'].isChecked():
+                label.setPixmap(QPixmap())
+                label.setText('触觉未启用')
+                label.setStyleSheet('background: #eef1f5; color: #9aa4b2; border: 1px solid #d7dee8;')
+            elif label.pixmap().isNull():
+                label.setText('等待触觉画面')
+                label.setStyleSheet('background: #eef1f5; color: #9aa4b2; border: 1px solid #d7dee8;')
+            else:
+                label.setStyleSheet('background: transparent; border: none;')
         if camera_topics or tactile_topics:
             self._camera_preview_bridge.start(camera_topics, tactile_topics)
             self._preview_display_timer.start()
@@ -1056,25 +1396,57 @@ class SensorMixin:
                     )
             return
         label = self.camera_preview_labels.get(key)
-        if label is None or not self.camera_controls[key]['preview'].isChecked():
+        if label is None or not self.camera_controls[key]['preview'].isChecked() or image.isNull():
+            return
+        if key == 'head' and self._head_camera_is_stereo():
+            # The source is right-eye first; present left eye then right eye in the GUI.
+            half_width = image.width() // 2
+            ordered = QImage(image.size(), image.format())
+            painter = QPainter(ordered)
+            painter.drawImage(0, 0, image, half_width, 0, half_width, image.height())
+            painter.drawImage(half_width, 0, image, 0, 0, half_width, image.height())
+            painter.end()
+            image = ordered
+        pixmap = QPixmap.fromImage(image).scaled(
+            label.size(), Qt.KeepAspectRatio, Qt.SmoothTransformation
+        )
+        if pixmap.isNull():
             return
         label.setText('')
-        label.setPixmap(QPixmap.fromImage(image).scaled(
-            label.size(), Qt.KeepAspectRatio, Qt.SmoothTransformation
-        ))
+        label.setPixmap(pixmap)
+        label.setStyleSheet('background: transparent; border: none;')
 
 
     def _on_tactile_preview_frame(self, key: str, image: QImage):
-        if self.page_stack.currentIndex() != PAGE_SENSORS:
+        state = self._tactile_orientation_states.get(key)
+        if (state is None or not state.get('valid')
+                or image.text('tactile.flip_ud') != str(int(state['flip_ud']))
+                or image.text('tactile.flip_lr') != str(int(state['flip_lr']))
+                or image.text('tactile.stream_id') != state['stream_id']):
+            return
+        if self.page_stack.currentIndex() != PAGE_SENSORS or self.runtime_mode == 'sim':
             return
         label = self.tactile_preview_labels.get(key)
-        if label is None or not self.tactile_controls[key]['display'].isChecked():
+        if label is None or not self.tactile_controls[key]['display'].isChecked() or image.isNull():
+            return
+        dot_array = self.tactile_controls[key]['display_mode'].isChecked()
+        if image.text('tactile.display_mode') != ('dot' if dot_array else 'heatmap'):
+            return
+        pixmap = QPixmap.fromImage(image).scaled(
+            label.size(), Qt.KeepAspectRatio, Qt.SmoothTransformation
+        )
+        if pixmap.isNull():
             return
         label.setText('')
-        label.setPixmap(QPixmap.fromImage(image).scaled(
-            label.size(), Qt.KeepAspectRatio, Qt.SmoothTransformation
-        ))
-
+        label.setPixmap(pixmap)
+        label.setStyleSheet('background: transparent; border: none;')
+        if key not in self._tactile_display_logged:
+            self._tactile_display_logged.add(key)
+            self._sensor_log(
+                f'柔电触觉 {key}：已收到有效 normalized 矩阵，'
+                f'{"点阵图" if dot_array else "热力图"}首次显示成功'
+                f'（{image.height()}×{image.width()}，viridis，固定色阶 [0,1]）'
+            )
 
 
     def _set_camera_buttons_enabled(self, enabled: bool):
@@ -1101,6 +1473,8 @@ class SensorMixin:
         if self.runtime_mode == SIM_MODE:
             self._on_simulation_camera_batch('destroy')
             return
+        if getattr(self, '_camera_apply_stage', '') == 'waiting':
+            self._finish_camera_apply('相机切换已取消。')
         if self._process_running(self._proc_data_collection):
             message = '数据采集仍在运行，不能停止相机；请先停止采集。'
             self._log_err(message)
@@ -1134,8 +1508,8 @@ class SensorMixin:
             self._sync_preview_bridge()
             return
 
-        self._log('正在停止 RealSense 相机任务...')
-        self._sensor_log('正在停止 RealSense 相机任务...')
+        self._log('正在停止 相机任务...')
+        self._sensor_log('正在停止 相机任务...')
         self.btn_camera_stop.setEnabled(False)
         for proc, process_group in active:
             self._terminate_camera_process(proc, process_group)
@@ -1150,10 +1524,10 @@ class SensorMixin:
         if self.runtime_mode == SIM_MODE:
             self._on_simulation_camera_batch('create')
             return
-        if self._deployment_blocks_action('启动 RealSense 相机驱动'):
+        if self._deployment_blocks_action('启动 相机驱动'):
             return
         if self._camera_process_running():
-            self._log('已有 RealSense 相机任务在运行；请先停止')
+            self._log('已有 相机任务在运行；请先停止')
             return
         sensor_issue = self._external_real_sensor_issue('camera')
         if sensor_issue:
@@ -1166,14 +1540,25 @@ class SensorMixin:
             self._log_err(f"相机配置不存在: {profile['camera_config']}")
             return
 
+        try:
+            self._prepare_sensor_camera_config()
+        except (OSError, ValueError, yaml.YAMLError) as exc:
+            self._sensor_log_err(f'相机选择失败：{exc}')
+            return
+
         self._log('=' * 50)
         hardware_fps = profile.get('hardware_fps', profile['fps'])
         rate_text = (
             f"采集目标 {profile['fps']} Hz（相机输出 {hardware_fps} FPS）"
             if hardware_fps != profile['fps'] else f"{profile['fps']} Hz"
         )
-        self._log(f'启动四路 RealSense 相机驱动（{rate_text}）...')
-        self._sensor_log(f'启动四路 RealSense 相机驱动（{rate_text}）...')
+        if self.camera_controls['head']['enabled'].isChecked() and self._head_camera_is_stereo():
+            self._sensor_log('头部双目：3840×1080，60 Hz，MJPEG 压缩图像')
+            rate_text = ('头部双目 60 Hz；其他相机 ' + rate_text) if any(
+                c['enabled'].isChecked() for k, c in self.camera_controls.items() if k != 'head'
+            ) else '头部双目 60 Hz'
+        self._log(f'启动相机驱动（{rate_text}）...')
+        self._sensor_log(f'启动相机驱动（{rate_text}）...')
         self._set_camera_buttons_enabled(False)
         cmd = self._sensor_camera_command()
         proc = QProcess(self)
@@ -1185,16 +1570,19 @@ class SensorMixin:
         proc.setProcessEnvironment(self._ros_process_environment())
         proc.start('setsid', ['--wait', 'bash', '-c', cmd])
         if not proc.waitForStarted(5000):
-            self._log_err('RealSense 相机驱动启动失败')
-            self._sensor_log_err('RealSense 相机驱动启动失败')
+            self._log_err('相机驱动启动失败')
+            self._sensor_log_err('相机驱动启动失败')
             self._set_camera_buttons_enabled(True)
         else:
             self._proc_camera_ros = proc
+            self.edit_data_camera.setText(self._sensor_camera_config_path())
             self._set_camera_options_running(True)
             self._clear_camera_previews('等待相机画面')
             self._sync_camera_preview()
-            self._log_ok(f'RealSense 相机驱动已启动 (PID: {proc.processId()})')
-            self._sensor_log(f'RealSense 相机驱动已启动 (PID: {proc.processId()})')
+            if self.page_stack.currentIndex() == PAGE_SENSORS:
+                self._start_sensor_rate_monitor()
+            self._log_ok(f'相机驱动已启动 (PID: {proc.processId()})')
+            self._sensor_log(f'相机驱动已启动 (PID: {proc.processId()})')
             QTimer.singleShot(3000, self._refresh_sensor_runtime_statuses)
 
 
@@ -1202,11 +1590,11 @@ class SensorMixin:
         if self._proc_camera_ros is proc:
             self._proc_camera_ros = None
         if code == 0:
-            self._log('RealSense 相机驱动已退出')
-            self._sensor_log('RealSense 相机驱动已退出')
+            self._log('相机驱动已退出')
+            self._sensor_log('相机驱动已退出')
         else:
-            self._log_err(f'RealSense 相机驱动退出 (code={code})')
-            self._sensor_log_err(f'RealSense 相机驱动退出 (code={code})')
+            self._log_err(f'相机驱动退出 (code={code})')
+            self._sensor_log_err(f'相机驱动退出 (code={code})')
         self._set_camera_buttons_enabled(True)
         self._set_camera_options_running(False)
         self._camera_preview_bridge.stop()
@@ -1389,4 +1777,3 @@ class SensorMixin:
 
     def _sensor_log_err(self, msg: str):
         self._append_sensor_log(f'<span style="color:#e74c3c">{msg}</span>')
-

@@ -15,6 +15,8 @@ from collections import deque
 from PySide6.QtCore import QObject, Signal
 from PySide6.QtGui import QImage
 
+from .tactile_widgets import TactileDotRenderer
+
 # 共用 utils 中带单测的唯一实现，勿在本模块重建私有副本：
 # 旧副本调用了并不存在的 rclpy.InitOptions，导致传感器频率检测等桥在启动时立刻报错。
 from .utils import initialize_rclpy_context as _initialize_rclpy_context
@@ -46,6 +48,7 @@ class CameraPreviewBridge(QObject):
         self._active_request = None
         self._lock = threading.Lock()
         self._latest_frames = {}
+        self._tactile_dot_modes = {}
 
     def set_domain_id(self, domain_id: int):
         self.domain_id = _parse_ros_domain_id(domain_id)
@@ -120,10 +123,22 @@ class CameraPreviewBridge(QObject):
             frames, self._latest_frames = self._latest_frames, {}
         return frames
 
-    def _cache_image(self, kind, key, image, stop_event):
+    def _cache_image(self, kind, key, image, stop_event, dot_mode=None):
         with self._lock:
-            if stop_event is self._stop and not stop_event.is_set():
+            mode_matches = (kind != 'tactile' or
+                            self._tactile_dot_modes.get(key, False) == dot_mode)
+            if stop_event is self._stop and not stop_event.is_set() and mode_matches:
                 self._latest_frames[(kind, key)] = image
+
+    def discard_tactile_frames(self, key):
+        with self._lock:
+            self._latest_frames.pop(('tactile', key), None)
+
+    def set_tactile_display_mode(self, key: str, dot_array: bool):
+        """Change only the GUI preview renderer for one tactile sensor."""
+        with self._lock:
+            self._tactile_dot_modes[key] = bool(dot_array)
+            self._latest_frames.pop(('tactile', key), None)
 
     @staticmethod
     def _camera_image(msg):
@@ -148,17 +163,24 @@ class CameraPreviewBridge(QObject):
         return image.copy()
 
     @staticmethod
-    def _tactile_image(msg):
+    def _tactile_image(msg, dot_renderer=None):
+        import numpy as np
+        from matplotlib import colormaps
+
         rows, cols = int(msg.rows), int(msg.cols)
-        values = list(msg.raw)
-        if rows <= 0 or cols <= 0 or len(values) != rows * cols:
+        values = np.asarray(msg.normalized, dtype=np.float32)
+        if not msg.valid or rows <= 0 or cols <= 0 or values.size != rows * cols:
             return None
-        peak = max(1, max(int(value) for value in values))
-        pixels = bytearray()
-        for value in values:
-            level = max(0, min(255, int(int(value) * 255 / peak)))
-            pixels.extend((level, 40, 255 - level))
-        return QImage(bytes(pixels), cols, rows, cols * 3, QImage.Format_RGB888).copy()
+        if dot_renderer is None:
+            rgb = (colormaps['viridis'](np.clip(values, 0.0, 1.0))[:, :3] * 255).astype(np.uint8)
+            image = QImage(rgb.tobytes(), cols, rows, cols * 3, QImage.Format_RGB888).copy()
+        else:
+            image = dot_renderer.render(values.reshape(rows, cols), msg.stream_id)
+        image.setText('tactile.flip_ud', str(int(msg.flip_ud)))
+        image.setText('tactile.flip_lr', str(int(msg.flip_lr)))
+        image.setText('tactile.stream_id', msg.stream_id)
+        image.setText('tactile.display_mode', 'dot' if dot_renderer else 'heatmap')
+        return image
 
     def _run(self, topics, tactile_topics, stop_event, domain_id, localhost_only=None):
         node = executor = context = None
@@ -169,7 +191,7 @@ class CameraPreviewBridge(QObject):
             from rclpy.node import Node
             from rclpy.qos import QoSProfile, qos_profile_sensor_data
             from rclpy.serialization import deserialize_message
-            from sensor_msgs.msg import Image
+            from sensor_msgs.msg import Image, CompressedImage
             TactileFrame = None
             if tactile_topics:
                 from openflex_tactile_msgs.msg import TactileFrame
@@ -186,9 +208,10 @@ class CameraPreviewBridge(QObject):
                 durability=qos_profile_sensor_data.durability,
             )
             pending = {}
+            dot_renderers = {}
             for camera, topic in topics.items():
                 node.create_subscription(
-                    Image, topic,
+                    CompressedImage if topic.endswith('/compressed') else Image, topic,
                     lambda raw, key=camera: pending.__setitem__(('camera', key), raw),
                     qos, raw=True,
                 )
@@ -210,11 +233,27 @@ class CameraPreviewBridge(QObject):
                     if stop_event.is_set():
                         break
                     try:
-                        message_type = Image if kind == 'camera' else TactileFrame
+                        message_type = (
+                            CompressedImage if topics[key].endswith('/compressed') else Image
+                        ) if kind == 'camera' else TactileFrame
                         msg = deserialize_message(raw, message_type)
-                        image = self._decode_image_message(msg) if kind == 'camera' else self._tactile_image(msg)
+                        if kind == 'camera':
+                            if message_type is CompressedImage:
+                                image = QImage.fromData(bytes(msg.data))
+                                if image.isNull():
+                                    raise ValueError('无法解码压缩相机图像')
+                            else:
+                                image = self._decode_image_message(msg)
+                            dot_mode = None
+                        else:
+                            with self._lock:
+                                dot_mode = self._tactile_dot_modes.get(key, False)
+                            if dot_mode and key not in dot_renderers:
+                                dot_renderers[key] = TactileDotRenderer()
+                            renderer = dot_renderers[key] if dot_mode else None
+                            image = self._tactile_image(msg, renderer)
                         if image is not None:
-                            self._cache_image(kind, key, image, stop_event)
+                            self._cache_image(kind, key, image, stop_event, dot_mode)
                     except Exception as exc:
                         now = time.monotonic()
                         if now - last_error.get((kind, key), -10.0) >= 5.0:

@@ -192,10 +192,6 @@ VideoStreamClient::Stats MonoVideoRenderer::GetStats() const {
     return client_.GetStats();
 }
 
-void MonoVideoRenderer::SetRotate180(bool rotate_180) {
-    rotate_180_ = rotate_180;
-}
-
 bool MonoVideoRenderer::EnsureTextures() {
     ScopedGlStateRestore restore_gl_state;
     if (external_texture_id_ == 0) {
@@ -240,10 +236,8 @@ precision highp float;
 in vec2 v_texcoord;
 layout(location = 0) out vec4 out_color;
 uniform samplerExternalOES u_texture;
-uniform bool u_rotate_180;
 void main() {
-    vec2 texcoord = u_rotate_180 ? vec2(1.0) - v_texcoord : v_texcoord;
-    out_color = texture(u_texture, texcoord);
+    out_color = texture(u_texture, v_texcoord);
 }
 )glsl";
 
@@ -426,8 +420,6 @@ void MonoVideoRenderer::BlitExternalTexture() {
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_EXTERNAL_OES, external_texture_id_);
     glUniform1i(glGetUniformLocation(blit_program_, "u_texture"), 0);
-    glUniform1i(glGetUniformLocation(blit_program_, "u_rotate_180"),
-                rotate_180_ ? 1 : 0);
     glBindVertexArray(blit_vao_);
     glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
     glBindVertexArray(0);

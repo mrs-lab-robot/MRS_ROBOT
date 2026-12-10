@@ -1,29 +1,26 @@
-version: 1
-representation: raw_adc
-dtype: float32
+# Each pad provides raw uint8 and normalized float32 matrices (12x32).
+version: 2
+representation: pyflexitac
 required: true
 max_age_ms: 50
-
-# This file describes only the dataset-facing ROS streams. Serial ports,
-# calibration, and reconnect behavior live in openflex_tactile_driver/config.
 sensors:
   l_l_inner:
     enabled: true
     topic: /tactile/l_l_inner/frame
-    rows: 16
+    rows: 12
     cols: 32
   l_r_inner:
     enabled: true
     topic: /tactile/l_r_inner/frame
-    rows: 16
+    rows: 12
     cols: 32
   r_l_inner:
     enabled: true
     topic: /tactile/r_l_inner/frame
-    rows: 16
+    rows: 12
     cols: 32
   r_r_inner:
     enabled: true
     topic: /tactile/r_r_inner/frame
-    rows: 16
+    rows: 12
     cols: 32

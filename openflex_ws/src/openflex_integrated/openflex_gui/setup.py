@@ -13,6 +13,7 @@ setup(
     package_data={
         package_name: [
             '*.sh', '*.svg', '*.png', '*.jpg', '*.jpeg', '*.desktop.in',
+            'assets/*.svg',
             'config/simulation_machines/*.yaml',
             'config/simulation_machines/examples/*.yaml',
             'config/simulation_machines/README.md',
@@ -21,7 +22,7 @@ setup(
             'config/scene_tasks/README.md',
         ]
     },
-    install_requires=['setuptools', 'PySide6', 'PyYAML', 'h5py'],
+    install_requires=['setuptools', 'PySide6', 'PyYAML', 'h5py', 'matplotlib'],
     zip_safe=True,
     entry_points={
         'console_scripts': [

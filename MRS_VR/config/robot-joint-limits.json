@@ -1,0 +1,58 @@
+{
+  "openarmx_left_joint1": {
+    "lower": -3.344396,
+    "upper": 0.9056039999999999
+  },
+  "openarmx_left_joint2": {
+    "lower": -3.2707963267948967,
+    "upper": 0.1292036732051034
+  },
+  "openarmx_left_joint3": {
+    "lower": -1.57,
+    "upper": 1.57
+  },
+  "openarmx_left_joint4": {
+    "lower": 0.0,
+    "upper": 1.8
+  },
+  "openarmx_left_joint5": {
+    "lower": -1.5,
+    "upper": 1.5
+  },
+  "openarmx_left_joint6": {
+    "lower": -0.75,
+    "upper": 0.75
+  },
+  "openarmx_left_joint7": {
+    "lower": -1.4,
+    "upper": 1.4
+  },
+  "openarmx_right_joint1": {
+    "lower": -1.25,
+    "upper": 3.0
+  },
+  "openarmx_right_joint2": {
+    "lower": -0.1292036732051034,
+    "upper": 3.2707963267948967
+  },
+  "openarmx_right_joint3": {
+    "lower": -1.57,
+    "upper": 1.57
+  },
+  "openarmx_right_joint4": {
+    "lower": 0.0,
+    "upper": 1.8
+  },
+  "openarmx_right_joint5": {
+    "lower": -1.5,
+    "upper": 1.5
+  },
+  "openarmx_right_joint6": {
+    "lower": -0.75,
+    "upper": 0.75
+  },
+  "openarmx_right_joint7": {
+    "lower": -1.4,
+    "upper": 1.4
+  }
+}

@@ -66,6 +66,8 @@
 """
 
 from pathlib import Path
+import re
+import subprocess
 
 import yaml
 from launch import LaunchDescription
@@ -360,6 +362,65 @@ def create_realsense_d435_node(name: str, cfg: dict, camera_config: dict, *,
     )
 
 
+def create_usb_stereo_nodes(name: str, cfg: dict, camera_config: dict):
+    width, height, fps, _ = _profile_from_cfg(camera_config, cfg)
+    device = str(cfg.get("video_device", "auto"))
+    if device == "auto":
+        candidates = sorted(Path('/dev/v4l/by-id').glob('*-video-index0'))
+        if not candidates:
+            candidates = sorted(Path('/dev').glob('video*'))
+        for candidate in candidates:
+            formats = subprocess.run(
+                ['v4l2-ctl', '-d', str(candidate), '--list-formats-ext'],
+                capture_output=True, text=True, timeout=2,
+            )
+            if re.search(rf'\b{width}\s*x\s*{height}\b', formats.stdout):
+                device = str(candidate)
+                break
+        else:
+            raise RuntimeError(f'未找到支持 {width}x{height} 的 USB 双目相机')
+    camera = Node(
+        package='openarmx_head_vision_h264', executable='v4l2_mjpeg_camera',
+        name=name,
+        parameters=[{
+            'video_device': device, 'image_width': width, 'image_height': height,
+            'camera_fps': fps, 'frame_id': 'head_stereo_camera',
+            'output_topic': _raw_rgb_topic(camera_config, cfg, name),
+            'compressed_output_topic': _rgb_topic(camera_config, cfg, name),
+            'publish_raw': False, 'publish_compressed': True,
+        }], output='screen',
+    )
+    exposure = cfg.get('exposure_control', {})
+    controller = Node(
+        package='openarmx_head_vision_h264', executable='v4l2_auto_exposure_controller',
+        name='head_stereo_exposure',
+        parameters=[{
+            'enabled': bool(exposure.get('enabled', True)),
+            'video_device': device,
+            'compressed_image_topic': _rgb_topic(camera_config, cfg, name),
+            'prefer_compressed_image': True, 'side_by_side': True,
+            'camera_fps': float(fps),
+            'exposure_mode': str(exposure.get('mode', 'auto')),
+            'fixed_exposure': round(float(exposure.get('fixed_exposure_ms', 8.0)) * 10),
+            'target_luma': float(exposure.get('target_luma', 80.0)),
+            'deadband_luma': float(exposure.get('deadband_luma', 8.0)),
+            'min_exposure': int(exposure.get('min_exposure', 3)),
+            'max_exposure': int(exposure.get('max_exposure', int(10000 / fps))),
+            'min_gain': int(exposure.get('min_gain', 0)),
+            'max_gain': int(exposure.get('max_gain', 60)),
+            'control_gain': bool(exposure.get('control_gain', False)),
+            'exposure_step': int(exposure.get('exposure_step', 6)),
+            'gain_step': int(exposure.get('gain_step', 8)),
+            'update_interval': float(exposure.get('update_interval', 0.5)),
+            'startup_auto_seconds': float(exposure.get('startup_auto_seconds', 1.5)),
+            'set_sharpness': int(exposure.get('sharpness', 2)),
+            'power_line_frequency': int(exposure.get('power_line_frequency', 1)),
+            'max_white_fraction': float(exposure.get('max_white_fraction', 0.03)),
+        }], output='screen',
+    )
+    return [camera, controller]
+
+
 def launch_setup(context, *args, **kwargs):
     """动态创建相机节点"""
     camera_config = _load_camera_config(LaunchConfiguration('camera_config').perform(context))
@@ -400,7 +461,8 @@ def launch_setup(context, *args, **kwargs):
     # 校验头部 D435i 配置
     head_cfg = _get_camera_cfg(camera_config, "head")
     head_name = _launch_name(camera_config, "head")
-    if enabled_cameras['head']:
+    head_is_stereo = head_cfg.get('camera_model') == 'USB_STEREO'
+    if enabled_cameras['head'] and not head_is_stereo:
         head_width, head_height, head_fps, _ = _profile_from_cfg(camera_config, head_cfg)
         is_valid, message = validate_d435_profile(head_width, head_height, head_fps)
         if not is_valid:
@@ -450,7 +512,9 @@ def launch_setup(context, *args, **kwargs):
             _launch_name(camera_config, "right_wrist"), _get_camera_cfg(camera_config, "right_wrist"),
             camera_config, enable_depth=enable_depth, rgb_qos_override=camera_rgb_qos,
         ))
-    if enabled_cameras['head']:
+    if enabled_cameras['head'] and head_is_stereo:
+        camera_nodes.extend(create_usb_stereo_nodes(head_name, head_cfg, camera_config))
+    elif enabled_cameras['head']:
         camera_nodes.append(create_realsense_d435_node(
             _launch_name(camera_config, "head"), _get_camera_cfg(camera_config, "head"),
             camera_config, enable_depth=enable_depth, rgb_qos_override=camera_rgb_qos,
@@ -470,6 +534,7 @@ def launch_setup(context, *args, **kwargs):
         for key in ("left_wrist", "right_wrist", "head", "base")
         if enabled_cameras.get(key, False)
         if _rgb_use_compressed(camera_config, _get_camera_cfg(camera_config, key))
+        if not (key == 'head' and head_is_stereo)
     ]
     depth_republish_specs = [
         (
@@ -480,6 +545,7 @@ def launch_setup(context, *args, **kwargs):
         for key in ("left_wrist", "right_wrist", "head", "base")
         if enabled_cameras.get(key, False)
         if _depth_use_compressed(camera_config, _get_camera_cfg(camera_config, key))
+        if not (key == 'head' and head_is_stereo)
     ]
 
     # 创建 OpenFlex JPEG 转发节点，将原始图像转换为压缩图像。

@@ -94,7 +94,7 @@ def build(self) -> QWidget:
     workflow_layout.addWidget(QLabel('模型类型'), 1, 2)
     self.training_model_combo = QComboBox()
     self.training_model_combo.setObjectName('trainingModelCombo')
-    self.training_model_combo.addItems(['ACT', 'Pi0', 'Pi0.5', 'XVLA'])
+    self.training_model_combo.addItems(['ACT', 'Diffusion', 'Pi0.5', 'GR00T N1.6', 'Pi0', 'XVLA'])
     self.training_model_combo.currentTextChanged.connect(self._on_training_model_changed)
     workflow_layout.addWidget(self.training_model_combo, 1, 3, 1, 2)
     self.training_pretrained_label = QLabel('预训练模型路径')

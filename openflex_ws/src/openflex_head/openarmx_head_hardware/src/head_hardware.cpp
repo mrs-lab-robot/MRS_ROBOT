@@ -200,10 +200,18 @@ hardware_interface::CallbackReturn OpenArmX_HeadHW::on_activate(
   auto head_motors = head.get_all_motors();
   auto head_devices = head.get_all_devices();
 
-  // 1) Disable all motors
-  if (!openarmx_->disable_all()) {
+  // 1) Disable all motors. A freshly powered bus can miss the first command;
+  //    retry before switching modes, otherwise CSP/MIT mode may not take effect
+  //    and the controller will appear active while the head never moves.
+  bool disabled = openarmx_->disable_all();
+  if (!disabled) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    openarmx_->recv_all();
+    disabled = openarmx_->disable_all();
+  }
+  if (!disabled) {
     RCLCPP_WARN(rclcpp::get_logger("OpenArmX_HeadHW"),
-                "Some motors failed to disable, continuing...");
+                "Some motors failed to disable after retry, continuing...");
   }
   std::this_thread::sleep_for(std::chrono::milliseconds(10));
 
@@ -225,8 +233,14 @@ hardware_interface::CallbackReturn OpenArmX_HeadHW::on_activate(
   std::this_thread::sleep_for(std::chrono::milliseconds(200));
   openarmx_->recv_all();
 
-  // 2) Enable all motors
-  if (!openarmx_->enable_all()) {
+  // 2) Enable all motors. Retry once for the same cold-bus reason.
+  bool enabled = openarmx_->enable_all();
+  if (!enabled) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    openarmx_->recv_all();
+    enabled = openarmx_->enable_all();
+  }
+  if (!enabled) {
     RCLCPP_ERROR(rclcpp::get_logger("OpenArmX_HeadHW"),
                  "Failed to enable head motors");
     return CallbackReturn::ERROR;

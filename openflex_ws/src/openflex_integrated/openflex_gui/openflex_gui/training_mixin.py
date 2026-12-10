@@ -11,6 +11,7 @@ import os
 import re
 import signal
 import sys
+import time
 import subprocess
 import time
 from dataclasses import asdict, replace
@@ -52,6 +53,108 @@ class TrainingMixin:
     """Mixin providing training and inference functionality for MainWindow."""
 
 # Method: _inference_task_config (lines 1190-1197)
+    def _inference_backend(self) -> str:
+        combo = getattr(self, 'inference_backend_combo', None)
+        return str(combo.currentData() or 'lerobot') if combo is not None else 'lerobot'
+
+    def _on_inference_backend_changed(self, _index: int = 0):
+        groot = self._inference_backend() == 'groot16'
+        for widget_name in ('inference_experiment_combo', 'inference_checkpoint_combo',
+                            'inference_model_refresh_button'):
+            widget = getattr(self, widget_name, None)
+            if widget is not None:
+                widget.setEnabled(not groot)
+        if groot:
+            path_edit = getattr(self, 'inference_model_path_edit', None)
+            current = path_edit.text().strip() if path_edit is not None else ''
+            if not current or current.rstrip('/').endswith('/outputs'):
+                if path_edit is not None:
+                    path_edit.setText(str(
+                        Path(_WORKSPACE_DIR).parent / 'openflex_models' / 'GR00T-N1.6-3B_pick_10000'
+                    ))
+            for combo_name, placeholder in (
+                ('inference_experiment_combo', 'GR00T N1.6（按模型目录）'),
+                ('inference_checkpoint_combo', 'GR00T N1.6'),
+            ):
+                combo = getattr(self, combo_name, None)
+                if combo is not None:
+                    blocker = QSignalBlocker(combo)
+                    combo.clear()
+                    combo.addItem(placeholder, None)
+                    del blocker
+            self._refresh_groot_model_selection()
+        else:
+            self._refresh_inference_model_catalog()
+
+    def _load_groot_inference_requirements(self) -> dict:
+        path_text = self.inference_model_path_edit.text().strip()
+        if not path_text:
+            raise ValueError('请先填写 GR00T 模型目录')
+        model_path = Path(os.path.expanduser(path_text))
+        if not model_path.is_dir():
+            raise ValueError(f'GR00T 模型目录不存在：{model_path}')
+        if not (model_path / 'config.json').is_file():
+            raise ValueError(f'GR00T 模型目录缺少 config.json：{model_path}')
+        weights = list(model_path.glob('model*.safetensors'))
+        if not weights and not (model_path / 'model.safetensors.index.json').is_file():
+            raise ValueError(f'GR00T 模型目录缺少权重文件：{model_path}')
+        meta = Path(_WORKSPACE_DIR) / 'datasets' / 'pick' / 'meta'
+        schema = meta / 'openflex_effective_schema.yaml'
+        camera = meta / 'openflex_camera_config.yaml'
+        if not schema.is_file() or not camera.is_file():
+            raise ValueError(f'缺少 OpenFlex schema/相机配置：{meta}')
+        steps = '未知'
+        match = re.search(r'(\d+)$', model_path.name)
+        if match:
+            steps = int(match.group(1))
+        return {
+            'model_path': str(model_path),
+            'experiment_name': 'GR00T N1.6',
+            'checkpoint_name': model_path.name,
+            'model_type': 'GR00T N1.6',
+            'training_steps': steps,
+            'config': {},
+            'dataset_path': str(meta.parent),
+            'dataset_repo_id': 'local/eval_openflex_policy',
+            'schema_path': str(schema),
+            'schema_source': str(schema),
+            'camera_path': str(camera),
+            'plan_path': '',
+            'fps': self.inference_fps_spin.value(),
+            'state_names': [],
+            'action_names': [],
+            'cameras': {'head', 'left', 'right'},
+            'tactile': set(),
+            'lidar': True,
+            'fast_lio': True,
+            'groot': True,
+        }
+
+    def _refresh_groot_model_selection(self):
+        try:
+            requirements = self._load_groot_inference_requirements()
+        except (OSError, ValueError) as exc:
+            self._inference_selected_experiment = None
+            self._inference_selected_model_path = None
+            self._inference_sensor_requirements = None
+            self._inference_sensor_ready = False
+            self.inference_detected_model.setText(f'GR00T 模型无效：{exc}')
+            self.inference_input_summary.setText('等待有效的 GR00T 模型目录')
+            self.inference_sensor_detail.setText('等待有效的 GR00T 模型目录')
+            self._refresh_inference_sensor_readiness()
+            self._refresh_simulation_task_buttons()
+            return
+        self._inference_selected_experiment = {'name': 'GR00T N1.6'}
+        self._inference_selected_model_path = requirements['model_path']
+        self._inference_sensor_requirements = requirements
+        self._inference_sensor_ready = False
+        self.inference_detected_model.setText(
+            f"GR00T N1.6 · {Path(requirements['model_path']).name}"
+        )
+        self._apply_inference_sensor_requirements(requirements)
+        self._refresh_inference_sensor_readiness()
+        self._refresh_simulation_task_buttons()
+
     def _inference_task_config(self) -> SimulationTaskConfig:
         """Use the inference page's output directory for the active task."""
         config = self._simulation_task_config()
@@ -115,6 +218,9 @@ class TrainingMixin:
     def _refresh_inference_model_catalog(self):
         if not hasattr(self, 'inference_experiment_combo'):
             return
+        if self._inference_backend() == 'groot16':
+            self._refresh_groot_model_selection()
+            return
         root = Path(os.path.expanduser(self.inference_model_path_edit.text().strip()))
         catalog = []
         if root.is_dir() and (root / 'config.json').is_file():
@@ -174,6 +280,12 @@ class TrainingMixin:
 # Method: _on_inference_model_path_changed (lines 3596-3608)
     def _on_inference_model_path_changed(self, _text: str):
         """Invalidate a previously selected checkpoint when the root changes."""
+        if self._inference_backend() == 'groot16':
+            self._inference_selected_model_path = None
+            self._inference_sensor_requirements = None
+            self._inference_sensor_ready = False
+            self._invalidate_simulation_inference_preflight()
+            return
         self._inference_selected_experiment = None
         self._inference_selected_model_path = None
         blocker = QSignalBlocker(self.inference_experiment_combo)
@@ -480,9 +592,11 @@ class TrainingMixin:
         def stream_ready(topic: str) -> bool:
             return topic in topics
 
-        camera_ready = all(
-            stream_ready(self.camera_controls[key]['topic'])
-            for key in requirements['cameras']
+        requested_cameras = requirements['cameras']
+        camera_keys = [key for key in requested_cameras if key in self.camera_controls]
+        camera_ready = (
+            all(stream_ready(self.camera_controls[key]['topic']) for key in camera_keys)
+            if camera_keys else (None if not requested_cameras else False)
         )
         tactile_ready = all(
             stream_ready(self.tactile_controls[key]['topic'])
@@ -528,6 +642,8 @@ class TrainingMixin:
 
 # Method: _load_inference_sensor_requirements (lines 3884-3943)
     def _load_inference_sensor_requirements(self):
+        if self._inference_backend() == 'groot16':
+            return self._load_groot_inference_requirements()
         selected_path = getattr(self, '_inference_selected_model_path', None)
         model_path = Path(selected_path).expanduser() if selected_path else Path('')
         if not selected_path:
@@ -554,9 +670,10 @@ class TrainingMixin:
         if not isinstance(features, dict):
             raise ValueError('checkpoint/config.json 缺少 input_features')
         if self.runtime_mode == 'real':
-            if str(config.get('type', '')).lower() != 'act':
+            model_type = str(config.get('type', '')).lower()
+            if model_type not in {'act', 'pi05'}:
                 raise ValueError(
-                    f"当前 GUI 真机一键推理仅接入 ACT 脚本；"
+                    f"当前 GUI 真机一键推理支持 ACT / pi0.5；"
                     f"{config.get('type', '未知')} 需要对应模型脚本的传感器与触觉适配。"
                 )
             resolver = os.path.join(
@@ -652,20 +769,26 @@ class TrainingMixin:
         tactile_text = '、'.join(sorted(requirements['tactile'])) or '无触觉'
         lio_text = 'Livox + FAST-LIO' if requirements['lidar'] else '无底盘定位'
         config = requirements.get('config', {})
-        input_features = config.get('input_features', {})
-        output_features = config.get('output_features', {})
-        input_shapes = ', '.join(
-            f"{name.removeprefix('observation.')}={feature.get('shape', '?')}"
-            for name, feature in input_features.items()
-        )
-        output_shapes = ', '.join(
-            f"{name}={feature.get('shape', '?')}"
-            for name, feature in output_features.items()
-        ) or '未知'
-        self.inference_input_summary.setText(
-            f"{requirements['model_type']} · 训练步数 {requirements['training_steps']}\n"
-            f"输入：{input_shapes or '无'}\n输出：{output_shapes}"
-        )
+        if requirements.get('groot'):
+            self.inference_input_summary.setText(
+                f"{requirements['model_type']} · 训练步数 {requirements['training_steps']}\n"
+                f"输入：3 路相机 + 25 维状态\n输出：22 维动作"
+            )
+        else:
+            input_features = config.get('input_features', {})
+            output_features = config.get('output_features', {})
+            input_shapes = ', '.join(
+                f"{name.removeprefix('observation.')}={feature.get('shape', '?')}"
+                for name, feature in input_features.items()
+            )
+            output_shapes = ', '.join(
+                f"{name}={feature.get('shape', '?')}"
+                for name, feature in output_features.items()
+            ) or '未知'
+            self.inference_input_summary.setText(
+                f"{requirements['model_type']} · 训练步数 {requirements['training_steps']}\n"
+                f"输入：{input_shapes or '无'}\n输出：{output_shapes}"
+            )
         self.inference_sensor_detail.setText(
             f"相机：{selected_text}  |  触觉：{tactile_text}  |  定位：{lio_text}"
         )
@@ -750,6 +873,11 @@ class TrainingMixin:
         )
         for server in self._training_servers:
             self.training_server_combo.addItem(server['name'], server)
+        # 优先选中用户保存的真实训练服务器，而不是随仓库附带的示例配置。
+        for index in range(self.training_server_combo.count()):
+            if isinstance(self.training_server_combo.itemData(index), dict):
+                self.training_server_combo.setCurrentIndex(index)
+                break
         self.training_server_combo.blockSignals(False)
         self._on_training_server_changed(self.training_server_combo.currentIndex())
 
@@ -931,6 +1059,32 @@ class TrainingMixin:
             self.training_pretrained_path_edit.setVisible(needs_pretrained)
             self.training_tokenizer_label.setVisible(needs_tokenizer)
             self.training_tokenizer_path_edit.setVisible(needs_tokenizer)
+            if model == 'Pi0.5' and needs_pretrained:
+                self._prefill_pi05_pretrained_path()
+            hint = {
+                'Diffusion': 'Diffusion 需要所有相机图像分辨率一致的数据集（例如 pick_uniform）；建议 50000 步、batch 8。',
+                'Pi0.5': 'Pi0.5 将使用独立的 pi05 环境，默认从 pi05_base 预训练权重继续训练；建议 15000 步、batch 4。',
+                'GR00T N1.6': 'GR00T N1.6 使用独立的 gr00t16 环境和 v2 数据集（含 meta/modality.json，例如 pick_uniform_gr00t）；建议 10000 步、batch 8。',
+            }.get(model)
+            if hint and hasattr(self, 'training_log'):
+                self.training_log.append(f'[模型类型] {hint}')
+
+    def _prefill_pi05_pretrained_path(self):
+        edit = getattr(self, 'training_pretrained_path_edit', None)
+        if edit is None or edit.text().strip():
+            return
+        try:
+            server = self._selected_training_server()
+        except Exception:
+            return
+        python_path = str(server.get('python', '') or '')
+        home_dir = ''
+        for marker in ('/miniforge3/', '/miniconda3/', '/anaconda3/'):
+            if marker in python_path:
+                home_dir = python_path.split(marker, 1)[0]
+                break
+        if home_dir:
+            edit.setText(f'{home_dir}/models/pi05_base')
 
 
 
@@ -1413,20 +1567,26 @@ class TrainingMixin:
         tactile_text = '、'.join(sorted(requirements['tactile'])) or '无触觉'
         lio_text = 'Livox + FAST-LIO' if requirements['lidar'] else '无底盘定位'
         config = requirements.get('config', {})
-        input_features = config.get('input_features', {})
-        output_features = config.get('output_features', {})
-        input_shapes = ', '.join(
-            f"{name.removeprefix('observation.')}={feature.get('shape', '?')}"
-            for name, feature in input_features.items()
-        )
-        output_shapes = ', '.join(
-            f"{name}={feature.get('shape', '?')}"
-            for name, feature in output_features.items()
-        ) or '未知'
-        self.inference_input_summary.setText(
-            f"{requirements['model_type']} · 训练步数 {requirements['training_steps']}\n"
-            f"输入：{input_shapes or '无'}\n输出：{output_shapes}"
-        )
+        if requirements.get('groot'):
+            self.inference_input_summary.setText(
+                f"{requirements['model_type']} · 训练步数 {requirements['training_steps']}\n"
+                f"输入：3 路相机 + 25 维状态\n输出：22 维动作"
+            )
+        else:
+            input_features = config.get('input_features', {})
+            output_features = config.get('output_features', {})
+            input_shapes = ', '.join(
+                f"{name.removeprefix('observation.')}={feature.get('shape', '?')}"
+                for name, feature in input_features.items()
+            )
+            output_shapes = ', '.join(
+                f"{name}={feature.get('shape', '?')}"
+                for name, feature in output_features.items()
+            ) or '未知'
+            self.inference_input_summary.setText(
+                f"{requirements['model_type']} · 训练步数 {requirements['training_steps']}\n"
+                f"输入：{input_shapes or '无'}\n输出：{output_shapes}"
+            )
         if self.runtime_mode == 'real':
             self.inference_input_summary.setToolTip(
                 '状态字段（按模型输入顺序）：\n' + '\n'.join(requirements['state_names'])
@@ -1506,6 +1666,22 @@ class TrainingMixin:
             self.inference_log.append(control_issue)
             return
         self._prepare_real_inference_sensors()
+
+    def _release_real_inference_occupancy(self):
+        """Inference finished: close sensors started here and release whole-body control."""
+        if self.runtime_mode != 'real':
+            return
+        try:
+            self._on_close_inference_sensors()
+        except Exception as exc:
+            self.inference_log.append(f'[真机推理] 自动关闭传感器失败：{exc}')
+        try:
+            proc = getattr(self, '_proc_bringup', None)
+            if proc is not None and self._process_running(proc):
+                self.inference_log.append('[真机推理] 推理结束，自动退出整机控制占用。')
+                self._on_stop_bringup()
+        except Exception as exc:
+            self.inference_log.append(f'[真机推理] 自动停止整机控制失败：{exc}')
 
     def _on_close_inference_sensors(self):
         """Stop only sensors started by this inference page."""

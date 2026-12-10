@@ -8,6 +8,7 @@ find_package(std_msgs REQUIRED)
 rosidl_generate_interfaces(${PROJECT_NAME}
   "msg/TactileFrame.msg"
   "srv/CalibrateTactile.srv"
+  "srv/TactileControl.srv"
   DEPENDENCIES std_msgs
 )
 

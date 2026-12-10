@@ -11,9 +11,17 @@ string stream_id
 uint64 sequence
 uint16 rows
 uint16 cols
-uint16[] raw
+uint8[] raw
 float32[] normalized
 bool valid
 uint8 status
 string status_message
 float32 frame_rate_hz
+
+# Output matrix orientation and recording ownership.
+bool flip_ud
+bool flip_lr
+bool orientation_confirmed
+bool orientation_confirming
+bool orientation_locked
+string orientation_owner

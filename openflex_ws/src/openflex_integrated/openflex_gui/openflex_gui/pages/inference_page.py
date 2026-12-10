@@ -4,11 +4,11 @@ from __future__ import annotations
 from PySide6.QtCore import QUrl
 from PySide6.QtGui import QDesktopServices
 
-from PySide6.QtCore import Qt
-from PySide6.QtWidgets import (
+from ..main_window import (
     QAbstractItemView,
     QCheckBox,
     QComboBox,
+    QFont,
     QFrame,
     QGridLayout,
     QHBoxLayout,
@@ -19,12 +19,10 @@ from PySide6.QtWidgets import (
     QSpinBox,
     QVBoxLayout,
     QWidget,
+    Qt,
+    _WORKSPACE_DIR,
+    os
 )
-from PySide6.QtGui import QFont
-
-from ..main_window import _WORKSPACE_DIR
-
-import os
 from ..arena_evaluation import OPENFLEX_BATCH_TASKS
 
 
@@ -78,45 +76,55 @@ def build(self) -> QWidget:
     model_layout.setHorizontalSpacing(10)
     model_layout.setVerticalSpacing(8)
     model_card_layout.addLayout(model_layout)
-    model_layout.addWidget(QLabel('模型目录'), 0, 0)
+    model_layout.addWidget(QLabel('推理环境'), 0, 0)
+    self.inference_backend_combo = QComboBox()
+    self.inference_backend_combo.setObjectName('inferenceBackend')
+    self.inference_backend_combo.addItem('LeRobot 策略', 'lerobot')
+    self.inference_backend_combo.addItem('GR00T N1.6（本机）', 'groot16')
+    self.inference_backend_combo.currentIndexChanged.connect(
+        self._on_inference_backend_changed
+    )
+    model_layout.addWidget(self.inference_backend_combo, 0, 1, 1, 3)
+
+    model_layout.addWidget(QLabel('模型目录'), 1, 0)
     self.inference_model_path_edit = QLineEdit(os.path.join(_WORKSPACE_DIR, 'outputs'))
     self.inference_model_path_edit.setObjectName('inferenceModelPath')
     self.inference_model_path_edit.setPlaceholderText('例如：/home/user/openflex_ws/outputs')
-    model_layout.addWidget(self.inference_model_path_edit, 0, 1)
+    model_layout.addWidget(self.inference_model_path_edit, 1, 1)
     model_browse = self._button('选择目录', 'secondary')
     self.inference_model_browse_button = model_browse
     model_browse.setObjectName('inferenceModelBrowseButton')
     model_browse.clicked.connect(self._choose_inference_model)
-    model_layout.addWidget(model_browse, 0, 2)
+    model_layout.addWidget(model_browse, 1, 2)
     refresh_models = self._button('刷新', 'secondary')
     self.inference_model_refresh_button = refresh_models
     refresh_models.setObjectName('inferenceModelRefreshButton')
     refresh_models.setToolTip('重新扫描模型和 checkpoint')
     refresh_models.clicked.connect(self._refresh_inference_model_catalog)
-    model_layout.addWidget(refresh_models, 0, 3)
+    model_layout.addWidget(refresh_models, 1, 3)
 
-    model_layout.addWidget(QLabel('模型'), 1, 0)
+    model_layout.addWidget(QLabel('模型'), 2, 0)
     self.inference_experiment_combo = QComboBox()
     self.inference_experiment_combo.setObjectName('inferenceExperiment')
     self.inference_experiment_combo.addItem('请选择模型', None)
     self.inference_experiment_combo.currentIndexChanged.connect(
         self._on_inference_experiment_changed
     )
-    model_layout.addWidget(self.inference_experiment_combo, 1, 1)
-    model_layout.addWidget(QLabel('Checkpoint'), 1, 2)
+    model_layout.addWidget(self.inference_experiment_combo, 2, 1)
+    model_layout.addWidget(QLabel('Checkpoint'), 2, 2)
     self.inference_checkpoint_combo = QComboBox()
     self.inference_checkpoint_combo.setObjectName('inferenceCheckpoint')
     self.inference_checkpoint_combo.addItem('请先选择模型', None)
     self.inference_checkpoint_combo.currentIndexChanged.connect(
         self._on_inference_checkpoint_changed
     )
-    model_layout.addWidget(self.inference_checkpoint_combo, 1, 3)
+    model_layout.addWidget(self.inference_checkpoint_combo, 2, 3)
 
     model_type_label = QLabel('请选择模型和 checkpoint')
     model_type_label.setObjectName('inferenceDetectedModel')
     model_type_label.setWordWrap(True)
     self.inference_detected_model = model_type_label
-    model_layout.addWidget(model_type_label, 2, 0, 1, 4)
+    model_layout.addWidget(model_type_label, 3, 0, 1, 4)
 
     inputs_card = QFrame()
     self.inference_inputs_card = inputs_card
@@ -476,21 +484,29 @@ def build(self) -> QWidget:
     self.inference_resume_button.setObjectName('inferenceResumeButton')
     self.inference_stop_button = self._button('停止推理', 'danger')
     self.inference_stop_button.setObjectName('inferenceStopButton')
+    self.inference_human_takeover_button = self._button('启用遥操作接管', 'primary')
+    self.inference_human_takeover_button.setObjectName('inferenceHumanTakeoverButton')
+    self.inference_human_takeover_button.setToolTip(
+        '启用 VR 遥操作接管通道：推理保持运行；按住 Pico Grip 接管手臂/夹爪，松开恢复策略'
+    )
     for button in (
         self.inference_start_button,
         self.inference_pause_button, self.inference_resume_button,
         self.inference_stop_button,
+        self.inference_human_takeover_button,
     ):
         button.setEnabled(False)
     self.inference_start_button.clicked.connect(self._on_start_simulation_inference)
     self.inference_pause_button.clicked.connect(self._on_pause_simulation_inference)
     self.inference_resume_button.clicked.connect(self._on_resume_simulation_inference)
     self.inference_stop_button.clicked.connect(self._on_stop_simulation_inference)
+    self.inference_human_takeover_button.clicked.connect(self._on_inference_human_takeover)
     inference_controls = QHBoxLayout()
     inference_controls.setSpacing(8)
     for button in (
         self.inference_start_button, self.inference_pause_button,
-        self.inference_resume_button, self.inference_stop_button,
+        self.inference_resume_button, self.inference_human_takeover_button,
+        self.inference_stop_button,
     ):
         inference_controls.addWidget(button)
     inference_controls.addStretch(1)

@@ -40,12 +40,12 @@ namespace PVRSampleFW {
         return stereo_mode_;
     }
 
-    void VideoPlane::SetRotate180(bool enabled) {
-        rotate_180_ = enabled;
+    void VideoPlane::SetFlipVertical(bool enabled) {
+        flip_vertical_ = enabled;
     }
 
-    bool VideoPlane::IsRotate180() const {
-        return rotate_180_;
+    bool VideoPlane::IsFlipVertical() const {
+        return flip_vertical_;
     }
 
     void VideoPlane::SetFlipHorizontal(bool enabled) {
@@ -63,18 +63,16 @@ namespace PVRSampleFW {
     XrVector2f VideoPlane::GetTexCoordScale(bool right_eye) const {
         (void)right_eye;
         if (!stereo_mode_) {
-            const bool reverse_u = flip_horizontal_ != rotate_180_;
-            return {reverse_u ? -1.0f : 1.0f,
-                    rotate_180_ ? -1.0f : 1.0f};
+            return {flip_horizontal_ ? -1.0f : 1.0f,
+                    flip_vertical_ ? -1.0f : 1.0f};
         }
         return {0.5f, 1.0f};
     }
 
     XrVector2f VideoPlane::GetTexCoordOffset(bool right_eye) const {
         if (!stereo_mode_) {
-            const bool reverse_u = flip_horizontal_ != rotate_180_;
-            return {reverse_u ? 1.0f : 0.0f,
-                    rotate_180_ ? 1.0f : 0.0f};
+            return {flip_horizontal_ ? 1.0f : 0.0f,
+                    flip_vertical_ ? 1.0f : 0.0f};
         }
         return right_eye ? XrVector2f{0.5f, 0.0f} : XrVector2f{0.0f, 0.0f};
     }

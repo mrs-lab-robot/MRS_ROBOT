@@ -6,6 +6,8 @@ Motor management methods extracted from MainWindow.
 This mixin contains all motor and CAN bus related functionality.
 """
 
+import os
+
 from PySide6.QtWidgets import QWidget, QVBoxLayout, QGroupBox, QHBoxLayout, QPushButton, QLabel
 from PySide6.QtCore import QProcess, QTimer
 
@@ -72,72 +74,82 @@ class MotorMixin:
         return page
 
     def _on_enable_can(self):
-        """Handle enable CAN button click."""
-        if self._proc_can is not None and self._proc_can.state() != QProcess.NotRunning:
-            self.can_status_label.setText('CAN 总线已在运行')
+        if self._deployment_blocks_action('启用 CAN'):
             return
         self._start_enable_can()
 
     def _start_enable_can(self):
-        """Start the CAN enable process."""
-        self._proc_can = QProcess(self)
-        self._proc_can.readyReadStandardOutput.connect(
-            lambda: self._append_log(self._proc_can.readAllStandardOutput().data().decode())
-        )
-        self._proc_can.readyReadStandardError.connect(
-            lambda: self._append_log(self._proc_can.readAllStandardError().data().decode())
-        )
-        self._proc_can.finished.connect(self._enable_can_worker)
-
-        self.can_status_label.setText('正在启动 CAN 总线...')
-        self._set_can_buttons_enabled(False)
-        self._append_log('[CAN] 启动 CAN 总线')
-
         from .constants import CAN_HELPER
-        self._proc_can.start('pkexec', [CAN_HELPER])
-
-    def _enable_can_worker(self, exit_code, exit_status):
-        """Handle CAN enable process completion."""
-        if exit_code == 0 and exit_status == QProcess.NormalExit:
-            self.can_status_label.setText('CAN 总线已启动')
-            self._append_log('[CAN] CAN 总线启动成功')
-            self._set_can_buttons_enabled(True)
-            self._refresh_can_ui_state()
-        else:
-            self.can_status_label.setText(f'CAN 总线启动失败（退出码 {exit_code}）')
-            self._append_log(f'[CAN] CAN 总线启动失败（退出码 {exit_code}）')
-            self._set_can_buttons_enabled(True)
+        self._run_can_helper(CAN_HELPER, '启用')
 
     def _on_disable_can(self):
-        """Handle disable CAN button click."""
-        if self._proc_can_disable is not None and self._proc_can_disable.state() != QProcess.NotRunning:
-            self.can_status_label.setText('CAN 总线正在停止中')
+        if self._deployment_blocks_action('禁用 CAN'):
             return
-        self._proc_can_disable = QProcess(self)
-        self._proc_can_disable.readyReadStandardOutput.connect(
-            lambda: self._append_log(self._proc_can_disable.readAllStandardOutput().data().decode())
-        )
-        self._proc_can_disable.readyReadStandardError.connect(
-            lambda: self._append_log(self._proc_can_disable.readAllStandardError().data().decode())
-        )
-        self._proc_can_disable.finished.connect(self._disable_can_worker)
-
-        self.can_status_label.setText('正在停止 CAN 总线...')
-        self._set_can_buttons_enabled(False)
-        self._append_log('[CAN] 停止 CAN 总线')
-
         from .constants import DISABLE_CAN_HELPER
-        self._proc_can_disable.start('pkexec', [DISABLE_CAN_HELPER])
+        self._run_can_helper(DISABLE_CAN_HELPER, '禁用')
 
-    def _disable_can_worker(self, exit_code, exit_status):
-        """Handle CAN disable process completion."""
-        if exit_code == 0 and exit_status == QProcess.NormalExit:
-            self.can_status_label.setText('CAN 总线已停止')
-            self._append_log('[CAN] CAN 总线已停止')
+    def _run_can_helper(self, helper: str, action: str):
+        """Run the existing privilege-aware helper without blocking the GUI."""
+        if getattr(self, '_can_process', None) is not None:
+            self._log(f'CAN 正在配置中，请等待当前操作完成')
+            return
+        if not os.path.isfile(helper):
+            self._log_err(f'CAN helper 不存在: {helper}')
+            self.dot_can.set_state('error')
+            self._refresh_can_ui_state()
+            return
+
+        process = QProcess(self)
+        self._can_process = process
+        process.readyReadStandardOutput.connect(
+            lambda: self._can_log_output(process.readAllStandardOutput(), error=False)
+        )
+        process.readyReadStandardError.connect(
+            lambda: self._can_log_output(process.readAllStandardError(), error=True)
+        )
+        process.finished.connect(
+            lambda code, status: self._on_can_process_finished(process, action, code, status)
+        )
+        process.errorOccurred.connect(
+            lambda error: self._on_can_process_error(process, action, error)
+        )
+        self._set_can_buttons_enabled(False, False)
+        self.dot_can.set_state('running')
+        self._log(f'{action}全部 CAN 通道...')
+        # The helper handles pkexec itself and sets the display authorization.
+        process.start('bash', [helper])
+
+    def _can_log_output(self, data, *, error: bool):
+        message = bytes(data).decode('utf-8', errors='replace').strip()
+        if message:
+            (self._log_err if error else self._log)(message)
+
+    def _on_can_process_error(self, process, action: str, error):
+        if error == QProcess.FailedToStart and self._can_process is process:
+            self._log_err(f'{action} CAN helper 未能启动: {process.errorString()}')
+            self._finish_can_process(process)
+
+    def _on_can_process_finished(self, process, action: str, code: int, status):
+        if self._can_process is not process:
+            return
+        self._can_log_output(process.readAllStandardOutput(), error=False)
+        self._can_log_output(process.readAllStandardError(), error=True)
+        can_success = code == 0 and status == QProcess.NormalExit
+        if can_success:
+            self._log_ok(f'全部 CAN 通道已{action}')
         else:
-            self.can_status_label.setText(f'CAN 总线停止失败（退出码 {exit_code}）')
-            self._append_log(f'[CAN] CAN 总线停止失败（退出码 {exit_code}）')
-        self._set_can_buttons_enabled(True)
+            self._log_err(f'{action} CAN helper 失败 (code={code}): {process.errorString()}')
+        self._finish_can_process(process)
+        if action == '启用' and getattr(self, '_combined_preflight_active', False):
+            if can_success:
+                QTimer.singleShot(0, self._on_combined_can_ready)
+            else:
+                self._start_sequence_after_can = False
+                self._abort_combined_start('自动启用 CAN 失败，已取消整机+VR启动')
+
+    def _finish_can_process(self, process):
+        self._can_process = None
+        process.deleteLater()
         self._refresh_can_ui_state()
 
     def _refresh_can_ui_state(self):

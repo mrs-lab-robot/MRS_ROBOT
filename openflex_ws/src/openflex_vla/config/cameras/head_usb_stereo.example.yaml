@@ -1,0 +1,28 @@
+# 将 cameras.head 合并到机器自己的完整相机 profile 中；此片段不能单独 launch。
+# video_device 可在机器 profile 中替换为稳定的 /dev/v4l/by-id/ 路径。
+cameras:
+  head:
+    launch_name: cam_head
+    camera_model: USB_STEREO
+    video_device: auto
+    raw_rgb_topic: /cam_head/color/image
+    rgb_topic: /cam_head/color/image/compressed
+    width: 960
+    height: 540
+    stereo_eye: left
+    stereo_swap_eyes: true
+    launch_width: 3840
+    launch_height: 1080
+    launch_fps: 60
+    fps: 60
+    use_compressed: true
+    exposure_control:
+      enabled: true
+      mode: auto
+      fixed_exposure_ms: 8.0
+      target_luma: 80.0
+      min_exposure: 3
+      max_exposure: 166
+      max_gain: 60
+      control_gain: false  # 本相机固件会覆盖标准增益写入，默认只调曝光时间。
+      power_line_frequency: 1  # 50 Hz

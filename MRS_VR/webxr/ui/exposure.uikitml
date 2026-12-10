@@ -1,0 +1,68 @@
+<Container width="600" height="1120" border-radius="24" overflow="hidden">
+  <Container id="panel-content" width="100%" height="100%" background-color="#34414b" border-color="#637780" border-width="1" border-radius="24" padding="28" flex-direction="column" gap="16">
+    <Container id="exposure-controls" display="flex" width="100%" height="100%" flex-direction="column" gap="16">
+      <Text font-size="32" color="#edf2f4" text="头部曝光" id="exposure-title"></Text>
+      <Container flex-direction="row" gap="14">
+        <Button id="exposure-auto" height="64" flex-grow="1" flex-basis="0" background-color="#50665d" border-radius="14" align-items="center" justify-content="center">
+          <Text font-size="28" color="#e3ebee" text="自动"></Text>
+        </Button>
+        <Button id="exposure-fixed" height="64" flex-grow="1" flex-basis="0" background-color="#44535f" border-radius="14" align-items="center" justify-content="center">
+          <Text font-size="28" color="#e3ebee" text="固定"></Text>
+        </Button>
+      </Container>
+      <Text id="exposure-current" font-size="25" color="#afbec9" text="当前曝光：连接中"></Text>
+      <Container id="exposure-row-target" flex-direction="column" gap="4">
+        <Container flex-direction="row" justify-content="space-between">
+          <Text font-size="25" color="#afbec9" text="目标亮度"></Text>
+          <Text id="exposure-value-target" font-size="25" color="#e3ebee" text="—"></Text>
+        </Container>
+        <Slider id="exposure-slider-target" width="100%" min="40" max="160" step="1" value="80" size="md"></Slider>
+      </Container>
+      <Container id="exposure-row-fixed" flex-direction="column" gap="4">
+        <Container flex-direction="row" justify-content="space-between">
+          <Text font-size="25" color="#afbec9" text="固定时间"></Text>
+          <Text id="exposure-value-fixed" font-size="25" color="#e3ebee" text="—"></Text>
+        </Container>
+        <Slider id="exposure-slider-fixed" width="100%" min="0.3" max="16.6" step="0.1" value="8" size="md"></Slider>
+      </Container>
+      <Container id="exposure-row-minimum" flex-direction="column" gap="4">
+        <Container flex-direction="row" justify-content="space-between">
+          <Text font-size="25" color="#afbec9" text="自动下限"></Text>
+          <Text id="exposure-value-minimum" font-size="25" color="#e3ebee" text="—"></Text>
+        </Container>
+        <Slider id="exposure-slider-minimum" width="100%" min="0.3" max="16.6" step="0.1" value="0.3" size="md"></Slider>
+      </Container>
+      <Container id="exposure-row-maximum" flex-direction="column" gap="4">
+        <Container flex-direction="row" justify-content="space-between">
+          <Text font-size="25" color="#afbec9" text="自动上限"></Text>
+          <Text id="exposure-value-maximum" font-size="25" color="#e3ebee" text="—"></Text>
+        </Container>
+        <Slider id="exposure-slider-maximum" width="100%" min="0.3" max="16.6" step="0.1" value="16.6" size="md"></Slider>
+      </Container>
+      <Container id="exposure-row-interval" flex-direction="column" gap="4">
+        <Container flex-direction="row" justify-content="space-between">
+          <Text font-size="25" color="#afbec9" text="检查间隔"></Text>
+          <Text id="exposure-value-interval" font-size="25" color="#e3ebee" text="—"></Text>
+        </Container>
+        <Slider id="exposure-slider-interval" width="100%" min="0.1" max="2" step="0.1" value="0.5" size="md"></Slider>
+      </Container>
+      <Container id="exposure-row-step" flex-direction="column" gap="4">
+        <Container flex-direction="row" justify-content="space-between">
+          <Text font-size="25" color="#afbec9" text="调整步长"></Text>
+          <Text id="exposure-value-step" font-size="25" color="#e3ebee" text="—"></Text>
+        </Container>
+        <Slider id="exposure-slider-step" width="100%" min="0.1" max="2" step="0.1" value="0.6" size="md"></Slider>
+      </Container>
+      <Text id="exposure-settings-status" font-size="23" color="#afbec9" text="保存后生效"></Text>
+      <Container flex-grow="1"></Container>
+      <Container flex-direction="row" gap="14" flex-shrink="0">
+        <Button id="exposure-close" height="64" background-color="#44535f" border-radius="14" align-items="center" justify-content="center" flex-grow="1" flex-basis="0">
+          <Text font-size="27" color="#e3ebee" text="退出"></Text>
+        </Button>
+        <Button id="exposure-save" height="64" flex-grow="1" flex-basis="0" background-color="#b6cdbf" border-radius="14" align-items="center" justify-content="center">
+          <Text font-size="27" color="#223a30" text="保存"></Text>
+        </Button>
+      </Container>
+    </Container>
+  </Container>
+</Container>

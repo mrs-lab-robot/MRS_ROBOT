@@ -75,6 +75,8 @@ class Ros2CameraConfig(CameraConfig):
         depth_use_compressed: 是否使用 compressedDepth 深度图话题
         qos_reliability: QoS 可靠性策略 ("best_effort" 或 "reliable")
         queue_size: 订阅队列深度
+        stereo_eye: 双目并排图像选取的逻辑眼，None 表示保留整幅
+        stereo_swap_eyes: 原始双目图像是否为右眼在前
     """
 
     image_topic: str = "/camera/color/image_raw"
@@ -90,6 +92,12 @@ class Ros2CameraConfig(CameraConfig):
     depth_visualization_channels: int = 3
     qos_reliability: str = "best_effort"  # "best_effort" 延迟低，"reliable" 保证送达
     queue_size: int = 1  # 只保留最新帧，减少延迟
+    stereo_eye: str | None = None
+    stereo_swap_eyes: bool = False
+
+    def __post_init__(self):
+        if self.stereo_eye not in (None, "left", "right"):
+            raise ValueError("stereo_eye must be left, right, or None")
 
 
 class Ros2Camera(Camera):
@@ -357,14 +365,13 @@ class Ros2Camera(Camera):
                 logger.error(f"Failed to decode compressed image from {self.config.image_topic}")
                 return
 
+            frame = self._postprocess_image(frame)
+
             # cv2.imdecode 返回 BGR 格式
             # 根据配置的 color_mode 进行转换
             if self.config.color_mode == ColorMode.RGB:
                 frame = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
             # 否则保持 BGR
-
-            # 应用后处理（旋转、resize）
-            frame = self._postprocess_image(frame)
 
             with self._lock:
                 self._latest_frame = frame
@@ -519,6 +526,12 @@ class Ros2Camera(Camera):
 
     def _postprocess_image(self, frame: NDArray[Any]) -> NDArray[Any]:
         """应用后处理：旋转等。"""
+        if self.config.stereo_eye is not None:
+            if frame.shape[1] % 2 != 0:
+                raise ValueError("Stereo image width must be even")
+            eye_width = frame.shape[1] // 2
+            eye_index = int(self.config.stereo_eye == "right") ^ int(self.config.stereo_swap_eyes)
+            frame = frame[:, eye_index * eye_width:(eye_index + 1) * eye_width]
         if self.rotation is not None:
             frame = cv2.rotate(frame, self.rotation)
         target_size = (int(self.config.width), int(self.config.height))

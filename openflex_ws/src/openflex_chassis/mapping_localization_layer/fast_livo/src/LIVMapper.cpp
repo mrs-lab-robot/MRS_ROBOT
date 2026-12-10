@@ -788,10 +788,19 @@ void LIVMapper::standard_pcl_cbk(const sensor_msgs::msg::PointCloud2::ConstShare
   {
     RCLCPP_ERROR(this->node->get_logger(),"lidar loop back, clear buffer");
     lid_raw_data_buffer.clear();
+    lid_header_time_buffer.clear();
+    lidar_pushed = false;
   }
   // ROS_INFO("get point cloud at time: %.6f", stamp2Sec(msg->header.stamp));
   PointCloudXYZI::Ptr ptr(new PointCloudXYZI());
   p_pre->process(msg, ptr);
+  if (!ptr || ptr->size() <= 1)
+  {
+    RCLCPP_WARN_THROTTLE(this->node->get_logger(), *this->node->get_clock(), 5000,
+                         "Discarding LiDAR frame with fewer than two usable points");
+    mtx_buffer.unlock();
+    return;
+  }
   lid_raw_data_buffer.push_back(ptr);
   lid_header_time_buffer.push_back(cur_head_time);
   last_timestamp_lidar = cur_head_time;
@@ -824,13 +833,16 @@ void LIVMapper::livox_pcl_cbk(const livox_ros_driver2::msg::CustomMsg::ConstShar
   {
     RCLCPP_ERROR(this->node->get_logger(), "lidar loop back, clear buffer");
     lid_raw_data_buffer.clear();
+    lid_header_time_buffer.clear();
+    lidar_pushed = false;
   }
   RCLCPP_DEBUG(this->node->get_logger(), "get point cloud at time: %.6f", stamp2Sec(msg->header.stamp));
   PointCloudXYZI::Ptr ptr(new PointCloudXYZI());
   p_pre->process(msg, ptr);
 
-  if (!ptr || ptr->empty()) {
-    RCLCPP_ERROR(this->node->get_logger(), "Received an empty point cloud");
+  if (!ptr || ptr->size() <= 1) {
+    RCLCPP_WARN_THROTTLE(this->node->get_logger(), *this->node->get_clock(), 5000,
+                         "Discarding LiDAR frame with fewer than two usable points");
     mtx_buffer.unlock();
     return;
   }
@@ -969,6 +981,17 @@ void LIVMapper::img_cbk(const sensor_msgs::msg::Image::ConstSharedPtr &msg_in)
 
 bool LIVMapper::sync_packages(LidarMeasureGroup &meas)
 {
+  // A sparse scan must not remain at the head forever: newer valid scans
+  // and IMU messages would otherwise accumulate without any odometry.
+  while (!lid_raw_data_buffer.empty() &&
+         (!lid_raw_data_buffer.front() || lid_raw_data_buffer.front()->size() <= 1))
+  {
+    lid_raw_data_buffer.pop_front();
+    lid_header_time_buffer.pop_front();
+    lidar_pushed = false;
+    RCLCPP_WARN_THROTTLE(this->node->get_logger(), *this->node->get_clock(), 5000,
+                         "Discarding unusable LiDAR frame from synchronization queue");
+  }
   if (lid_raw_data_buffer.empty() && lidar_en) return false;
   // Image timeout fallback: if in LIVO mode but no image arrives for too long,
   // degrade to LIO-only processing to keep odometry and point cloud alive.

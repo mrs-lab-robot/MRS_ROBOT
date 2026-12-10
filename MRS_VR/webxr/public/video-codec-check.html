@@ -1,0 +1,237 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MRS 视频解码诊断</title>
+<style>
+  :root { color-scheme: light dark; font-family: system-ui, sans-serif; }
+  body { max-width: 960px; margin: 24px auto; padding: 0 16px; line-height: 1.6; }
+  button { font: inherit; padding: 10px 16px; margin: 4px 8px 4px 0; }
+  table { border-collapse: collapse; width: 100%; }
+  th, td { text-align: left; padding: 8px; border-bottom: 1px solid #8886; }
+  pre { white-space: pre-wrap; overflow-wrap: anywhere; padding: 12px; background: #8882; }
+  canvas { width: 100%; height: auto; background: black; }
+</style>
+<h1>MRS 视频解码诊断</h1>
+<p>请在 PICO 自带浏览器中测试。在原主界面的同一个标签页打开本页，避免旧网页占用头部视频通道。本页不发送本体控制指令，也不改变编码配置。</p>
+<p>支持检查针对 3840×1080 的候选配置。现有 MRS 网页图传只接 H.264，其他格式仅做能力初筛。浏览器报告支持不代表能够持续低延迟播放；“优先硬件”只是请求偏好，不能证明实际硬解。</p>
+<button id="probe">检查格式支持</button>
+<button id="connect">接收当前头部视频（30 秒）</button>
+<button id="stop" disabled>停止接收</button>
+<p id="environment"></p>
+<table>
+  <thead><tr><th>候选格式</th><th>默认选择</th><th>请求优先硬件</th></tr></thead>
+  <tbody id="support"></tbody>
+</table>
+<h2>实际头部视频</h2>
+<pre id="stats">尚未接收</pre>
+<canvas id="preview" width="960" height="270"></canvas>
+<h2>诊断记录</h2>
+<pre id="log">尚未测试</pre>
+<p>接收帧率和解码输出帧率仅对应当前测试。decodeQueue 是待处理解码请求数量，不等于等待输出的帧数。解码耗时从本页提交帧到解码输出计时，不包含相机、编码或网络延迟，也不是端到端延迟。本页不进入 WebXR，因此不能替代沉浸模式性能测试。</p>
+<script>
+(() => {
+  const get = (id) => document.getElementById(id);
+  const candidates = [
+    ['H.264 4:2:0 / Constrained Baseline', 'avc1.42C032'],
+    ['H.264 4:2:0 / High', 'avc1.640032'],
+    ['H.264 High 4:2:2', 'avc1.7A0032'],
+    ['H.264 High 4:4:4 Predictive', 'avc1.F40032'],
+    ['H.265 / Main', 'hvc1.1.6.L153.B0'],
+    ['H.265 / Main 10', 'hvc1.2.4.L153.B0'],
+    ['VP9 / Profile 0', 'vp09.00.51.08'],
+    ['AV1 / Main 8-bit', 'av01.0.13M.08'],
+  ];
+  get('environment').textContent = `安全上下文：${isSecureContext}；WebCodecs：${typeof VideoDecoder !== 'undefined'}；${navigator.userAgent}`;
+  const messages = [];
+  function log(message) {
+    messages.push(`${new Date().toLocaleTimeString()} ${message}`);
+    if (messages.length > 60) messages.shift();
+    get('log').textContent = messages.join('\n');
+  }
+  function errorText(error) {
+    return error instanceof Error ? `${error.name}: ${error.message}` : String(error);
+  }
+  async function check(config) {
+    try {
+      const result = await VideoDecoder.isConfigSupported(config);
+      return result.supported ? '支持' : '不支持';
+    } catch (error) {
+      return errorText(error);
+    }
+  }
+  get('probe').onclick = async () => {
+    get('support').replaceChildren();
+    if (typeof VideoDecoder === 'undefined') {
+      log('当前浏览器没有 VideoDecoder。请使用 HTTPS，并核对 PICO 浏览器版本。');
+      return;
+    }
+    get('probe').disabled = true;
+    try {
+      for (const [name, codec] of candidates) {
+        const config = { codec, codedWidth: 3840, codedHeight: 1080, optimizeForLatency: true };
+        const normal = await check(config);
+        const hardware = await check({ ...config, hardwareAcceleration: 'prefer-hardware' });
+        const row = document.createElement('tr');
+        for (const value of [name, normal, hardware]) {
+          const cell = document.createElement('td');
+          cell.textContent = value;
+          row.append(cell);
+        }
+        get('support').append(row);
+        log(`${name} (${codec})：默认=${normal}；请求优先硬件=${hardware}`);
+      }
+    } finally {
+      get('probe').disabled = false;
+    }
+  };
+
+  let socket = null;
+  let decoder = null;
+  let timeout = null;
+  let ticker = null;
+  let configVersion = 0;
+  let stats = {};
+  const submitted = new Map();
+  const elapsed = [];
+  const canvas = get('preview');
+  const context = canvas.getContext('2d', { alpha: false });
+  function update() {
+    const seconds = stats.started ? (performance.now() - stats.started) / 1000 : 0;
+    const ordered = elapsed.slice().sort((a, b) => a - b);
+    const p95 = ordered.length ? ordered[Math.ceil(ordered.length * .95) - 1].toFixed(1) : '—';
+    get('stats').textContent = JSON.stringify({
+      codec: stats.codec || '等待配置',
+      imageSize: stats.imageSize || '—',
+      receivedFrames: stats.received || 0,
+      submittedFrames: stats.submitted || 0,
+      decodedFrames: stats.decoded || 0,
+      pendingOutputFrames: submitted.size,
+      receivedFps: seconds ? (stats.received / seconds).toFixed(1) : '—',
+      decodedFps: seconds ? (stats.decoded / seconds).toFixed(1) : '—',
+      decodeQueue: decoder?.state === 'configured' ? decoder.decodeQueueSize : 0,
+      maxDecodeQueue: stats.maxQueue || 0,
+      submitToOutputP95ms: p95,
+    }, null, 2);
+  }
+  function stop() {
+    update();
+    configVersion++;
+    clearTimeout(timeout);
+    clearInterval(ticker);
+    if (socket) {
+      const old = socket;
+      socket = null;
+      old.close();
+    }
+    if (decoder && decoder.state !== 'closed') decoder.close();
+    decoder = null;
+    submitted.clear();
+    get('connect').disabled = false;
+    get('stop').disabled = true;
+  }
+  function fail(error) {
+    log(errorText(error));
+    stop();
+  }
+  async function configure(config, currentSocket) {
+    if (config.type !== 'config') return;
+    const version = ++configVersion;
+    stats.codec = config.codec;
+    stats.imageSize = `${config.width}×${config.height} / ${config.layout}`;
+    log(`收到发送端配置：${JSON.stringify(config)}`);
+    update();
+    const settings = {
+      codec: config.codec, codedWidth: config.width,
+      codedHeight: config.height, optimizeForLatency: true,
+    };
+    const support = await VideoDecoder.isConfigSupported(settings);
+    if (socket !== currentSocket || version !== configVersion) return;
+    log(`实际码流配置支持：${support.supported}`);
+    if (!support.supported) {
+      fail(new Error(`PICO 当前浏览器不支持实际配置 ${config.codec}，尚未进入解码。`));
+      return;
+    }
+    if (decoder && decoder.state !== 'closed') decoder.close();
+    decoder = new VideoDecoder({
+      output(frame) {
+        stats.decoded++;
+        const start = submitted.get(frame.timestamp);
+        if (start !== undefined) {
+          elapsed.push(performance.now() - start);
+          submitted.delete(frame.timestamp);
+        }
+        context.drawImage(frame, 0, 0, canvas.width, canvas.height);
+        frame.close();
+      },
+      error: fail,
+    });
+    decoder.configure(settings);
+    stats.needsKeyframe = true;
+  }
+  get('connect').onclick = () => {
+    if (typeof VideoDecoder === 'undefined') {
+      log('当前浏览器没有 VideoDecoder，无法接收测试。');
+      return;
+    }
+    stop();
+    stats = { received: 0, submitted: 0, decoded: 0, maxQueue: 0, needsKeyframe: true };
+    elapsed.length = 0;
+    get('connect').disabled = true;
+    get('stop').disabled = false;
+    const protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
+    const current = new WebSocket(`${protocol}//${location.host}/video/main`);
+    socket = current;
+    current.binaryType = 'arraybuffer';
+    current.onopen = () => log('头部 WebSocket 已连接；等待配置和关键帧。');
+    current.onmessage = (event) => {
+      if (socket !== current) return;
+      if (typeof event.data === 'string') {
+        try { void configure(JSON.parse(event.data), current).catch(fail); }
+        catch (error) { fail(error); }
+        return;
+      }
+      if (!(event.data instanceof ArrayBuffer) || event.data.byteLength <= 9) return;
+      stats.started ||= performance.now();
+      stats.received++;
+      if (!decoder || decoder.state !== 'configured') return;
+      const header = new DataView(event.data);
+      const key = (header.getUint8(0) & 1) !== 0;
+      if (stats.needsKeyframe && !key) return;
+      stats.needsKeyframe = false;
+      const timestamp = Number(header.getBigUint64(1, false));
+      try {
+        submitted.set(timestamp, performance.now());
+        decoder.decode(new EncodedVideoChunk({
+          type: key ? 'key' : 'delta', timestamp,
+          data: new Uint8Array(event.data, 9),
+        }));
+        stats.submitted++;
+        stats.maxQueue = Math.max(stats.maxQueue, decoder.decodeQueueSize);
+        if (decoder.decodeQueueSize > 60) {
+          fail(new Error('待处理解码请求超过 60，停止测试；本页未主动丢帧或重置队列。'));
+        } else if (submitted.size > 120) {
+          fail(new Error(stats.decoded === 0
+            ? `已提交 ${stats.submitted} 帧，但没有任何解码输出，停止测试。配置报告支持不代表实际解码可用。`
+            : '待匹配解码输出的帧数超过 120，停止测试；请检查解码计数与时间戳。'));
+        }
+      } catch (error) { fail(error); }
+    };
+    current.onclose = (event) => {
+      if (socket !== current) return;
+      log(event.code === 4409 ? '头部通道已被其他网页占用。请关闭原视频连接后重试。'
+        : `WebSocket 关闭：code=${event.code} reason=${event.reason}`);
+      stop();
+    };
+    current.onerror = () => {
+      if (socket === current) log('WebSocket 连接错误，请核对服务与证书。');
+    };
+    ticker = setInterval(update, 500);
+    timeout = setTimeout(() => { log('30 秒接收测试结束。'); stop(); }, 30000);
+    update();
+  };
+  get('stop').onclick = () => { log('手动停止。'); stop(); };
+  window.addEventListener('pagehide', stop);
+})();
+</script>
+</html>

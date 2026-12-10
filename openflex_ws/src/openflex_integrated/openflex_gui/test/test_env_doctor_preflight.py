@@ -20,6 +20,10 @@ from openflex_gui.arena_teleop import ArenaTeleopCommandBuilder, ENV_DOCTOR_LINE
 
 
 _GUI_SRC = Path(__file__).resolve().parents[1]
+_REAL_ARENA_REPO = Path(
+    "/media/y/workdisk/project/MRS_ROBOT/MRS_ROBOT_sim/arena_benchmark"
+)
+_REAL_LEROBOT_PYTHON = Path("/home/y/miniconda3/envs/unitree_lerobot/bin/python")
 
 
 class _FakeMotorAdapter:
@@ -217,35 +221,12 @@ class EnvDoctorGuiOffscreenTest(unittest.TestCase):
 
     def setUp(self):
         self.settings_dir = tempfile.TemporaryDirectory()
-        self.fixture_root = Path(self.settings_dir.name)
         self.settings = QSettings(
             os.path.join(self.settings_dir.name, "openflex-test.ini"),
             QSettings.Format.IniFormat,
         )
         self.settings.setValue("runtime/mode", "sim")
         self.settings.sync()
-
-        arena_root = self.fixture_root / "arena"
-        arena_scripts = arena_root / "scripts"
-        arena_scripts.mkdir(parents=True)
-        (arena_scripts / "teleop_vr_openflex.py").write_text("")
-        arena_launcher = arena_scripts / "run_native_isaac.sh"
-        arena_launcher.write_text("#!/bin/sh\nexit 0\n")
-        arena_launcher.chmod(0o755)
-
-        fixture_python = self.fixture_root / "python"
-        fixture_python.write_text("#!/bin/sh\nexit 0\n")
-        fixture_python.chmod(0o755)
-
-        workspace = self.fixture_root / "openflex_ws"
-        workspace.mkdir()
-        dataset_root = workspace / "datasets" / "lerobot"
-        dataset_root.mkdir(parents=True)
-        ros_setup = self.fixture_root / "ros-setup.bash"
-        underlay_setup = self.fixture_root / "underlay.bash"
-        ros_setup.write_text("")
-        underlay_setup.write_text("")
-
         self.profile_dir = Path(self.settings_dir.name) / "simulation_machines"
         profile_store = main_window_module.SimulationMachineProfileStore(
             self.profile_dir
@@ -254,19 +235,19 @@ class EnvDoctorGuiOffscreenTest(unittest.TestCase):
             "id": "local",
             "name": "本机（环境医生测试）",
             "local": True,
-            "ros_setup": str(ros_setup),
-            "underlay_setup": str(underlay_setup),
-            "repo_root": str(self.fixture_root),
+            "ros_setup": str(Path(self.settings_dir.name) / "ros-setup.bash"),
+            "underlay_setup": str(Path(self.settings_dir.name) / "underlay.bash"),
+            "repo_root": str(_REAL_ARENA_REPO),
             "isaac_path": "",
-            "vla_workspace": str(workspace),
-            "lerobot_python": str(fixture_python),
+            "vla_workspace": "/media/y/workdisk/project/MRS_ROBOT/openflex_ws",
+            "lerobot_python": str(_REAL_LEROBOT_PYTHON),
             "lerobot_pythonpath": "",
-            "dataset_root": str(dataset_root),
-            "isaac_lab_python": str(fixture_python),
+            "dataset_root": "/media/y/workdisk/project/MRS_ROBOT/openflex_ws/datasets/lerobot",
+            "isaac_lab_python": str(_REAL_ARENA_REPO / ".venv" / "bin" / "python"),
             "episode_root": "",
             "sim_client_address": "",
-            "arena_repo_root": str(arena_root),
-            "arena_python_path": str(fixture_python),
+            "arena_repo_root": str(_REAL_ARENA_REPO),
+            "arena_python_path": str(_REAL_ARENA_REPO / ".venv" / "bin" / "python"),
             "arena_client_address": "",
             "arena_hdf5_root": "",
         })

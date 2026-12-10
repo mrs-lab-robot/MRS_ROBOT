@@ -1,0 +1,8 @@
+<Container width="1750" height="1064" border-radius="22" overflow="hidden">
+  <Container id="panel-content" width="100%" height="100%" background-opacity="0" border-radius="20" flex-direction="column">
+    <Container height="80" flex-shrink="0" background-opacity="0" padding-left="28" padding-right="28" flex-direction="row" align-items="center" justify-content="center">
+      <Text id="camera-label" font-size="36" color="#e3ebee" text="相机"></Text>
+    </Container>
+    <Container height="984" width="1750"></Container>
+  </Container>
+</Container>

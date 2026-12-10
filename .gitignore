@@ -10,16 +10,17 @@
 /install/
 /log_workdisk/
 /openflex_ws/build_*/
-/openflex_ws/build.*/
 /openflex_ws/install_*/
-/openflex_ws/install.*/
 /openflex_ws/log_*/
-/openflex_ws/log.*/
 /openflex_ws/datasets/
 /openflex_ws/outputs/
 /.codex/
 /.vscode/
 /MRS_ROBOT_sim/
+
+# Independent voice application repository; keep it physically inside this
+# checkout while preserving its own Git history and boundary.
+/MRS_ROBOT_voice/
 
 # Per-machine paths, hosts, and SSH configuration stay local
 # Machine-specific YAMLs stay local; portable examples live in examples/.
@@ -63,3 +64,14 @@ __pycache__/
 *.bak-*
 *.bak[0-9]*
 *.backup
+
+# Robot runtime, models and deployed WebXR environment
+/.runtime/
+/openflex_models/
+/openflex_ws/models/
+/MRS_VR/.venv/
+/MRS_VR/.runtime/*
+!/MRS_VR/.runtime/start-webxr.sh
+
+# Local pre-sync copies duplicate the tracked WebXR sources
+/.MRS_VR-pre-sync-*/

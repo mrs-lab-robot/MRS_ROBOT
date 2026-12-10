@@ -1,0 +1,17 @@
+<Container width="1750" height="170" border-radius="22" overflow="hidden">
+  <Container id="panel-content" width="100%" height="100%" background-color="#34414b" border-radius="20" padding="18" flex-direction="column" gap="12">
+    <Container flex-direction="row" height="46" align-items="center" justify-content="space-between">
+      <Text id="status-text" font-size="28" color="#9fbbad" text="控制连接中"></Text>
+      <Text id="feedback-text" font-size="28" color="#afbec9" text="本体等待反馈"></Text>
+    </Container>
+    <Container flex-direction="row" align-items="center" justify-content="space-between" height="52">
+      <Text id="collection-episode" font-size="32" color="#edf2f4" text="数据采集"></Text>
+      <Text id="collection-phase" font-size="32" color="#afbec9" text="等待桌面准备"></Text>
+      <Text id="collection-saved" font-size="32" color="#c6d2d8" text=""></Text>
+      <Text id="collection-time" font-size="32" color="#edf2f4" text=""></Text>
+    </Container>
+    <Container height="8" width="100%" background-color="#4a5964" border-radius="4">
+      <Container id="collection-progress" width="0%" height="8" background-color="#b6cdbf" border-radius="4"></Container>
+    </Container>
+  </Container>
+</Container>

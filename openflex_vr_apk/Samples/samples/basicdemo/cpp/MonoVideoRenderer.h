@@ -23,7 +23,6 @@ public:
     bool IsRunning() const;
     uint32_t GetTextureId() const;
     VideoStreamClient::Stats GetStats() const;
-    void SetRotate180(bool rotate_180);
 
 private:
     bool EnsureTextures();
@@ -39,7 +38,6 @@ private:
     android_app* app_{nullptr};
     VideoStreamClient client_;
     bool running_{false};
-    bool rotate_180_{false};
 
     uint32_t external_texture_id_{0};
     uint32_t texture_id_{0};

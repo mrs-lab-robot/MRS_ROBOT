@@ -38,6 +38,12 @@ export OPENFLEX_CAMERA_CONFIG=$OPENFLEX_VLA_DIR/config/cameras/cameras_config_30
 mkdir -p $OPENFLEX_WS/logs
 ```
 
+采集启动脚本 `lerobot_scripts/lerobot-record-openflex.sh` 设置 `PYTHONNOUSERSITE=1`，
+避免用户目录 `~/.local/lib/python*/site-packages` 中的包覆盖 LeRobot 环境依赖。
+如果直接调用 Python 录制入口，也应设置此变量。若启动时出现
+`RuntimeError: operator torchvision::nms does not exist`，先检查 `torch` 和
+`torchvision` 是否来自同一个 LeRobot 环境，不要直接重装或升级依赖。
+
 
 ## Camera 和 Schema 说明
 

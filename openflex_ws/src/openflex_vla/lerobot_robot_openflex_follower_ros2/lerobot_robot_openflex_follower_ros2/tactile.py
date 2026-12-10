@@ -36,7 +36,6 @@ class TactileSensorConfig:
 class TactileConfig:
     source_path: str
     representation: str
-    dtype: str
     required: bool
     max_age_ms: float
     sensors: dict[str, TactileSensorConfig]
@@ -47,7 +46,15 @@ class TactileSnapshot:
     sensor_id: str
     rows: int
     cols: int
+    stream_id: str
+    flip_ud: bool
+    flip_lr: bool
+    orientation_confirmed: bool
+    orientation_confirming: bool
+    orientation_locked: bool
+    orientation_owner: str
     raw: tuple[int, ...]
+    normalized: tuple[float, ...]
     valid: bool
     status: int
     status_message: str
@@ -81,14 +88,11 @@ def load_tactile_config(config_value: str | None) -> TactileConfig | None:
         raise ValueError(f"Unable to read tactile config: {path}") from exc
 
     data = _mapping(data, "tactile config")
-    if data.get("version", 1) != 1:
-        raise ValueError("Only version: 1 tactile configs are supported")
-    representation = str(data.get("representation", "raw_adc"))
-    dtype = str(data.get("dtype", "float32"))
-    if representation != "raw_adc":
-        raise ValueError("Tactile representation must be raw_adc for data collection")
-    if dtype != "float32":
-        raise ValueError("Tactile dtype must be float32")
+    if data.get("version") != 2:
+        raise ValueError("PyFlexiTac collection requires version: 2")
+    representation = str(data.get("representation", "pyflexitac"))
+    if representation != "pyflexitac":
+        raise ValueError("Tactile representation must be pyflexitac (raw + normalized)")
 
     try:
         max_age_ms = float(data.get("max_age_ms", 50.0))
@@ -123,7 +127,6 @@ def load_tactile_config(config_value: str | None) -> TactileConfig | None:
     return TactileConfig(
         source_path=str(path),
         representation=representation,
-        dtype=dtype,
         required=bool(data.get("required", True)),
         max_age_ms=max_age_ms,
         sensors=sensors,

@@ -41,6 +41,7 @@ except ImportError:  # pragma: no cover - depends on ROS installation
 
 try:
     from openflex_tactile_msgs.msg import TactileFrame
+    from openflex_tactile_msgs.srv import TactileControl
 except ImportError:  # pragma: no cover - reported clearly when tactile is selected
     TactileFrame = None
 
@@ -83,6 +84,7 @@ class OpenFlexRos2Interface:
         self._fk_odom_sub = None
         self._imu_sub = None
         self._tactile_subs: dict[str, Any] = {}
+        self._tactile_control_client = None
         self._tf_buffer = None
         self._tf_listener = None
 
@@ -154,6 +156,7 @@ class OpenFlexRos2Interface:
             )
 
         if self.tactile_config is not None:
+            self._tactile_control_client = self._node.create_client(TactileControl, "/tactile/control")
             tactile_qos = tactile_qos_profile()
             for sensor_id, sensor in self.tactile_config.sensors.items():
                 self._tactile_subs[sensor_id] = self._node.create_subscription(
@@ -257,10 +260,30 @@ class OpenFlexRos2Interface:
         with self._lock:
             self._last_imu = msg
 
+    def tactile_control(self, operation: str, sensor_ids: list[str], owner: str) -> None:
+        client = self._tactile_control_client
+        if client is None or not client.wait_for_service(timeout_sec=3.0):
+            raise RuntimeError("触觉方向控制服务不可用")
+        request = TactileControl.Request()
+        request.operation = operation
+        request.sensor_ids = sensor_ids
+        request.owner = owner
+        future = client.call_async(request)
+        deadline = time.monotonic() + 3.0
+        while not future.done() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        if not future.done():
+            future.cancel()
+            raise RuntimeError("触觉方向控制请求超时")
+        response = future.result()
+        if not response.accepted:
+            raise RuntimeError(response.message)
+
     def _tactile_cb(self, expected: TactileSensorConfig, msg: Any) -> None:
         rows = int(msg.rows)
         cols = int(msg.cols)
         raw = tuple(int(value) for value in msg.raw)
+        normalized = tuple(float(value) for value in msg.normalized)
         sensor_id = str(msg.sensor_id)
         valid = bool(msg.valid)
         reason = str(msg.status_message)
@@ -272,10 +295,10 @@ class OpenFlexRos2Interface:
             reason = (
                 f"shape mismatch: expected {expected.rows}x{expected.cols}, got {rows}x{cols}"
             )
-        elif len(raw) != expected.rows * expected.cols:
+        elif len(raw) != expected.rows * expected.cols or len(normalized) != expected.rows * expected.cols:
             valid = False
             reason = (
-                f"raw length mismatch: expected {expected.rows * expected.cols}, got {len(raw)}"
+                f"tactile lengths mismatch: expected {expected.rows * expected.cols}, got raw={len(raw)}, normalized={len(normalized)}"
             )
 
         stamp = getattr(getattr(msg, "header", None), "stamp", None)
@@ -286,7 +309,15 @@ class OpenFlexRos2Interface:
             sensor_id=expected.sensor_id,
             rows=rows,
             cols=cols,
+            stream_id=str(msg.stream_id),
+            flip_ud=bool(msg.flip_ud),
+            flip_lr=bool(msg.flip_lr),
+            orientation_confirmed=bool(msg.orientation_confirmed),
+            orientation_confirming=bool(msg.orientation_confirming),
+            orientation_locked=bool(msg.orientation_locked),
+            orientation_owner=str(msg.orientation_owner),
             raw=raw,
+            normalized=normalized,
             valid=valid,
             status=int(msg.status),
             status_message=reason,

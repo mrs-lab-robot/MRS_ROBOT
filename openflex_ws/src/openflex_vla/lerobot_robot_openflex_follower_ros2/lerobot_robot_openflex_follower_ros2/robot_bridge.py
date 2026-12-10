@@ -18,6 +18,7 @@ import math
 import os
 import sys
 import time
+import uuid
 from functools import cached_property
 from typing import Any
 
@@ -204,6 +205,8 @@ class OpenFlexFollowerRos2(Robot):
         self._schema: Schema | None = load_schema(config.schema_config)
         self._camera_config: CameraConfigData | None = load_camera_config(config.camera_config)
         self._tactile_config: TactileConfig | None = load_tactile_config(config.tactile_config)
+        self._tactile_recording_owner = ""
+        self._tactile_recording_state = {}
         self._camera_rgb_enabled: dict[str, bool] = {}
         self._camera_depth_enabled: dict[str, bool] = {}
         if (
@@ -455,6 +458,8 @@ class OpenFlexFollowerRos2(Robot):
                 fps=int(cam_value("fps", base_cfg.fps)),
                 width=int(cam_value("width", base_cfg.width)),
                 height=int(cam_value("height", base_cfg.height)),
+                stereo_eye=cam_value("stereo_eye", base_cfg.stereo_eye),
+                stereo_swap_eyes=bool(cam_value("stereo_swap_eyes", base_cfg.stereo_swap_eyes)),
                 color_mode=ColorMode.RGB,
                 use_depth=depth_enabled,
                 depth_use_compressed=bool(
@@ -1012,18 +1017,60 @@ class OpenFlexFollowerRos2(Robot):
 
         return ft
 
+    def begin_tactile_recording(self) -> dict[str, dict[str, bool]]:
+        if self._tactile_config is None:
+            return {}
+        owner = uuid.uuid4().hex
+        ids = list(self._tactile_config.sensors)
+        self._tactile_recording_owner = owner
+        deadline = time.monotonic() + 3.0
+        try:
+            self.ros2.tactile_control("lock", ids, owner)
+            while time.monotonic() < deadline:
+                snapshots = {key: self.ros2.get_tactile_snapshot(key) for key in ids}
+                if all(sample is not None and sample.valid and sample.orientation_confirmed
+                       and not sample.orientation_confirming and sample.orientation_locked
+                       and sample.orientation_owner == owner
+                       and (time.monotonic() - sample.received_monotonic_s) * 1000 <= self._tactile_config.max_age_ms
+                       for sample in snapshots.values()):
+                    self._tactile_recording_state = {
+                        key: (sample.flip_ud, sample.flip_lr, sample.stream_id)
+                        for key, sample in snapshots.items()
+                    }
+                    return {key: {"flip_ud": sample.flip_ud, "flip_lr": sample.flip_lr}
+                            for key, sample in snapshots.items()}
+                time.sleep(0.01)
+            raise RuntimeError("等待触觉方向确认/录制锁状态超时")
+        except Exception:
+            try:
+                self.end_tactile_recording()
+            except Exception:
+                logger.warning("录制启动失败后未能确认释放触觉锁", exc_info=True)
+            raise
+
+    def end_tactile_recording(self) -> None:
+        owner = self._tactile_recording_owner
+        if not owner:
+            return
+        try:
+            self.ros2.tactile_control("unlock", list(self._tactile_recording_state), owner)
+        finally:
+            self._tactile_recording_owner = ""
+            self._tactile_recording_state = {}
+
     @cached_property
     def tactile_features(self) -> dict[str, dict[str, Any]]:
         """Dataset features kept separate from LeRobot 0.4 visual tuple handling."""
         if self._tactile_config is None:
             return {}
         return {
-            f"observation.tactile.{sensor_id}": {
-                "dtype": "float32",
+            f"observation.tactile.{sensor_id}.{field}": {
+                "dtype": dtype,
                 "shape": (sensor.rows, sensor.cols),
                 "names": ["row", "column"],
             }
             for sensor_id, sensor in self._tactile_config.sensors.items()
+            for field, dtype in (("raw", "uint8"), ("normalized", "float32"))
         }
 
     @cached_property
@@ -1344,7 +1391,7 @@ class OpenFlexFollowerRos2(Robot):
                             cfg, channels=cfg.depth_visualization_channels
                         )
 
-        # --- 柔电触觉 raw ADC ---
+        # --- PyFlexiTac raw + normalized, from the same ROS frame ---
         if self._tactile_config is not None:
             now = time.monotonic()
             for sensor_id, sensor in self._tactile_config.sensors.items():
@@ -1360,15 +1407,19 @@ class OpenFlexFollowerRos2(Robot):
                         f"柔电触觉 {sensor_id} 数据超时：{age_ms:.1f} ms "
                         f"> {self._tactile_config.max_age_ms:.1f} ms"
                     )
-                raw = np.asarray(snapshot.raw, dtype=np.float32)
+                if self._tactile_recording_owner:
+                    expected = self._tactile_recording_state[sensor_id]
+                    if (not snapshot.orientation_confirmed or snapshot.orientation_confirming
+                            or snapshot.orientation_owner != self._tactile_recording_owner
+                            or not snapshot.orientation_locked
+                            or (snapshot.flip_ud, snapshot.flip_lr, snapshot.stream_id) != expected):
+                        raise ValueError(f"触觉 {sensor_id} 方向、连接或录制锁发生变化，停止录制")
                 expected_size = sensor.rows * sensor.cols
-                if raw.size != expected_size:
-                    raise ValueError(
-                        f"柔电触觉 {sensor_id} 数据长度错误：{raw.size} != {expected_size}"
-                    )
-                obs[f"observation.tactile.{sensor_id}"] = raw.reshape(
-                    sensor.rows, sensor.cols
-                )
+                for field, dtype in (("raw", np.uint8), ("normalized", np.float32)):
+                    values = np.asarray(getattr(snapshot, field), dtype=dtype)
+                    if values.size != expected_size:
+                        raise ValueError(f"柔电触觉 {sensor_id}.{field} 数据长度错误：{values.size} != {expected_size}")
+                    obs[f"observation.tactile.{sensor_id}.{field}"] = values.reshape(sensor.rows, sensor.cols)
 
         return obs
 
@@ -1558,4 +1609,5 @@ class OpenFlexFollowerRos2(Robot):
     def disconnect(self) -> None:
         if not self._has_active_connection():
             raise DeviceNotConnectedError(f"{self} is not connected.")
+        self.end_tactile_recording()
         self._disconnect_components()

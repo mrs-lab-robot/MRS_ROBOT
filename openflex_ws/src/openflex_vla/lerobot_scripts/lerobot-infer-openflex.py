@@ -23,6 +23,12 @@ import yaml
 from openflex_inference_contract import load_prepared_plan, prepare, schema_io_names
 
 
+# The host has a user-site tokenizers that shadows every conda env and is
+# incompatible with the env transformers. Keep the inference subprocess
+# isolated from user-site packages so the env's own tokenizers is used.
+os.environ["PYTHONNOUSERSITE"] = "1"
+
+
 def _find_workspace_root(start: Path) -> Path:
     for candidate in (start, *start.parents):
         if (candidate / "src" / "openflex_vla" / "lerobot_scripts" / "lerobot_record_openflex.py").is_file():
@@ -42,6 +48,8 @@ def _env_with_openflex_paths(workspace_root: Path) -> dict[str, str]:
     env["PYTHONPATH"] = ":".join(str(p) for p in paths) + (f":{existing}" if existing else "")
     env.setdefault("OPENFLEX_DISABLED_CAMERAS", "")
     env.setdefault("OPENFLEX_CAMERA_WARMUP", "2")
+    # Emit machine-readable per-step inference records for the GUI log.
+    env.setdefault("OPENFLEX_INFER_LOG", "1")
     return env
 
 
@@ -176,6 +184,17 @@ def main() -> int:
         help="Whether to keep the evaluation dataset after inference.",
     )
     parser.add_argument(
+        "--hil_enabled",
+        type=lambda value: str(value).strip().lower() in {"1", "true", "yes", "on"},
+        default=True,
+        help="Enable Phase-1 HIL: policy + teleop in the same episode, with intervention override.",
+    )
+    parser.add_argument(
+        "--hil_topic_prefix",
+        default="/intervention",
+        help="ROS topic prefix used by the intervention VR source.",
+    )
+    parser.add_argument(
         "extra_args",
         nargs=argparse.REMAINDER,
         help="Extra arguments forwarded after `--`, for example -- --policy.device=cuda",
@@ -234,6 +253,23 @@ def main() -> int:
     ]
     if auto_tactile:
         cmd.append(f"--robot.tactile_config={auto_tactile}")
+    if args.hil_enabled:
+        cmd.extend([
+            "--openflex_hil_enabled=true",
+            "--teleop.type=openarmx_leader_ros2",
+            f"--teleop.ros2.left_command_topic={args.hil_topic_prefix}/left_forward_position_controller/commands",
+            f"--teleop.ros2.right_command_topic={args.hil_topic_prefix}/right_forward_position_controller/commands",
+            "--teleop.ros2.enable_base=false",
+            "--teleop.ros2.enable_head=false",
+            "--teleop.ros2.enable_lift=false",
+            "--teleop.ros2.require_live_commands=true",
+            "--teleop.ros2.require_non_arm_commands=false",
+            "--teleop.ros2.require_both_arm_commands=false",
+            "--teleop.ros2.connect_timeout_s=25.0",
+            "--teleop.ros2.command_timeout_s=1.0",
+        ])
+        if use_schema:
+            cmd.append(f"--teleop.schema_config={schema_config}")
     if model_path.resolve() == (workspace_root / "outputs" / "pick_TEST06_act_300" / "checkpoints" / "000300" / "pretrained_model").resolve():
         cmd.append("--robot.max_relative_target=0.01")
     if use_schema:
@@ -254,8 +290,14 @@ def main() -> int:
 
     print("Run robot hardware before deployment:")
     print("  ros2 launch openarmx_lerobot wholebody_vla_record.launch.py")
-    print("Keep VR teleop stopped during deployment:")
-    print("  do not run wholebody_vr_teleop.launch.py")
+    if args.hil_enabled:
+        print("Phase-1 HIL enabled: the inference recorder reads VR intervention commands from")
+        print(f"  {args.hil_topic_prefix}/left_forward_position_controller/commands")
+        print(f"  {args.hil_topic_prefix}/right_forward_position_controller/commands")
+        print("Hold the Pico grip to override arm/gripper actions in the same episode.")
+    else:
+        print("Keep VR teleop stopped during deployment:")
+        print("  do not run wholebody_vr_teleop.launch.py")
     if use_schema:
         print("Using schema_config:")
         print(f"  {schema_config}")

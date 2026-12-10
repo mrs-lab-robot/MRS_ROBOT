@@ -1,6 +1,11 @@
 """UI builder for one OpenFleX control-center page."""
 from __future__ import annotations
 
+import yaml
+
+from ..constants import TACTILE_DRIVER_CONFIG
+from ..tactile_widgets import TactileFlipSwitch
+from openflex_tactile_driver.orientation import load_orientations
 from ..main_window import (
     QCheckBox,
     QComboBox,
@@ -22,8 +27,8 @@ def build(self) -> QWidget:
     page = QWidget()
     page.setObjectName('sensorsPage')
     root = QVBoxLayout(page)
-    root.setContentsMargins(28, 22, 28, 24)
-    root.setSpacing(12)
+    root.setContentsMargins(28, 16, 28, 18)
+    root.setSpacing(8)
     page_root = root
 
     heading = QHBoxLayout()
@@ -58,7 +63,7 @@ def build(self) -> QWidget:
     self.sensor_content_container = QWidget()
     content_root = QVBoxLayout(self.sensor_content_container)
     content_root.setContentsMargins(0, 0, 0, 0)
-    content_root.setSpacing(12)
+    content_root.setSpacing(8)
     root.addWidget(self.sensor_content_container)
     root = content_root
 
@@ -78,7 +83,7 @@ def build(self) -> QWidget:
     overview_card.setObjectName('sensorOverviewCard')
     self.sensor_overview_card = overview_card
     overview_layout = QHBoxLayout(overview_card)
-    overview_layout.setContentsMargins(18, 12, 18, 12)
+    overview_layout.setContentsMargins(18, 8, 18, 8)
     overview_layout.setSpacing(18)
     overview_title = QLabel('运行状态')
     overview_title.setObjectName('cardTitle')
@@ -118,11 +123,11 @@ def build(self) -> QWidget:
     camera_card = QFrame()
     camera_card.setObjectName('sensorCameraCard')
     camera_layout = QVBoxLayout(camera_card)
-    camera_layout.setContentsMargins(18, 14, 18, 16)
-    camera_layout.setSpacing(8)
+    camera_layout.setContentsMargins(18, 10, 18, 10)
+    camera_layout.setSpacing(5)
     camera_title = QLabel('相机传感')
     camera_title.setObjectName('cardTitle')
-    camera_copy = QLabel('选择帧率后启动；图传和预览按每路设置。')
+    camera_copy = QLabel('选择帧率与头部相机；一键应用会重启相机和图传，采集中不可切换。')
     camera_copy.setObjectName('cardCopy')
     camera_copy.setWordWrap(True)
     self.sensor_camera_copy = camera_copy
@@ -131,6 +136,12 @@ def build(self) -> QWidget:
     self.sensor_camera_profile.addItem('相机传感 · 30 Hz', 'vla_30fps')
     self.sensor_camera_profile.addItem('相机传感 · 15 Hz', 'stable_15fps')
     self.sensor_camera_profile.addItem('相机传感 · 10 Hz', 'stable_10fps')
+    self.sensor_head_camera = QComboBox()
+    self.sensor_head_camera.setObjectName('sensorHeadCamera')
+    self.sensor_head_camera.addItem('头部相机 · 自动识别（优先 USB 双目）', 'auto')
+    self.sensor_head_camera.addItem('头部相机 · RealSense', 'realsense')
+    self.sensor_head_camera.addItem('头部相机 · USB 双目', 'usb_stereo')
+    self.sensor_head_camera.setToolTip('启动时识别接入设备；仅切换头部，保留双手和底盘配置。不在采集中自动热切换。')
     self.sensor_camera_frequency_header = QLabel('采集 Hz')
     self.sensor_camera_frequency_header.setObjectName('sensorCameraFrequencyHeader')
     self.sensor_camera_frequency_header.setVisible(False)
@@ -145,18 +156,24 @@ def build(self) -> QWidget:
     self.btn_camera_stop = self._button('停止相机', 'danger')
     self.btn_camera_stop.setEnabled(False)
     self.btn_camera_stop.clicked.connect(self._on_stop_camera_viewer)
+    self.btn_camera_apply = self._button('一键应用相机和 VR 图传', 'primary')
+    self.btn_camera_apply.setObjectName('cameraApplyButton')
+    self.btn_camera_apply.setToolTip('先停止旧图传和相机，再按当前选择启动；同步采集配置并确保 VR 网页服务运行。不启动本体控制。')
+    self.btn_camera_apply.clicked.connect(self._on_apply_camera_and_video)
     camera_actions.addWidget(self.btn_camera_ros)
     camera_actions.addWidget(self.btn_camera)
     camera_actions.addWidget(self.btn_camera_stop)
+    camera_actions.addWidget(self.btn_camera_apply)
     camera_actions.addStretch(1)
     camera_layout.addWidget(camera_title)
     camera_layout.addWidget(camera_copy)
     camera_layout.addWidget(self.sensor_camera_profile)
+    camera_layout.addWidget(self.sensor_head_camera)
 
     camera_grid = QGridLayout()
     self.sensor_camera_grid = camera_grid
     camera_grid.setHorizontalSpacing(14)
-    camera_grid.setVerticalSpacing(5)
+    camera_grid.setVerticalSpacing(3)
     camera_grid.setColumnStretch(0, 1)
     self.sensor_camera_header_labels = {}
     for column, text in enumerate(('相机', '启用', '图传', '显示', '状态')):
@@ -248,10 +265,10 @@ def build(self) -> QWidget:
     preview_row = QHBoxLayout()
     preview_row.setSpacing(6)
     for key, label, _topic in camera_specs:
-        preview_label = QLabel(f'{label}\n未选择预览')
+        preview_label = QLabel('未选择预览')
         preview_label.setObjectName(f'camera{key.title()}PreviewImage')
         preview_label.setAlignment(Qt.AlignCenter)
-        preview_label.setMinimumHeight(160)
+        preview_label.setMinimumHeight(108)
         preview_label.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
         preview_label.setMinimumWidth(150)
         preview_label.setStyleSheet(
@@ -269,8 +286,8 @@ def build(self) -> QWidget:
     lidar_card.setObjectName('sensorLidarCard')
     self.sensor_lidar_card = lidar_card
     lidar_layout = QVBoxLayout(lidar_card)
-    lidar_layout.setContentsMargins(18, 14, 18, 16)
-    lidar_layout.setSpacing(8)
+    lidar_layout.setContentsMargins(6, 4, 6, 4)
+    lidar_layout.setSpacing(4)
     lidar_title = QLabel('Livox MID360S 雷达')
     lidar_title.setObjectName('cardTitle')
     self.sensor_lidar_title = lidar_title
@@ -302,16 +319,15 @@ def build(self) -> QWidget:
     })
     lidar_layout.addWidget(lidar_sim_row)
     lidar_layout.addWidget(imu_sim_row)
-    lidar_layout.addStretch(1)
     lidar_layout.addLayout(lidar_actions)
     tactile_card = QFrame()
     tactile_card.setObjectName('sensorTactileCard')
     tactile_layout = QVBoxLayout(tactile_card)
-    tactile_layout.setContentsMargins(18, 14, 18, 16)
-    tactile_layout.setSpacing(8)
-    tactile_title = QLabel('柔电触觉')
+    tactile_layout.setContentsMargins(18, 10, 18, 10)
+    tactile_layout.setSpacing(5)
+    tactile_title = QLabel('触觉传感')
     tactile_title.setObjectName('cardTitle')
-    tactile_copy = QLabel('柔电触觉采集与热力图预览。')
+    tactile_copy = QLabel('柔电触觉采集与热力图、点阵图预览。')
     tactile_copy.setObjectName('cardCopy')
     tactile_copy.setWordWrap(True)
     self.sensor_tactile_copy = tactile_copy
@@ -359,7 +375,7 @@ def build(self) -> QWidget:
     self.sensor_tactile_hardware_panel = QWidget()
     tactile_hardware_layout = QVBoxLayout(self.sensor_tactile_hardware_panel)
     tactile_hardware_layout.setContentsMargins(0, 0, 0, 0)
-    tactile_hardware_layout.setSpacing(8)
+    tactile_hardware_layout.setSpacing(5)
     self.sensor_tactile_profile = QComboBox()
     self.sensor_tactile_profile.setObjectName('sensorTactileProfile')
     for label, profile_id, rate in (
@@ -374,9 +390,9 @@ def build(self) -> QWidget:
     tactile_hardware_layout.addWidget(self.sensor_tactile_profile)
     tactile_grid = QGridLayout()
     tactile_grid.setHorizontalSpacing(14)
-    tactile_grid.setVerticalSpacing(4)
+    tactile_grid.setVerticalSpacing(3)
     tactile_grid.setColumnStretch(0, 1)
-    for column, text in enumerate(('传感器', '启用', '显示', '状态')):
+    for column, text in enumerate(('传感器', '启用', '显示', '状态', '上下翻转', '左右翻转', '显示模式')):
         header = QLabel(text)
         header.setObjectName('cardCopy')
         header.setAlignment(Qt.AlignLeft | Qt.AlignVCenter if column in (0, 3) else Qt.AlignCenter)
@@ -389,21 +405,58 @@ def build(self) -> QWidget:
         ('r_l_inner', '右手内侧左', '/tactile/r_l_inner/frame', True),
         ('r_r_inner', '右手内侧右', '/tactile/r_r_inner/frame', True),
     )
+    try:
+        with open(TACTILE_DRIVER_CONFIG, encoding='utf-8') as stream:
+            tactile_config = (yaml.safe_load(stream) or {}).get('sensors', {})
+    except (OSError, yaml.YAMLError):
+        tactile_config = {}
+    try:
+        saved_orientations = load_orientations()
+    except (OSError, ValueError, yaml.YAMLError) as exc:
+        saved_orientations = {}
+        QTimer.singleShot(0, lambda message=str(exc): self._sensor_log_err(message))
+    tactile_grid.setColumnMinimumWidth(4, 86)
+    tactile_grid.setColumnMinimumWidth(5, 86)
+    tactile_grid.setColumnMinimumWidth(6, 86)
     for row, (key, label, topic, default_enabled) in enumerate(tactile_specs, start=1):
         name = QLabel(label)
         name.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
         enabled = QCheckBox()
         enabled.setObjectName(f'tactile{key.title().replace("_", "")}Enabled')
+        default_enabled = self.settings.value(
+            f'tactile/{key}/enabled', default_enabled, type=bool,
+        )
         enabled.setChecked(default_enabled)
+        flips = []
+        for axis, checked in zip(('ud', 'lr'), saved_orientations.get(key, (False, False))):
+            switch = TactileFlipSwitch()
+            switch.setObjectName(f'tactile{key.title().replace("_", "")}Flip{axis.upper()}')
+            switch.setAccessibleName(f'{label} ' + ('上下翻转' if axis == 'ud' else '左右翻转'))
+            switch.setChecked(checked)
+            switch.setEnabled(False)
+            switch.setToolTip('启动触觉后可实时调整；确认后保存方向')
+            switch.toggled.connect(lambda _checked, key=key: self._on_tactile_flip_changed(key))
+            flips.append(switch)
         display = QCheckBox('显示')
         display.setObjectName(f'tactile{key.title().replace("_", "")}Preview')
         display.setEnabled(default_enabled)
+        display_mode = TactileFlipSwitch()
+        display_mode.setObjectName(f'tactile{key.title().replace("_", "")}DisplayMode')
+        display_mode.setAccessibleName(f'{label} 显示模式')
+        display_mode.setToolTip('左侧：热力图；右侧：点阵图（红框标出接触区域，红箭头指向接触中心）')
+        display_mode.setChecked(False)
+        display_mode.toggled.connect(
+            lambda checked, key=key: self._on_tactile_display_mode_changed(key, checked)
+        )
         status = QLabel('● 未检测')
         status.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
         status.setStyleSheet('color: #9aa4b2;')
         self.tactile_controls[key] = {
             'enabled': enabled, 'display': display, 'status': status,
             'topic': topic,
+            'port': str(tactile_config.get(key, {}).get('port', '')),
+            'flip_ud': flips[0], 'flip_lr': flips[1],
+            'display_mode': display_mode,
         }
         enabled.toggled.connect(
             lambda checked, key=key: self._on_tactile_enable_changed(key, checked)
@@ -413,21 +466,41 @@ def build(self) -> QWidget:
         tactile_grid.addWidget(enabled, row, 1, alignment=Qt.AlignCenter)
         tactile_grid.addWidget(display, row, 2, alignment=Qt.AlignCenter)
         tactile_grid.addWidget(status, row, 3)
+        tactile_grid.addWidget(flips[0], row, 4, alignment=Qt.AlignCenter)
+        tactile_grid.addWidget(flips[1], row, 5, alignment=Qt.AlignCenter)
+        tactile_grid.addWidget(display_mode, row, 6, alignment=Qt.AlignCenter)
     tactile_hardware_layout.addLayout(tactile_grid)
-    tactile_preview_row = QHBoxLayout()
-    tactile_preview_row.setSpacing(6)
-    for key, label, _topic, _default_enabled in tactile_specs:
-        preview_label = QLabel(f'{label}\n未选择显示')
+    tactile_preview_grid = QGridLayout()
+    tactile_preview_grid.setHorizontalSpacing(10)
+    tactile_preview_grid.setVerticalSpacing(6)
+    tactile_preview_grid.setColumnStretch(0, 1)
+    tactile_preview_grid.setColumnStretch(1, 1)
+    for index, (key, label, _topic, _default_enabled) in enumerate(tactile_specs):
+        preview_panel = QWidget()
+        preview_panel_layout = QVBoxLayout(preview_panel)
+        preview_panel_layout.setContentsMargins(0, 0, 0, 0)
+        preview_panel_layout.setSpacing(3)
+        preview_panel_layout.addWidget(QLabel(label))
+        preview_label = QLabel('未选择预览')
         preview_label.setObjectName(f'tactile{key.title().replace("_", "")}PreviewImage')
         preview_label.setAlignment(Qt.AlignCenter)
-        preview_label.setFixedHeight(72)
-        preview_label.setMinimumWidth(150)
+        preview_label.setFixedSize(384, 144)
         preview_label.setStyleSheet(
-            'background: #e7ebf0; color: #7a8797; border: 1px solid #d0d8e2;'
+            'background: #dfe5ec; color: #63748b; border: 1px solid #c8d2df;'
         )
         self.tactile_preview_labels[key] = preview_label
-        tactile_preview_row.addWidget(preview_label, 1)
-    tactile_hardware_layout.addLayout(tactile_preview_row)
+        preview_panel_layout.addWidget(preview_label)
+        tactile_preview_grid.addWidget(preview_panel, index // 2, index % 2)
+    tactile_hardware_layout.addLayout(tactile_preview_grid)
+    tactile_color_scale = QLabel()
+    tactile_color_scale.setFixedHeight(10)
+    tactile_color_scale.setAlignment(Qt.AlignCenter)
+    tactile_color_scale.setToolTip('触觉强度颜色：由弱到强')
+    tactile_color_scale.setStyleSheet(
+        'border-bottom: 10px solid; border-color: qlineargradient(x1:0, y1:0, x2:1, y2:0, '
+        'stop:0 #440154, stop:0.25 #3b528b, stop:0.5 #21918c, stop:0.75 #5ec962, stop:1 #fde725);'
+    )
+    tactile_hardware_layout.addWidget(tactile_color_scale)
     self.dot_tactile = StatusDot()
     tactile_status = QLabel()
     tactile_status.setObjectName('sensorTactileDriverStatus')
@@ -444,16 +517,22 @@ def build(self) -> QWidget:
     self.btn_tactile_start = self._button('启动触觉', 'primary')
     self.btn_tactile_start.setObjectName('sensorTactileStartButton')
     self.btn_tactile_start.clicked.connect(self._on_start_tactile)
+    self.btn_tactile_confirm = self._button('确认', 'secondary')
+    self.btn_tactile_confirm.setObjectName('sensorTactileConfirmButton')
+    self.btn_tactile_confirm.setEnabled(False)
+    self.btn_tactile_confirm.setToolTip('松开触觉面；确认方向并重新建立基线，成功后保存')
+    self.btn_tactile_confirm.clicked.connect(self._on_confirm_tactile_orientation)
     self.btn_tactile_stop = self._button('停止', 'danger')
     self.btn_tactile_stop.setObjectName('sensorTactileStopButton')
     self.btn_tactile_stop.setEnabled(False)
     self.btn_tactile_stop.clicked.connect(self._on_stop_tactile)
     tactile_actions.addWidget(self.btn_tactile_start)
+    tactile_actions.addWidget(self.btn_tactile_confirm)
     tactile_actions.addWidget(self.btn_tactile_stop)
     tactile_hardware_layout.addLayout(tactile_actions)
     tactile_layout.addWidget(self.sensor_tactile_hardware_panel)
     processing_row = QHBoxLayout()
-    processing_row.setSpacing(12)
+    processing_row.setSpacing(8)
     processing_row.addWidget(lidar_card, 1)
 
     video_card = QFrame()
@@ -522,8 +601,8 @@ def build(self) -> QWidget:
     localization_card.setObjectName('sensorLocalizationCard')
     self.sensor_localization_card = localization_card
     localization_layout = QVBoxLayout(localization_card)
-    localization_layout.setContentsMargins(18, 14, 18, 16)
-    localization_layout.setSpacing(8)
+    localization_layout.setContentsMargins(6, 4, 6, 4)
+    localization_layout.setSpacing(4)
     localization_title = QLabel('FAST-LIO 定位 / 建图')
     localization_title.setObjectName('cardTitle')
     localization_copy = QLabel('依赖雷达；选择导航定位或建图模式。')
@@ -558,14 +637,13 @@ def build(self) -> QWidget:
     localization_actions.addWidget(self.btn_fast_lio_stop)
     localization_layout.addWidget(localization_title)
     localization_layout.addWidget(localization_copy)
-    localization_layout.addStretch(1)
     localization_layout.addLayout(localization_actions)
     processing_row.addWidget(localization_card, 1)
     radar_card = QFrame()
     radar_card.setObjectName('sensorRadarCard')
     radar_layout = QVBoxLayout(radar_card)
-    radar_layout.setContentsMargins(18, 14, 18, 16)
-    radar_layout.setSpacing(8)
+    radar_layout.setContentsMargins(18, 10, 18, 10)
+    radar_layout.setSpacing(5)
     radar_title = QLabel('雷达传感')
     radar_title.setObjectName('cardTitle')
     radar_copy = QLabel('雷达启动后，可启动 FAST-LIO 定位或建图。')
@@ -585,6 +663,7 @@ def build(self) -> QWidget:
         '真机传感器启动、仿真传感器生命周期、ROS 2 图像接收状态和错误信息将在这里显示。',
         title_name='sensorLogTitle',
     )
+    self.sensor_log_view.setMinimumHeight(300)
     # Add log card at page level, not inside content container
     page_root.addWidget(sensor_log_card, 1)
     self._refresh_simulation_sensor_controls()

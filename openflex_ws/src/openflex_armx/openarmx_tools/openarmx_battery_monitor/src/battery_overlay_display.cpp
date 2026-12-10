@@ -372,13 +372,15 @@ QColor batteryColor(bool online, float percentage)
   if (!online) {
     return QColor(130, 137, 145);
   }
-  if (percentage >= 0.60f) {
-    return QColor(74, 184, 108);
+  const int displayed_percent = std::clamp(
+    static_cast<int>(std::lround(percentage * 100.0f)), 0, 100);
+  if (displayed_percent <= 10) {
+    return QColor(220, 82, 71);
   }
-  if (percentage >= 0.30f) {
-    return QColor(232, 193, 70);
+  if (displayed_percent <= 20) {
+    return QColor(255, 187, 85);
   }
-  return QColor(220, 82, 71);
+  return QColor(74, 184, 108);
 }
 
 QString percentageText(bool online, float percentage)

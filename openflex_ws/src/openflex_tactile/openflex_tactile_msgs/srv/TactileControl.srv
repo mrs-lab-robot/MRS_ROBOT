@@ -1,0 +1,9 @@
+# operation: set, confirm, lock, unlock
+string operation
+string[] sensor_ids
+bool[] flip_ud
+bool[] flip_lr
+string owner
+---
+bool accepted
+string message

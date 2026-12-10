@@ -1,0 +1,99 @@
+{
+  "element": {
+    "sourceTag": "container",
+    "type": "custom",
+    "children": [
+      {
+        "sourceTag": "container",
+        "type": "custom",
+        "children": [
+          {
+            "sourceTag": "container",
+            "type": "custom",
+            "children": [
+              {
+                "sourceTag": "text",
+                "type": "custom",
+                "children": [],
+                "properties": {
+                  "fontSize": "32",
+                  "color": "#e3ebee",
+                  "text": "本体"
+                },
+                "dataUid": "uid-4"
+              }
+            ],
+            "properties": {
+              "id": "workspace-drag-handle",
+              "height": "80",
+              "flexShrink": "0",
+              "paddingLeft": "24",
+              "alignItems": "center",
+              "flexDirection": "row"
+            },
+            "dataUid": "uid-3"
+          }
+        ],
+        "properties": {
+          "id": "panel-content",
+          "width": "100%",
+          "height": "100%",
+          "backgroundColor": "#34414b",
+          "borderRadius": "22",
+          "flexDirection": "column"
+        },
+        "dataUid": "uid-2"
+      }
+    ],
+    "properties": {
+      "width": "480",
+      "height": "1200",
+      "borderRadius": "22",
+      "overflow": "hidden"
+    },
+    "dataUid": "uid-1"
+  },
+  "classes": {},
+  "ranges": {
+    "uid-1": {
+      "start": {
+        "line": 0,
+        "column": 0
+      },
+      "end": {
+        "line": 6,
+        "column": 12
+      }
+    },
+    "uid-2": {
+      "start": {
+        "line": 1,
+        "column": 2
+      },
+      "end": {
+        "line": 5,
+        "column": 14
+      }
+    },
+    "uid-3": {
+      "start": {
+        "line": 2,
+        "column": 4
+      },
+      "end": {
+        "line": 4,
+        "column": 16
+      }
+    },
+    "uid-4": {
+      "start": {
+        "line": 3,
+        "column": 6
+      },
+      "end": {
+        "line": 3,
+        "column": 60
+      }
+    }
+  }
+}

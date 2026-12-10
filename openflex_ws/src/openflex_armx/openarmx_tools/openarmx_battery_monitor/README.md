@@ -125,9 +125,9 @@ Key behaviors:
 - Overlay is attached to the RViz render viewport, unaffected by dock panel width changes
 - Percentage text is drawn inside the battery icon
 - Color levels:
-  - `>=60%` green
-  - `30%-59%` yellow
-  - `<30%` red
+  - `>=21%` green
+  - `11%-20%` orange
+  - `0%-10%` red
 - `Use Message Location=false` (no business labels displayed)
 - `Hide When Offline=true` (auto-hide when offline)
 

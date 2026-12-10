@@ -132,9 +132,9 @@ ros2 topic echo /battery_state --once
 - `BatteryState` 为充电状态或 BMS 报告充电器接入时，图标内显示闪电符号
 - RViz 只订阅 `/battery_state`，`Direct Serial Read` 必须关闭
 - 颜色分级：
-  - `>=60%` 绿色
-  - `30%~59%` 黄色
-  - `<30%` 红色
+  - `>=21%` 绿色
+  - `11%~20%` 橙色
+  - `0%~10%` 红色
 - `Use Message Location=false`（不显示业务标签）
 - `Hide When Offline=true`（离线自动隐藏）
 

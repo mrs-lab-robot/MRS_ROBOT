@@ -1,0 +1,39 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+	:root, .dark {
+		--background: 45 14% 96%;
+		--foreground: 210 12% 18%;
+		--card: 0 0% 100%;
+		--card-foreground: 210 12% 18%;
+		--popover: 0 0% 100%;
+		--popover-foreground: 210 12% 18%;
+		--primary: 210 18% 30%;
+		--primary-foreground: 0 0% 100%;
+		--secondary: 40 10% 93%;
+		--secondary-foreground: 210 12% 18%;
+		--muted: 40 10% 94%;
+		--muted-foreground: 210 6% 45%;
+		--accent: 40 10% 91%;
+		--accent-foreground: 210 12% 18%;
+		--destructive: 0 60% 45%;
+		--destructive-foreground: 210 40% 98%;
+		--border: 40 8% 86%;
+		--input: 40 8% 82%;
+		--ring: 210 18% 30%;
+		--radius: 0.85rem;
+	}
+	* { @apply border-border; }
+	body { @apply bg-background text-foreground; }
+}
+
+@layer components {
+	.console-shell {
+		background: hsl(var(--background));
+	}
+	.console-card { @apply rounded-2xl border border-border/70 bg-card/95 shadow-none; }
+	.console-eyebrow { @apply text-[11px] font-medium uppercase tracking-[0.22em] text-muted-foreground; }
+	.console-divider { @apply border-t border-border/70; }
+}

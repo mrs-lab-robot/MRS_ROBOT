@@ -1,0 +1,73 @@
+openflex_head_actions:
+  ros__parameters:
+    # REQUIRED: absolute Unix socket in a private directory owned by this user.
+    socket_path: ""
+    controller_service: "/controller_manager/list_controllers"
+    joint_state_topic: "/joint_states"
+
+    # Head
+    head_controller: "head_forward_position_controller"
+    head_command_topic: "/head_forward_position_controller/commands"
+    yaw_joint: "openarmx_head_yaw_joint"
+    pitch_joint: "openarmx_head_pitch_joint"
+    yaw_min: -1.3
+    yaw_max: 1.3
+    pitch_min: -0.8
+    pitch_max: 0.3
+    nod_amplitude: 0.10
+    shake_amplitude: 0.15
+    max_speed: 0.45
+    tolerance: 0.025
+
+    # Arms and grippers
+    left_arm_controller: "left_forward_position_controller"
+    right_arm_controller: "right_forward_position_controller"
+    left_arm_command_topic: "/left_forward_position_controller/commands"
+    right_arm_command_topic: "/right_forward_position_controller/commands"
+    left_arm_joints:
+      - openarmx_left_joint1
+      - openarmx_left_joint2
+      - openarmx_left_joint3
+      - openarmx_left_joint4
+      - openarmx_left_joint5
+      - openarmx_left_joint6
+      - openarmx_left_joint7
+      - openarmx_left_finger_joint1
+    right_arm_joints:
+      - openarmx_right_joint1
+      - openarmx_right_joint2
+      - openarmx_right_joint3
+      - openarmx_right_joint4
+      - openarmx_right_joint5
+      - openarmx_right_joint6
+      - openarmx_right_joint7
+      - openarmx_right_finger_joint1
+    arm_joint_min: [-1.25, -1.70, -1.57, -1.57, -1.57, -1.57, -1.57]
+    arm_joint_max: [3.00, 1.70, 1.57, 1.57, 1.57, 1.57, 1.57]
+    finger_min: 0.0
+    finger_max: 0.044
+    arm_lift_joint: 1
+    arm_lift_step: 0.20
+    arm_lift_sign: -1.0
+    arm_step: 0.01
+    gripper_step: 0.002
+    arm_tolerance: 0.05
+    gripper_tolerance: 0.005
+    arm_timeout: 10.0
+
+    # Base short moves
+    base_controller: "swerve_drive_controller"
+    cmd_vel_topic: "/cmd_vel"
+    max_vx: 0.12
+    max_vy: 0.10
+    max_wz: 0.5
+    max_move_secs: 1.5
+
+    # Taught motions (kept at the existing control-console location by default)
+    motions_dir: "/home/1024201092WYH/respeaker_fw/motions"
+    motion_speed_min: 0.25
+    motion_speed_max: 3.0
+
+    # Legacy head-only aliases are still accepted:
+    # controller: "head_forward_position_controller"
+    # command_topic: "/head_forward_position_controller/commands"

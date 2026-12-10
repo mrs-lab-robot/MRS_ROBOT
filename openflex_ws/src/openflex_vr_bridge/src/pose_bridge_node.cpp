@@ -8,10 +8,7 @@
 #include <cerrno>
 #include <cmath>
 #include <cctype>
-#include <chrono>
 #include <cstring>
-#include <map>
-#include <mutex>
 #include <sstream>
 #include <string>
 #include <thread>
@@ -175,27 +172,6 @@ public:
 
         tf_broadcaster_ = std::make_unique<tf2_ros::TransformBroadcaster>(*this);
 
-        // UDP 报文类型统计（每 5 秒一条，清零重计），用来验证头显 App 实际发了什么。
-        // 默认关闭：只在排查 VR 输入时用 `ros2 param set /pose_bridge_node debug_packet_stats true` 打开。
-        const bool debug_packet_stats =
-            declare_parameter<bool>("debug_packet_stats", false);
-        if (debug_packet_stats) {
-            stats_timer_ = this->create_wall_timer(
-                std::chrono::seconds(5),
-                [this]() {
-                    std::lock_guard<std::mutex> lock(packet_type_mutex_);
-                    if (packet_type_counts_.empty()) {
-                        return;
-                    }
-                    std::ostringstream oss;
-                    for (const auto &entry : packet_type_counts_) {
-                        oss << " " << entry.first << "=" << entry.second;
-                    }
-                    packet_type_counts_.clear();
-                    RCLCPP_INFO(get_logger(), "UDP_TYPES(5s)%s", oss.str().c_str());
-                });
-        }
-
         receiver_thread_ = std::thread(&PoseBridgeNode::receiverLoop, this);
 
         // 添加调试输出
@@ -253,16 +229,6 @@ private:
 
             buffer[received] = '\0';
             std::string datagram(buffer, received);
-            {
-                // 报文类型计数：用于判定头显 App 到底发了哪些类型（HEAD/BTN/JOY…）
-                std::istringstream type_stream(datagram);
-                std::string type_token;
-                type_stream >> type_token;
-                if (!type_token.empty()) {
-                    std::lock_guard<std::mutex> lock(packet_type_mutex_);
-                    ++packet_type_counts_[type_token];
-                }
-            }
             char remote_ip[INET_ADDRSTRLEN] = {0};
             const char *remote_ip_ptr =
                     ::inet_ntop(AF_INET, &remote_addr.sin_addr, remote_ip, sizeof(remote_ip));
@@ -1055,10 +1021,6 @@ private:
     int socket_fd_{-1};
     std::string last_sender_ip_;
     uint16_t last_sender_port_{0};
-    // 报文类型统计（每 5 秒打印后清零）
-    std::map<std::string, size_t> packet_type_counts_;
-    std::mutex packet_type_mutex_;
-    rclcpp::TimerBase::SharedPtr stats_timer_;
 };
 
 int main(int argc, char *argv[]) {

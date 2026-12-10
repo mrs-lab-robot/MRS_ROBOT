@@ -1,0 +1,29 @@
+{
+  "source": "openarmx_description/urdf/robot/openarmx_robot.urdf",
+  "source_sha256": "3d7391fce2e3085394be785862aac4f050dd37fc058475bf5579b9b817f59a42",
+  "left": {
+    "xyz": [
+      0.0,
+      0.031,
+      0.735
+    ],
+    "rpy": [
+      -1.5708,
+      0.0,
+      0.0
+    ]
+  },
+  "right": {
+    "xyz": [
+      0.0,
+      -0.031,
+      0.735
+    ],
+    "rpy": [
+      1.5708,
+      0.0,
+      0.0
+    ]
+  },
+  "parent": "openarmx_body_link0"
+}

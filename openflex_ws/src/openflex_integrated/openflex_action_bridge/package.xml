@@ -1,0 +1,14 @@
+<?xml version="1.0"?>
+<package format="3">
+  <name>openflex_action_bridge</name>
+  <version>0.1.0</version>
+  <description>Local predefined head actions for the independent Pipecat application.</description>
+  <maintainer email="dev@openflex.com">OpenFlex</maintainer>
+  <license>CC-BY-NC-SA-4.0</license>
+  <buildtool_depend>ament_python</buildtool_depend>
+  <exec_depend>rclpy</exec_depend>
+  <exec_depend>controller_manager_msgs</exec_depend>
+  <exec_depend>sensor_msgs</exec_depend>
+  <exec_depend>std_msgs</exec_depend>
+  <export><build_type>ament_python</build_type></export>
+</package>

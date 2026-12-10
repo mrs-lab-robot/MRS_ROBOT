@@ -10,10 +10,39 @@ import shlex
 
 MODEL_TYPES = {
     "ACT": "act",
+    "Diffusion": "diffusion",
     "Pi0": "pi0",
     "Pi0.5": "pi05",
     "XVLA": "xvla",
+    "GR00T N1.6": "groot16",
 }
+
+# 模型训练所用的独立环境（与训练服务器配置里的 lerobot 环境同级的 conda 环境名）。
+_MODEL_ENV_NAME = {
+    "Pi0.5": "pi05",
+    "GR00T N1.6": "gr00t16",
+}
+
+
+def _home_from_python(python_path: str) -> str:
+    for marker in ("/miniforge3/", "/miniconda3/", "/anaconda3/"):
+        if marker in python_path:
+            return python_path.split(marker, 1)[0]
+    return ""
+
+
+def _model_python_path(server: dict, model: str) -> str:
+    """Return the interpreter for a model, switching to its sibling conda env."""
+    python_path = str(server.get("python", "")).strip()
+    env_name = _MODEL_ENV_NAME.get(model, "")
+    if not python_path or not env_name:
+        return python_path
+    marker = "/envs/"
+    if marker in python_path and "/bin/python" in python_path:
+        prefix, rest = python_path.split(marker, 1)
+        suffix = rest[rest.find("/bin/python"):]
+        return f"{prefix}{marker}{env_name}{suffix}"
+    return python_path
 _REPO_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*$")
 
 _CHECKPOINT_SOURCE_SCRIPT = """
@@ -137,6 +166,10 @@ def build_training_arguments(
 
     if model == "ACT":
         args.append("--policy.type=act")
+    elif model == "Diffusion":
+        args.append("--policy.type=diffusion")
+    elif model == "GR00T N1.6":
+        raise ValueError("GR00T N1.6 使用 Isaac-GR00T 训练器，请通过远程训练服务器运行。")
     elif model == "Pi0":
         args.extend((
             "--policy.type=pi0",
@@ -151,12 +184,9 @@ def build_training_arguments(
             "--policy.type=pi05",
             f"--policy.pretrained_path={pretrained_path}",
             "--policy.dtype=bfloat16",
-            "--policy.gradient_checkpointing=false",
-            '--policy.normalization_mapping={"STATE":"MEAN_STD","ACTION":"MEAN_STD"}',
+            "--policy.gradient_checkpointing=true",
+            "--policy.train_expert_only=true",
             "--policy.device=cuda",
-            "--policy.optimizer_lr=5e-06",
-            "--policy.scheduler_decay_lr=5e-07",
-            "--policy.scheduler_warmup_steps=2000",
         ))
     else:
         rename_map = json.dumps({
@@ -329,6 +359,10 @@ class TrainingCommandBuilder:
             "pretrained_path": config.pretrained_path.strip(),
             "tokenizer_path": config.tokenizer_path.strip(),
         }
+        if config.model == "Pi0.5" and not values["pretrained_path"] and remote:
+            home_dir = _home_from_python(str(server.get("python", "")))
+            if home_dir:
+                values["pretrained_path"] = f"{home_dir}/models/pi05_base"
         remote_checks = []
         for field, label, needed in (
             ("pretrained_path", "预训练模型", needs_pretrained),
@@ -366,6 +400,66 @@ class TrainingCommandBuilder:
         return CommandSpec("/usr/bin/setsid", ("/bin/bash", "-lc", inner))
 
     @classmethod
+    def _build_groot_training(
+        cls,
+        server: dict,
+        config: TrainingConfig,
+        *,
+        dataset_root: str | None,
+        output_dir: str,
+        gpu_id: str | int = "",
+        machine_profile: dict | None = None,
+    ) -> CommandSpec:
+        """Build the Isaac-GR00T N1.6 fine-tune command (remote gr00t16 env)."""
+        if not cls._remote(server):
+            raise ValueError("GR00T N1.6 训练目前仅支持远程训练服务器（需要 gr00t16 环境）。")
+        python_path = _model_python_path(server, config.model)
+        home_dir = _home_from_python(python_path) or _home_from_python(str(server.get("python", "")))
+        if not home_dir:
+            raise ValueError("无法从训练服务器的 Python 路径推断用户主目录，无法定位 GR00T 资源。")
+        repo = str(PurePosixPath(home_dir) / "Isaac-GR00T")
+        base_model = str(PurePosixPath(home_dir) / "models" / "GR00T-N1.6-3B")
+        modality_config = str(PurePosixPath(repo) / "examples" / "JSD" / "openflex_config.py")
+        launcher = str(PurePosixPath(repo) / "gr00t" / "experiment" / "launch_finetune.py")
+        dataset = str(dataset_root or "")
+        output = str(output_dir)
+        steps = int(config.steps)
+        batch = int(config.batch_size)
+        save_steps = min(1000, steps)
+        gpu = "" if gpu_id == "" else str(gpu_id)
+        lines = [
+            "set -e",
+            f"DS={shlex.quote(dataset)}",
+            'if [ ! -f "$DS/meta/modality.json" ] && [ -f "${DS}_gr00t/meta/modality.json" ]; then DS="${DS}_gr00t"; fi',
+            'if [ ! -f "$DS/meta/modality.json" ]; then '
+            'echo "GR00T N1.6 需要 LeRobot v2 数据集（含 meta/modality.json）；'
+            '可用 Isaac-GR00T/scripts/lerobot_conversion/convert_v3_to_v2.py 转换。" >&2; exit 2; fi',
+            f"test -f {shlex.quote(launcher)} || {{ echo 'Isaac-GR00T 仓库不存在：{repo}' >&2; exit 2; }}",
+            f"test -d {shlex.quote(base_model)} || {{ echo 'GR00T 基础模型不存在：{base_model}' >&2; exit 2; }}",
+            f"test -f {shlex.quote(modality_config)} || {{ echo 'GR00T 模态配置不存在：{modality_config}' >&2; exit 2; }}",
+        ]
+        if gpu:
+            lines.append(f"export CUDA_VISIBLE_DEVICES={shlex.quote(gpu)}")
+        lines.append(f"cd {shlex.quote(repo)}")
+        lines.append(
+            f"exec {shlex.quote(python_path)} gr00t/experiment/launch_finetune.py "
+            f"--base-model-path {shlex.quote(base_model)} "
+            f'--dataset-path "$DS" '
+            f"--modality-config-path {shlex.quote(modality_config)} "
+            "--embodiment-tag NEW_EMBODIMENT "
+            f"--output-dir {shlex.quote(output)} "
+            f"--max-steps {steps} --save-steps {save_steps} --save-total-limit 5 "
+            f"--global-batch-size {batch} --num-gpus 1 --dataloader-num-workers 4"
+        )
+        inner = "\n".join(lines)
+        remote_command = "bash -lc " + shlex.quote(inner)
+        return CommandSpec(
+            "/usr/bin/setsid",
+            tuple(("ssh", *cls._ssh_options(server, tty=True), cls._target(server), remote_command)),
+            remote=True,
+        )
+
+    @classmethod
     def build_training(
         cls,
         server: dict,
@@ -392,6 +486,17 @@ class TrainingCommandBuilder:
             if not output_dir:
                 dataset_name = config.dataset_repo_id.rsplit("/", 1)[-1]
                 output_dir = str(root / "outputs" / f"{dataset_name}_{MODEL_TYPES.get(config.model, 'model')}")
+        if config.model == "GR00T N1.6":
+            return cls._build_groot_training(
+                server,
+                config,
+                dataset_root=dataset_root,
+                output_dir=output_dir,
+                gpu_id=gpu_id,
+                machine_profile=machine_profile,
+            )
+        server_for_model = dict(server)
+        server_for_model["python"] = _model_python_path(server, config.model)
         args = build_training_arguments(config, dataset_root=dataset_root, output_dir=output_dir)
         profile = machine_profile or server.get("machine_profile", server)
         train_runner = str(profile.get("train_runner", "")).strip()
@@ -405,7 +510,7 @@ class TrainingCommandBuilder:
             config.dataset_repo_id,
         ))
         inner = cls._runtime_command(
-            server,
+            server_for_model,
             local_environment,
             args,
             post_command=source_command,
@@ -420,9 +525,23 @@ class TrainingCommandBuilder:
                 if config.dataset_is_remote
                 else "远端没有找到数据集，请先点击“上传数据”。"
             )
+            uniformity_check = ""
+            if config.model == "Diffusion":
+                check_script = (
+                    "import json,sys;"
+                    "info=json.load(open(sys.argv[1],encoding='utf-8'));"
+                    "shapes=[tuple(v.get('shape') or []) for k,v in info.get('features',{}).items() "
+                    "if str(k).startswith('observation.images')];"
+                    "sys.exit(0 if len(set(shapes)) <= 1 else 3)"
+                )
+                uniformity_check = (
+                    f"python3 -c {shlex.quote(check_script)} {dataset_info} || "
+                    "{ echo 'Diffusion 需要所有相机图像分辨率一致；请选择同分辨率派生数据集（例如 *_uniform）。' >&2; exit 3; }; "
+                )
             inner = (
                 f"if [ ! -f {dataset_info} ]; then "
                 f"echo {shlex.quote(missing_dataset_message)} >&2; exit 2; fi; "
+                + uniformity_check
                 + "".join(asset_checks)
                 + inner
             )

@@ -14,8 +14,6 @@ MRS_ROBOT 是面向 OpenFleX 实体机器人与 ROS 2 工作流的源码仓库�
 
 运行 GUI 的基础环境需要 ROS 2 Humble、Python 3、PySide6、PyYAML 和 h5py。GUI 的 ROS 包依赖见 [`package.xml`](openflex_ws/src/openflex_integrated/openflex_gui/package.xml)，Python 安装依赖见 [`setup.py`](openflex_ws/src/openflex_integrated/openflex_gui/setup.py)。使用 ROS 2 工作空间构建时需要 `colcon`。真机功能还依赖相应工作空间包、驱动和已连接硬件；仿真功能还依赖独立仿真仓及其 Isaac Sim/Python/ROS 环境。
 
-**重要：仿真遥操作与真机共用同一套 ROS 2 控制栈，必须完整构建 `openflex_ws`（全部约 55 个包）。** VR 遥操作时的双臂 IK（`openarmx_teleop_vr`）、底盘（`swerve_*`）、升降（`lift_slide_*`）、头部（`openarmx_head_*`）等控制逻辑全部运行在 `openflex_ws` 的 ROS 2 节点中，仿真只是把控制话题经 `arena_relay` 转 UDP 送进 Isaac Sim——仿真机器人本身不含任何控制算法。因此"只跑仿真"不等于"不需要真机那套包"；`openflex_ws/install` 缺包（常见于旧次构建）时，GUI 的「Arena ROS 桥」会报 `package 'openarmx_integrated_bringup' not found` 并退出，机器人全身失控。唯一的例外是纯 RL 链路（策略网络直接写 action tensor 进仿真），那条路不经过 ROS 2。
-
 ## 构建工作空间
 
 `openflex_ws/` 是标准 ROS 2 工作空间。安装 ROS 2 Humble、colcon 及各子包依赖后，在工作空间目录构建：

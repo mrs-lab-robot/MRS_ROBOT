@@ -1,4 +1,10 @@
+import os
+import pty
+
+import pytest
+
 from openarmx_battery_monitor.passive_modbus_rtu import ModbusRtuSniffer
+from openarmx_battery_monitor.passive_modbus_rtu import PassiveModbusRtuMonitor
 from openarmx_battery_monitor.serial_modbus_rtu import modbus_crc16
 
 
@@ -71,3 +77,49 @@ def test_ignores_bad_crc_response() -> None:
     response = bytearray(_read_response(3, [5200, 0, 50, 100, 0]))
     response[-1] ^= 0xFF
     assert sniffer.feed(bytes(response)) == []
+
+
+def test_reopens_when_stable_serial_path_points_to_new_device(tmp_path) -> None:
+    first_master, first_slave = pty.openpty()
+    second_master, second_slave = pty.openpty()
+    port = tmp_path / "battery-by-id"
+    port.symlink_to(os.ttyname(first_slave))
+    monitor = PassiveModbusRtuMonitor(str(port), 19200)
+    try:
+        monitor.open()
+        os.write(first_master, _read_request(3, 114, 5)[:4])
+        assert monitor.read_observations() == []
+        port.unlink()
+        port.symlink_to(os.ttyname(second_slave))
+        # A read must notice the new device and discard any partial old frame.
+        assert monitor.read_observations() == []
+        assert os.fstat(monitor._fd).st_rdev == os.fstat(second_slave).st_rdev
+        values = [5200, 0, 50, 100, 0]
+        os.write(second_master, _read_request(3, 114, 5) + _read_response(3, values))
+        observations = monitor.read_observations()
+        assert len(observations) == 1
+        assert observations[0].values == values
+    finally:
+        monitor.close()
+        for fd in (first_master, first_slave, second_master, second_slave):
+            os.close(fd)
+
+
+def test_closes_removed_serial_device_and_recovers_when_path_returns(tmp_path) -> None:
+    master, slave = pty.openpty()
+    port = tmp_path / "battery-by-id"
+    port.symlink_to(os.ttyname(slave))
+    monitor = PassiveModbusRtuMonitor(str(port), 19200)
+    try:
+        monitor.open()
+        port.unlink()
+        with pytest.raises(FileNotFoundError):
+            monitor.read_observations()
+        assert monitor._fd is None
+        port.symlink_to(os.ttyname(slave))
+        assert monitor.read_observations() == []
+        assert monitor._fd is not None
+    finally:
+        monitor.close()
+        os.close(master)
+        os.close(slave)

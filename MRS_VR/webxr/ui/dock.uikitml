@@ -1,0 +1,28 @@
+<Container width="900" height="90" overflow="hidden">
+  <Container id="panel-content" width="100%" height="100%" background-color="#34414b" background-opacity="0.86" border-radius="36" padding="10" flex-direction="row" gap="10" align-items="center">
+    <Button id="video-farther-button" height="70" width="72" background-color="#34414b" border-radius="24" align-items="center" justify-content="center">
+      <Text font-size="34" color="#d9e3e7" text="−" />
+    </Button>
+    <Container id="workspace-drag-handle" height="100%" flex-grow="1" align-items="center" justify-content="center">
+      <Container id="workspace-grip-line" width="130" height="8" border-radius="4" background-color="#93a7b2" />
+    </Container>
+    <Button id="video-nearer-button" height="70" width="72" background-color="#34414b" border-radius="24" align-items="center" justify-content="center">
+      <Text font-size="34" color="#d9e3e7" text="+" />
+    </Button>
+    <Button id="head-display-button" height="70" width="100" background-color="#35434e" border-radius="24" align-items="center" justify-content="center">
+      <Text id="head-display-text" font-size="27" color="#d9e3e7" text="沉浸" />
+    </Button>
+    <Button id="follow-mode-button" height="70" width="100" background-color="#35434e" border-radius="24" align-items="center" justify-content="center">
+      <Text id="follow-mode-text" font-size="27" color="#d9e3e7" text="跟随" />
+    </Button>
+    <Button id="recenter-button" height="70" width="118" background-color="#35434e" border-radius="24" align-items="center" justify-content="center">
+      <Text font-size="27" color="#d9e3e7" text="居中" />
+    </Button>
+    <Button id="exposure-open-immersive" display="none" height="70" width="118" background-color="#35434e" border-radius="24" align-items="center" justify-content="center">
+      <Text font-size="27" color="#d9e3e7" text="曝光" />
+    </Button>
+    <Button id="workspace-visibility-button" height="70" width="118" background-color="#35434e" border-radius="24" align-items="center" justify-content="center">
+      <Text id="workspace-visibility-text" font-size="27" color="#d9e3e7" text="隐藏" />
+    </Button>
+  </Container>
+</Container>

@@ -226,25 +226,23 @@ def iface_up(iface: str) -> bool:
     return 'UP' in flags
 
 
-def tactile_serial_blocker(required_sensor_ids: list[str] | None = None) -> str:
-    """
-    Explain the common CH340/BRLTTY failure before starting ROS.
+def tactile_serial_ports() -> list[str]:
+    """List local USB serial devices, preferring stable physical-port paths."""
+    ports = {}
+    for pattern in ('serial/by-path/*', 'serial/by-id/*', 'ttyUSB*', 'ttyACM*'):
+        for path in sorted(Path('/dev').glob(pattern)):
+            if path.exists():
+                ports.setdefault(os.path.realpath(path), str(path))
+    return list(ports.values())
 
-    Returns diagnostic message if tactile serial ports are missing or inaccessible.
-    """
-    port_by_sensor = {
-        'l_l_inner': 1, 'l_r_inner': 2,
-        'r_l_inner': 3, 'r_r_inner': 4,
-    }
-    selected_ports = [
-        port_by_sensor[sensor_id]
-        for sensor_id in (required_sensor_ids or port_by_sensor)
-        if sensor_id in port_by_sensor
-    ]
-    configured_ports = [
-        f'/dev/serial/by-path/pci-0000:c6:00.3-usb-0:4.{port}:1.0-port0'
-        for port in selected_ports
-    ]
+
+def tactile_serial_blocker(ports_by_sensor: dict[str, str]) -> str | None:
+    """Validate only the enabled sensors' actual configured serial devices."""
+    if not ports_by_sensor:
+        return '请至少启用一路柔电触觉传感器'
+    configured_ports = list(ports_by_sensor.values())
+    if len({os.path.realpath(path) for path in configured_ports}) != len(configured_ports):
+        return '多路触觉选择了同一个串口，请为每路选择独立串口或取消启用多余的传感器'
     missing = [path for path in configured_ports if not os.path.exists(path)]
     inaccessible = [
         path for path in configured_ports
@@ -254,17 +252,6 @@ def tactile_serial_blocker(required_sensor_ids: list[str] | None = None) -> str:
         return f'触觉串口存在，但当前用户没有读写权限：{", ".join(inaccessible)}'
     if not missing:
         return None
-    usbfs_ports = []
-    for port in selected_ports:
-        usb_interface = f'/sys/bus/usb/devices/1-4.{port}/1-4.{port}:1.0/driver'
-        driver = os.path.basename(os.path.realpath(usb_interface)) if os.path.exists(usb_interface) else ''
-        if driver == 'usbfs':
-            usbfs_ports.append(f'1-4.{port}')
-    if usbfs_ports:
-        return (
-            f'触觉串口被 BRLTTY/usbfs 占用（USB {", ".join(usbfs_ports)}），'
-            '请先停止 brltty.service 并重新插拔传感器'
-        )
     return f'未找到所需柔电触觉串口，缺失：{", ".join(missing)}'
 
 

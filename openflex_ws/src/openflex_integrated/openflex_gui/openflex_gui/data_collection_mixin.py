@@ -6,8 +6,10 @@ Data collection and management methods extracted from MainWindow.
 This mixin contains all data collection workflow logic.
 """
 
+import codecs
 import json
 import os
+import time
 import re
 import signal
 import shlex
@@ -23,6 +25,7 @@ from PySide6.QtGui import QTextCursor
 from .constants import WORKSPACE_DIR, SRC_DIR, CAMERA_CONFIG, TACTILE_CONFIG
 from .helpers import dataset_directory_name, management_episode_json
 from .machine_selector import selected_machine_profile
+from .dataset_management import build_management_args, EDIT_OPERATIONS, output_name_field
 
 # Backward compatibility aliases
 _WORKSPACE_DIR = WORKSPACE_DIR
@@ -185,6 +188,25 @@ class DataCollectionMixin:
         self.data_config_card.setEnabled(not running)
         self.btn_data_collection_start.setEnabled(not running and start_enabled)
         self.btn_data_collection_stop.setEnabled(running)
+        if self.runtime_mode == 'real':
+            self.btn_data_collection_start.setText(
+                '采集中…' if running else
+                '再次采集' if self._data_collection_saved_episodes else '开始采集'
+            )
+            if running:
+                self._data_collection_closed = False
+            self._update_data_collection_close_button()
+
+    def _update_data_collection_close_button(self):
+        if self._shutdown_all_pending:
+            self.btn_shutdown_all.setText('关闭中…')
+            self.btn_shutdown_all.setEnabled(False)
+        elif self._data_collection_closed:
+            self.btn_shutdown_all.setText('已关闭')
+            self.btn_shutdown_all.setEnabled(False)
+        else:
+            self.btn_shutdown_all.setText('全部关闭')
+            self.btn_shutdown_all.setEnabled(True)
 
 
 
@@ -248,21 +270,14 @@ class DataCollectionMixin:
             return
 
         self.hdf5_episode_list.clear()
-        self.hdf5_episode_mimic_flags = {}
         for episode in episodes:
             size_mib = int(episode['size']) / (1024 * 1024)
-            supports_expansion = bool(episode.get('mimic_annotation', False))
-            expansion_hint = '可扩增' if supports_expansion else '不支持扩增'
             item = QListWidgetItem(
                 f"{episode['name']} · {episode['steps']} 步 · "
-                f"{episode['duration']:.2f} 秒 · {size_mib:.2f} MiB · {expansion_hint}"
+                f"{episode['duration']:.2f} 秒 · {size_mib:.2f} MiB"
             )
             item.setData(Qt.UserRole, episode['name'])
             item.setCheckState(Qt.Checked)
-            if not supports_expansion:
-                item.setForeground(Qt.gray)
-                item.setToolTip('该集没有 mimic_annotation/ 标注组；Mimic 扩增需要重采带标注的数据。')
-            self.hdf5_episode_mimic_flags[episode['name']] = supports_expansion
             self.hdf5_episode_list.addItem(item)
         if not self.hdf5_lerobot_repo_edit.text().strip() and source_directory:
             directory_name = (
@@ -271,39 +286,12 @@ class DataCollectionMixin:
                 else Path(source_directory).name
             )
             self.hdf5_lerobot_repo_edit.setText(directory_name)
-        supported_count = sum(1 for flag in self.hdf5_episode_mimic_flags.values() if flag)
         self.hdf5_conversion_status.setText(
-            f'找到 {len(episodes)} 个 HDF5 Episode（{supported_count} 个可扩增）；勾选要转换的集。'
+            f'找到 {len(episodes)} 个 HDF5 Episode；勾选要转换的集。'
         )
-        self._update_redirect_button_state()
         self._append_data_management_log(
-            f'[HDF5 扫描] {source_directory}：找到 {len(episodes)} 集，'
-            f'{supported_count} 集带 Mimic 标注。'
+            f'[HDF5 扫描] {source_directory}：找到 {len(episodes)} 集。'
         )
-
-    def episode_supports_mimic_expansion(self, episode_name: str) -> bool:
-        """3.2 扩增按钮置灰逻辑接口：单集是否带 mimic_annotation/ 标注组。"""
-
-        flags = getattr(self, 'hdf5_episode_mimic_flags', {})
-        if not flags:
-            return False
-        return bool(flags.get(str(episode_name), False))
-
-    def _update_redirect_button_state(self):
-        """扩增入口置灰接口：扫描后按标注存在性更新提示（按钮本体 3.2 接入）。"""
-
-        button = getattr(self, 'dataset_redirect_button', None)
-        if button is None:
-            return
-        flags = getattr(self, 'hdf5_episode_mimic_flags', {})
-        if not flags:
-            button.setToolTip('先扫描 HDF5 目录，确认哪些集带 Mimic 标注。')
-            return
-        supported_count = sum(1 for flag in flags.values() if flag)
-        if supported_count == 0:
-            button.setToolTip('所选目录没有带 mimic_annotation/ 标注的集，请先在采集页勾选「记录 Mimic 标注」重采。')
-        else:
-            button.setToolTip(f'{supported_count} 个集带 Mimic 标注，可用于扩增（功能 3.2 接入）。')
 
 
     def _start_hdf5_to_lerobot_conversion(self):
@@ -485,6 +473,10 @@ class DataCollectionMixin:
 # Method: _use_current_collection_dataset (lines 2518-2523)
     def _use_current_collection_dataset(self):
         dataset_path = self._data_collection_dataset_root()
+        if self.runtime_mode == 'real':
+            index = self.dataset_machine_combo.findData('local')
+            if index >= 0:
+                self.dataset_machine_combo.setCurrentIndex(index)
         self.edit_manage_root.setText(os.path.dirname(dataset_path))
         self.edit_manage_repo.setText(os.path.basename(dataset_path))
         self._append_data_management_log(f'已选择当前采集数据集：{dataset_path}')
@@ -492,15 +484,27 @@ class DataCollectionMixin:
 
 
 # Method: _append_data_management_log (lines 2524-2529)
-    def _append_data_management_log(self, text: str):
-        self.data_management_log.append(text)
-        self.data_management_log.moveCursor(QTextCursor.End)
+    def _append_data_management_log(self, text: str, *, end: str = '\n'):
+        text = re.sub(r'\x1b\[[0-?]*[ -/]*[@-~]', '', text)
+        cursor = self.data_management_log.textCursor()
+        cursor.movePosition(QTextCursor.End)
+        cursor.insertText(text + end)
+        self.data_management_log.setTextCursor(cursor)
 
     _management_episode_json = staticmethod(management_episode_json)
 
 
 
 # Method: _run_dataset_management (lines 2530-2604)
+    def _set_dataset_management_running(self, command: str | None = None):
+        """Show the selected dataset operation until its process finishes."""
+        for name, button in self.dataset_management_buttons.items():
+            button.setProperty('datasetManagementRunning', name == command)
+            button.setEnabled(command is None)
+            button.style().unpolish(button)
+            button.style().polish(button)
+            button.update()
+
     def _run_dataset_management(self, command: str):
         if self._process_running(self._proc_data_collection):
             self._append_data_management_log('错误：请先结束数据采集。')
@@ -514,68 +518,27 @@ class DataCollectionMixin:
         if machine_profile.get('local') and not os.path.isfile(_DATASET_MANAGER_SCRIPT):
             self._append_data_management_log(f'错误：数据集管理脚本不存在：{_DATASET_MANAGER_SCRIPT}')
             return
-        root = self.edit_manage_root.text().strip()
-        if machine_profile.get('local'):
-            root = os.path.expanduser(root)
-        repo = self.edit_manage_repo.text().strip()
-        if not root:
-            self._append_data_management_log('错误：请选择数据集根目录。')
+        script = (
+            _DATASET_MANAGER_SCRIPT if machine_profile.get('local') else
+            str(PurePosixPath(machine_profile.get('vla_workspace', ''))
+                / 'src/openflex_vla/lerobot_scripts/lerobot-edit-dataset.sh')
+        )
+        try:
+            args = build_management_args(
+                self, command, script, local=bool(machine_profile.get('local'))
+            )
+        except ValueError as error:
+            self._append_data_management_log(f'错误：{error}')
             return
-        if command != 'merge' and not repo:
-            self._append_data_management_log('错误：请输入数据集名称。')
-            return
-        if command in {'modify-task', 'delete-episodes', 'split', 'merge'}:
+        if command in EDIT_OPERATIONS:
             answer = QMessageBox.question(
                 self, '确认数据集操作',
-                '该操作可能读取并复制大量数据，是否继续？',
+                f'仅执行“{EDIT_OPERATIONS[command]}”，生成新数据集。\n'
+                + shlex.join(args[1:]) + '\n是否继续？',
                 QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
             )
             if answer != QMessageBox.Yes:
                 return
-        script = (
-            _DATASET_MANAGER_SCRIPT
-            if machine_profile.get('local')
-            else str(
-                PurePosixPath(machine_profile.get('vla_workspace', ''))
-                / 'src/openflex_vla/lerobot_scripts/lerobot-edit-dataset.sh'
-            )
-        )
-        args = [script, command, '--root', root]
-        if command != 'merge':
-            args += ['--repo_id', repo]
-        if command == 'modify-task':
-            new_repo = self.edit_manage_new_repo.text().strip()
-            task = self.edit_manage_task.text().strip()
-            if not new_repo or not task:
-                self._append_data_management_log('错误：修改任务需要新数据集名称和任务描述。')
-                return
-            args += ['--new_repo_id', new_repo, '--new_task', task]
-        elif command == 'delete-episodes':
-            new_repo = self.edit_manage_new_repo.text().strip()
-            try:
-                episode_json = self._management_episode_json(self.edit_manage_episodes.text())
-            except ValueError:
-                self._append_data_management_log('错误：Episodes 格式应为 0,5,10 或 0-9。')
-                return
-            if not new_repo or episode_json == '[]':
-                self._append_data_management_log('错误：删除 Episodes 需要新数据集名称和 episode 列表。')
-                return
-            args += ['--new_repo_id', new_repo, '--episode_indices', episode_json]
-        elif command == 'split':
-            try:
-                split_json = json.dumps(json.loads(self.edit_manage_splits.text().strip()))
-            except (TypeError, ValueError):
-                self._append_data_management_log('错误：分割配置不是合法 JSON。')
-                return
-            args += ['--splits', split_json]
-        elif command == 'merge':
-            output_repo = self.edit_manage_merge_repo.text().strip()
-            repo_ids = [item.strip() for item in self.edit_manage_merge_inputs.text().split(',') if item.strip()]
-            if not output_repo or len(repo_ids) < 2:
-                self._append_data_management_log('错误：合并需要输出名称和至少两个输入数据集。')
-                return
-            args = [script, 'merge', '--root', root,
-                    '--new_repo_id', output_repo, '--repo_ids', json.dumps(repo_ids)]
         DATASET_MANAGEMENT_CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
         with DATASET_MANAGEMENT_CONFIG_PATH.open('w', encoding='utf-8') as stream:
             yaml.safe_dump(
@@ -621,20 +584,32 @@ class DataCollectionMixin:
         self._append_data_management_log(
             '$ ' + shlex.join([program, *process_args])
         )
+        proc._management_output_decoder = codecs.getincrementaldecoder('utf-8')(errors='replace')
+        self._proc_data_management = proc
+        self._set_dataset_management_running(command)
         proc.start(program, process_args)
         if not proc.waitForStarted(5000):
             self._append_data_management_log('错误：无法启动数据管理进程。')
+            if self._proc_data_management is proc:
+                self._proc_data_management = None
+                self._set_dataset_management_running()
+            proc.deleteLater()
             return
-        self._proc_data_management = proc
+        field = output_name_field(self, command)
+        if field is not None:
+            field.clear()
 
 
 
 # Method: _on_data_management_output (lines 2605-2610)
     def _on_data_management_output(self, proc: QProcess):
         data = proc.readAllStandardOutput().data()
-        text = data.decode('utf-8', errors='replace').rstrip()
+        decoder = getattr(proc, '_management_output_decoder', None)
+        if decoder is None:
+            decoder = proc._management_output_decoder = codecs.getincrementaldecoder('utf-8')(errors='replace')
+        text = decoder.decode(data)
         if text:
-            self._append_data_management_log(text)
+            self._append_data_management_log(text, end='')
 
 
 
@@ -644,6 +619,8 @@ class DataCollectionMixin:
         self._append_data_management_log(f'操作结束：退出码 {code}')
         if self._proc_data_management is proc:
             self._proc_data_management = None
+            self._set_dataset_management_running()
+        proc.deleteLater()
 
 
 
@@ -665,6 +642,8 @@ class DataCollectionMixin:
                                       current: int | None = None,
                                       total: int | None = None,
                                       phase: str | None = None):
+        if phase and getattr(self, '_vr_collection', None):
+            self._vr_collection.phase_changed(phase)
         if saved is not None:
             self._data_collection_saved_episodes = max(0, saved)
         if current is not None:
@@ -759,7 +738,10 @@ class DataCollectionMixin:
         if text:
             self._append_data_collection_log(text)
             self._append_log(text)
-            self._update_data_collection_progress_from_output(text)
+            progress_text = getattr(self, '_data_collection_progress_buffer', '') + data.decode('utf-8', errors='replace')
+            lines = progress_text.split('\n')
+            self._data_collection_progress_buffer = lines.pop()
+            self._update_data_collection_progress_from_output('\n'.join(lines))
 
 
 
@@ -814,6 +796,8 @@ class DataCollectionMixin:
         if target.is_symlink() or not target.is_dir():
             QMessageBox.warning(self, '目标路径不可用', f'目标路径已存在但不是普通文件夹，未进行删除：\n{target}')
             return False
+        self.data_collection_status.setText('等待确认 · 目标数据集已存在，请确认或更换数据集名称')
+        self._append_data_collection_log(f'等待确认已有数据集：{target}')
         answer = QMessageBox.question(
             self, '数据集已存在', f'目标数据集目录已存在：\n{target}\n\n是否删除后重新采集？',
             QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
@@ -835,6 +819,10 @@ class DataCollectionMixin:
 
 # Method: _on_start_data_collection (lines 3308-3391)
     def _on_start_data_collection(self):
+        if self._shutdown_all_pending:
+            self.data_collection_status.setText('正在关闭数采，请等待清理完成。')
+            return
+        self._append_data_collection_log('收到开始采集请求，正在检查配置与保存目录。')
         if self._deployment_blocks_action('开始数据采集'):
             return
         if self._process_running(self._proc_data_management):
@@ -855,17 +843,29 @@ class DataCollectionMixin:
             self._simulation_record_start_pending = True
             self._on_simulation_data_preflight()
             return
+        tactile_keys = [key.removeprefix('tactile_') for key in self._selected_data_source_keys() if key.startswith('tactile_')]
+        for key in tactile_keys:
+            state = self._tactile_orientation_states.get(key, {})
+            if (self._tactile_orientation_busy or not state.get('confirmed') or state.get('confirming')
+                    or not state.get('valid') or state.get('locked')
+                    or time.monotonic() - state.get('received', 0.0) >= 1.0):
+                message = f'触觉 {key} 方向待确认、标定未完成、数据无效或已被其他录制锁定，不能开始采集'
+                self.data_collection_status.setText(message)
+                self._append_data_collection_log(message)
+                return
         control_issue = self._real_control_process_issue()
         if control_issue:
             self.data_collection_status.setText(control_issue)
             self._append_data_collection_log(control_issue)
             return
-        if not self._on_data_preflight():
+        if not getattr(self, '_vr_collection_start', False) and not self._on_data_preflight():
             return
-        if not self._confirm_and_prepare_data_collection_target():
+        if (not getattr(self, '_vr_collection_start', False)
+                and not self._confirm_and_prepare_data_collection_target()):
             return
 
         self.data_collection_log.clear()
+        self._data_collection_progress_buffer = ''
         self._set_data_collection_progress(
             saved=0,
             current=1,
@@ -881,7 +881,11 @@ class DataCollectionMixin:
         proc.finished.connect(
             lambda code, status: self._on_data_collection_finished(code, status)
         )
-        proc.setProcessEnvironment(self._ros_process_environment())
+        environment = self._ros_process_environment()
+        log_path = Path(SRC_DIR) / 'openflex_vla/.cache/openflex_gui/collection_logs' / f'collection_{time.time_ns()}.log'
+        environment.insert('OPENFLEX_RECORD_LOG_FILE', str(log_path))
+        proc.setProcessEnvironment(environment)
+        self._append_data_collection_log(f'完整采集日志：{log_path}')
         proc.start('setsid', ['--wait', 'bash', '-c', self._data_collection_command()])
         if not proc.waitForStarted(5000):
             self.data_collection_status.setText('数据采集进程启动失败，请查看采集日志。')
@@ -890,6 +894,7 @@ class DataCollectionMixin:
             return
         self._proc_data_collection = proc
         self._set_data_collection_running_ui(True)
+        self._update_tactile_orientation_controls()
         self.data_collection_status.setText('采集中 · 可使用停止按钮结束')
         self._append_data_collection_log(
             f'数据采集已启动 (PID: {proc.processId()})。'
@@ -957,7 +962,11 @@ class DataCollectionMixin:
         else:
             message = f'数据采集退出 (code={code})，请查看采集日志。'
         self.data_collection_status.setText(message)
+        if self.runtime_mode == 'real' and not self._shutdown_all_pending:
+            self._data_collection_closed = True
         self._set_data_collection_progress(phase='已结束')
+        if code not in (0, -2) and getattr(self, '_vr_collection', None):
+            self._vr_collection.phase_changed('采集异常')
         self._append_data_collection_log(message)
         self._set_data_collection_running_ui(False)
         self._reset_data_condition_status()
@@ -965,6 +974,5 @@ class DataCollectionMixin:
         self._proc_data_collection = None
         if self._shutdown_all_pending:
             QTimer.singleShot(0, self._continue_shutdown_all)
-
 
 

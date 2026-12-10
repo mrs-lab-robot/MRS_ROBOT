@@ -1,0 +1,57 @@
+# 本地头部双目调试；参数沿用本体运行配置。设备路径由启动脚本传入。
+cam_head:
+  ros__parameters:
+    image_width: 3840
+    image_height: 1080
+    camera_fps: 60
+    frame_id: head_stereo_camera
+    output_topic: /cam_head/color/image
+    compressed_output_topic: /cam_head/color/image/compressed
+    publish_raw: false
+    publish_compressed: true
+
+head_stereo_exposure:
+  ros__parameters:
+    enabled: true
+    compressed_image_topic: /cam_head/color/image/compressed
+    prefer_compressed_image: true
+    side_by_side: true
+    camera_fps: 60.0
+    target_luma: 80.0
+    deadband_luma: 8.0
+    min_exposure: 3
+    max_exposure: 166
+    min_gain: 0
+    max_gain: 60
+    control_gain: false
+    exposure_mode: auto
+    fixed_exposure: 80  # 100 us units: 8.0 ms
+    exposure_step: 6
+    gain_step: 8
+    update_interval: 0.5
+    startup_auto_seconds: 1.5
+    set_sharpness: 2
+    power_line_frequency: 1
+    max_white_fraction: 0.03
+
+vr_video_head:
+  ros__parameters:
+    image_topic: /cam_head/color/image
+    compressed_image_topic: /cam_head/color/image/compressed
+    prefer_compressed_image: true
+    # 单条经纬纹理 SBS H.264：机器人鱼眼重映射，PICO 按方向查询纹理。
+    stream_layout: equirectangular_sbs
+    # 流布局和重映射镜头参数由启动脚本从 head-display.json 读取。
+    udp_host: 127.0.0.1
+    udp_port: 5600
+    video_codec: h264
+    video_pixel_format: yuv420p  # PICO 的 High 4:2:2 实测积压，先恢复可用的 4:2:0。
+    flip_vertical: false
+    target_fps: 30  # 采集保留 60 fps，解码/编码前限帧，减轻 VR 视频链路负载。
+    output_width: 0  # 保留输出尺寸3840x1080，每眼1920x1080；重映射不改变分辨率。
+    output_height: 0
+    keyframe_interval: 15  # 30 fps 下约 0.5 秒，与原 60 fps / 30 帧间隔一致。
+    video_bitrate_kbps: 24000
+    encoder_threads: 4
+    packet_pacing_us: 25
+    align_output_to_macroblocks: false

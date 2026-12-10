@@ -92,7 +92,7 @@ def get_base_stylesheet() -> str:
             font-size: 17px;
             font-weight: 600;
         }
-        QToolButton#rosDomainButton {
+        QToolButton#rosDomainButton, QToolButton#batteryModeButton {
             background: transparent;
             color: #53647a;
             border: 1px solid #d4deea;
@@ -100,7 +100,7 @@ def get_base_stylesheet() -> str:
             padding: 4px 8px;
             font-size: 11px;
         }
-        QToolButton#rosDomainButton:hover {
+        QToolButton#rosDomainButton:hover, QToolButton#batteryModeButton:hover {
             background: #f2f5fa;
         }
         QToolButton#themeToggleButton:hover {
@@ -166,7 +166,7 @@ def get_base_stylesheet() -> str:
             font-size: 27px;
             font-weight: 700;
         }
-        QFrame#controlWorkflow, QFrame#vrCard, QFrame#videoTransferCard, QFrame#sensorCard,
+        QFrame#controlWorkflow, QFrame#vrCard, QFrame#voiceCard, QFrame#videoTransferCard, QFrame#sensorCard,
         QFrame#dataCollectionConditions, QFrame#dataCollectionControls,
         QFrame#dataCollectionFrequencyCard, QFrame#dataCollectionSourcesCard,
         QFrame#dataCollectionSaveCard, QFrame#dataConditionCardWholebody,
@@ -455,7 +455,7 @@ def get_night_theme_overrides() -> str:
             color: #e7edf5;
         }
         QFrame#topBar, QFrame#sideBar,
-        QFrame#controlWorkflow, QFrame#vrCard, QFrame#videoTransferCard, QFrame#sensorCard,
+        QFrame#controlWorkflow, QFrame#vrCard, QFrame#voiceCard, QFrame#videoTransferCard, QFrame#sensorCard,
         QFrame#dataCollectionConditions, QFrame#dataCollectionControls,
         QFrame#dataCollectionFrequencyCard, QFrame#dataCollectionSourcesCard,
         QFrame#dataCollectionSaveCard, QFrame#dataConditionCardWholebody,
@@ -592,7 +592,8 @@ def get_night_theme_overrides() -> str:
             background: #233c65;
             color: #a8c6ff;
         }
-        QPushButton, QToolButton#themeToggleButton, QToolButton#rosDomainButton {
+        QPushButton, QToolButton#themeToggleButton, QToolButton#rosDomainButton,
+        QToolButton#batteryModeButton {
             background: #202c40;
             color: #d9e3ef;
             border-color: #3a4a61;
@@ -616,7 +617,8 @@ def get_night_theme_overrides() -> str:
             border-color: #3574e8;
             font-weight: 700;
         }
-        QPushButton:hover, QToolButton#themeToggleButton:hover, QToolButton#rosDomainButton:hover {
+        QPushButton:hover, QToolButton#themeToggleButton:hover, QToolButton#rosDomainButton:hover,
+        QToolButton#batteryModeButton:hover {
             background: #29374d;
         }
         QPushButton:disabled, QToolButton:disabled {
@@ -678,4 +680,3 @@ def apply_theme_to_window(window, is_night_theme: bool):
             palette = log_title.palette()
             palette.setColor(QPalette.ColorRole.WindowText, QColor('#f2f6fb'))
             log_title.setPalette(palette)
-

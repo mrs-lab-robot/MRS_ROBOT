@@ -26,6 +26,7 @@ source "${WORKSPACE_ROOT}/install/setup.bash"
 set -u
 
 export PATH="${LEROBOT_BIN_DIR}:${PATH}"
+export PYTHONNOUSERSITE=1
 export PYTHONPATH="${OPENFLEX_VLA_SRC}/lerobot_robot_openflex_follower_ros2:${OPENFLEX_VLA_SRC}/lerobot_teleoperator_openflex_leader_ros2:${OPENFLEX_VLA_SRC}/openarmx_lerobot:${PYTHONPATH:-}"
 
 if [[ -n "${LOG_FILE}" ]]; then

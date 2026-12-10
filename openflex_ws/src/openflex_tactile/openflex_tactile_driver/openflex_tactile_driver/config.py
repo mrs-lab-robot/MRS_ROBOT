@@ -15,13 +15,14 @@ class SensorConfig:
     frame_id: str
     rows: int = 12
     cols: int = 32
-    baud: int = 1_000_000
-    sample_bytes: int = 1
-    sequence_bytes: int = 0
+    baud: int = 2_000_000
     init_frames: int = 30
+    warmup_frames: int = 100
+    calibration_timeout_s: float = 10.0
+    baseline_stability_adc: float = 3.0
     threshold: float = 25.0
-    max_signal: float = 100.0
-    read_timeout_s: float = 1.0
+    noise_scale: float = 30.0
+    read_timeout_s: float = 5.0
     reconnect_interval_s: float = 2.0
 
     @property
@@ -62,6 +63,9 @@ def load_driver_config(path: str | Path) -> DriverConfig:
         port = str(raw.get("port", "")).strip()
         if not port:
             raise ValueError(f"sensor {sensor_id!r} has no serial port")
+        init_frames = _positive(raw.get("init_frames", 30), f"{sensor_id}.init_frames", int)
+        if init_frames < 2:
+            raise ValueError(f"{sensor_id}.init_frames must be at least 2")
         sensors.append(
             SensorConfig(
                 sensor_id=str(sensor_id),
@@ -70,20 +74,15 @@ def load_driver_config(path: str | Path) -> DriverConfig:
                 frame_id=str(raw.get("frame_id", f"tactile_{sensor_id}")),
                 rows=rows,
                 cols=cols,
-                baud=_positive(raw.get("baud", 1_000_000), f"{sensor_id}.baud", int),
-                sample_bytes=_positive(
-                    raw.get("sample_bytes", 1), f"{sensor_id}.sample_bytes", int
-                ),
-                sequence_bytes=(
-                    _positive(raw.get("sequence_bytes", 0), f"{sensor_id}.sequence_bytes", int)
-                    if int(raw.get("sequence_bytes", 0))
-                    else 0
-                ),
-                init_frames=_positive(raw.get("init_frames", 30), f"{sensor_id}.init_frames", int),
+                baud=_positive(raw.get("baud", 2_000_000), f"{sensor_id}.baud", int),
+                init_frames=init_frames,
+                warmup_frames=_positive(raw.get("warmup_frames", 100), f"{sensor_id}.warmup_frames", int),
+                calibration_timeout_s=_positive(raw.get("calibration_timeout_s", 10.0), f"{sensor_id}.calibration_timeout_s", float),
+                baseline_stability_adc=_positive(raw.get("baseline_stability_adc", 3.0), f"{sensor_id}.baseline_stability_adc", float),
                 threshold=float(raw.get("threshold", 25.0)),
-                max_signal=_positive(raw.get("max_signal", 100.0), f"{sensor_id}.max_signal", float),
+                noise_scale=_positive(raw.get("noise_scale", 30.0), f"{sensor_id}.noise_scale", float),
                 read_timeout_s=_positive(
-                    raw.get("read_timeout_s", 1.0), f"{sensor_id}.read_timeout_s", float
+                    raw.get("read_timeout_s", 5.0), f"{sensor_id}.read_timeout_s", float
                 ),
                 reconnect_interval_s=_positive(
                     raw.get("reconnect_interval_s", 2.0),

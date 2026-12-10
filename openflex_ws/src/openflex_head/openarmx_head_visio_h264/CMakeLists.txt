@@ -8,6 +8,7 @@ endif()
 find_package(ament_cmake REQUIRED)
 find_package(PkgConfig REQUIRED)
 find_package(rclcpp REQUIRED)
+find_package(rcl_interfaces REQUIRED)
 find_package(sensor_msgs REQUIRED)
 find_package(cv_bridge REQUIRED)
 find_package(OpenCV REQUIRED COMPONENTS core imgproc imgcodecs)
@@ -37,6 +38,7 @@ target_link_libraries(vr_video_forwarder
 
 ament_target_dependencies(vr_video_forwarder
   rclcpp
+  rcl_interfaces
   sensor_msgs
   cv_bridge
 )

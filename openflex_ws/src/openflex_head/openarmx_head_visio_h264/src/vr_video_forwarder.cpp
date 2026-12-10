@@ -7,11 +7,13 @@
 #include <cctype>
 #include <cerrno>
 #include <chrono>
+#include <cmath>
 #include <condition_variable>
 #include <cstdint>
 #include <cstring>
 #include <deque>
 #include <mutex>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <vector>
@@ -21,6 +23,7 @@
 #include <opencv2/imgcodecs.hpp>
 #include <opencv2/imgproc.hpp>
 #include <rclcpp/rclcpp.hpp>
+#include <rcl_interfaces/msg/set_parameters_result.hpp>
 #include <sensor_msgs/image_encodings.hpp>
 #include <sensor_msgs/msg/compressed_image.hpp>
 #include <sensor_msgs/msg/image.hpp>
@@ -52,6 +55,8 @@ constexpr uint8_t kCodecHevc = 2;
 constexpr uint8_t kFlagKeyframe = 1U << 0;
 constexpr uint8_t kStreamLayoutMono = 1;
 constexpr uint8_t kStreamLayoutSideBySide = 2;
+// One SBS access unit; each eye is longitude +/-80, latitude +/-60 degrees.
+constexpr uint8_t kStreamLayoutEquirectangularSbs = 3;
 
 enum class VideoCodec {
   H264,
@@ -61,6 +66,7 @@ enum class VideoCodec {
 enum class StreamLayout {
   Mono,
   SideBySide,
+  EquirectangularSbs,
 };
 
 std::string normalize_codec_name(std::string value) {
@@ -81,10 +87,12 @@ std::string normalize_stream_layout_name(std::string value) {
 }
 
 const char* stream_layout_label(StreamLayout layout) {
+  if (layout == StreamLayout::EquirectangularSbs) return "equirectangular_sbs";
   return layout == StreamLayout::SideBySide ? "side_by_side" : "mono";
 }
 
 uint8_t wire_stream_layout(StreamLayout layout) {
+  if (layout == StreamLayout::EquirectangularSbs) return kStreamLayoutEquirectangularSbs;
   return layout == StreamLayout::SideBySide ? kStreamLayoutSideBySide : kStreamLayoutMono;
 }
 
@@ -166,13 +174,46 @@ bool same_endpoint(const sockaddr_in& lhs, const sockaddr_in& rhs) {
 }  // namespace
 
 class VRVideoForwarder : public rclcpp::Node {
+  struct FisheyeSettings {
+    std::string projection;
+    double fov_deg = 160.0;
+    bool swap_eyes = true;
+    bool flip_y = false;
+    std::vector<double> left, right;
+  };
+
+  static std::string validate_fisheye(const FisheyeSettings& s) {
+    if (s.projection != "equidistant" && s.projection != "equisolid")
+      return "Unsupported fisheye projection";
+    if (!std::isfinite(s.fov_deg) || s.fov_deg < 60 || s.fov_deg > 180)
+      return "Fisheye FOV must be between 60 and 180 degrees";
+    for (const auto* eye : {&s.left, &s.right}) {
+      if (eye->size() != 4) return "Fisheye eye must contain four values";
+      for (const double value : *eye)
+        if (!std::isfinite(value)) return "Fisheye values must be finite";
+      if ((*eye)[0] < 0 || (*eye)[0] > 1 || (*eye)[1] < 0 || (*eye)[1] > 1 ||
+          (*eye)[2] < 0.1 || (*eye)[2] > 1 || (*eye)[3] < 0.5 || (*eye)[3] > 2)
+        return "Fisheye center, radius or vertical scale is out of range";
+    }
+    return "";
+  }
+
 public:
   VRVideoForwarder() : Node("vr_video_forwarder") {
     target_fps_ = declare_parameter<int>("target_fps", 20);
+    output_width_ = declare_parameter<int>("output_width", 0);
+    output_height_ = declare_parameter<int>("output_height", 0);
+    if (output_width_ < 0 || output_height_ < 0 ||
+        (output_width_ == 0) != (output_height_ == 0) ||
+        output_width_ % 2 != 0 || output_height_ % 2 != 0) {
+      throw std::invalid_argument("output_width/output_height must both be zero or positive even sizes");
+    }
     video_bitrate_kbps_ = declare_parameter<int>("video_bitrate_kbps", 4000);
     enable_adaptive_bitrate_ = declare_parameter<bool>("enable_adaptive_bitrate", false);
     keyframe_interval_ = declare_parameter<int>("keyframe_interval", 30);
     packet_pacing_us_ = declare_parameter<int>("packet_pacing_us", 250);
+    encoder_threads_ = std::max<int>(1, declare_parameter<int>("encoder_threads", 1));
+    prefer_hardware_encoder_ = declare_parameter<bool>("prefer_hardware_encoder", false);
     const int legacy_tcp_port = declare_parameter<int>("tcp_port", 5600);
     const std::string legacy_tcp_host =
         declare_parameter<std::string>("tcp_host", "0.0.0.0");
@@ -195,15 +236,71 @@ public:
       video_codec_ = VideoCodec::H264;
       video_codec_name_ = "h264";
     }
+    video_pixel_format_ = normalize_codec_name(
+        declare_parameter<std::string>("video_pixel_format", "yuv420p"));
+    if (video_pixel_format_ != "yuv420p" && video_pixel_format_ != "yuv422p") {
+      RCLCPP_WARN(get_logger(), "Unsupported video_pixel_format=%s, falling back to yuv420p",
+                  video_pixel_format_.c_str());
+      video_pixel_format_ = "yuv420p";
+    }
     max_queue_size_ = declare_parameter<int>("max_queue_size", 1);
     const std::string stream_layout_name = normalize_stream_layout_name(
         declare_parameter<std::string>("stream_layout", "mono"));
-    if (stream_layout_name == "side_by_side" || stream_layout_name == "sbs") {
+    if (stream_layout_name == "equirectangular_sbs") {
+      stream_layout_ = StreamLayout::EquirectangularSbs;
+    } else if (stream_layout_name == "side_by_side" || stream_layout_name == "sbs") {
       stream_layout_ = StreamLayout::SideBySide;
     } else if (stream_layout_name != "mono") {
       RCLCPP_WARN(get_logger(), "Unsupported stream_layout=%s, falling back to mono",
                   stream_layout_name.c_str());
     }
+    fisheye_settings_.projection = declare_parameter<std::string>("fisheye_projection", "equidistant");
+    fisheye_settings_.fov_deg = declare_parameter<double>("fisheye_fov_deg", 160.0);
+    fisheye_settings_.swap_eyes = declare_parameter<bool>("fisheye_swap_eyes", true);
+    fisheye_settings_.flip_y = declare_parameter<bool>("fisheye_flip_y", false);
+    fisheye_settings_.left = declare_parameter<std::vector<double>>("fisheye_left", {0.5, 0.5, 0.5, 1.0});
+    fisheye_settings_.right = declare_parameter<std::vector<double>>("fisheye_right", {0.5, 0.5, 0.5, 1.0});
+    if (stream_layout_ == StreamLayout::EquirectangularSbs &&
+        (!validate_fisheye(fisheye_settings_).empty() ||
+         output_width_ != 0 || output_height_ != 0)) {
+      throw std::invalid_argument("equirectangular_sbs requires valid fisheye parameters and source-size output (0,0)");
+    }
+    fisheye_parameter_callback_ = add_on_set_parameters_callback(
+        [this](const std::vector<rclcpp::Parameter>& parameters) {
+          rcl_interfaces::msg::SetParametersResult result;
+          result.successful = false;
+          std::lock_guard<std::mutex> lock(fisheye_settings_mutex_);
+          auto proposed = fisheye_settings_;
+          bool changed = false;
+          try {
+            for (const auto& parameter : parameters) {
+              const auto& name = parameter.get_name();
+              if (name == "fisheye_projection") proposed.projection = parameter.as_string();
+              else if (name == "fisheye_fov_deg") proposed.fov_deg = parameter.as_double();
+              else if (name == "fisheye_swap_eyes") proposed.swap_eyes = parameter.as_bool();
+              else if (name == "fisheye_flip_y") proposed.flip_y = parameter.as_bool();
+              else if (name == "fisheye_left") proposed.left = parameter.as_double_array();
+              else if (name == "fisheye_right") proposed.right = parameter.as_double_array();
+              else continue;
+              changed = true;
+            }
+          } catch (const std::exception& error) {
+            result.reason = error.what();
+            return result;
+          }
+          if (changed) {
+            result.reason = validate_fisheye(proposed);
+            if (!result.reason.empty()) return result;
+            if (stream_layout_ != StreamLayout::EquirectangularSbs) {
+              result.reason = "Robot fisheye preprojection is not enabled";
+              return result;
+            }
+            fisheye_settings_ = std::move(proposed);
+            ++fisheye_settings_revision_;
+          }
+          result.successful = true;
+          return result;
+        });
     flip_vertical_ = declare_parameter<bool>("flip_vertical", false);
     flip_horizontal_ = declare_parameter<bool>("flip_horizontal", false);
     side_by_side_per_eye_flip_ = declare_parameter<bool>("side_by_side_per_eye_flip", false);
@@ -259,7 +356,9 @@ public:
     RCLCPP_INFO(get_logger(), "VR Video Forwarder (%s/OAR3 UDP) started",
                 codec_label(video_codec_));
     RCLCPP_INFO(get_logger(), "  Target FPS: %d", target_fps_);
+    RCLCPP_INFO(get_logger(), "  Output size: %dx%d (0 keeps source)", output_width_, output_height_);
     RCLCPP_INFO(get_logger(), "  Bitrate: %d kbps", video_bitrate_kbps_);
+    RCLCPP_INFO(get_logger(), "  Pixel format: %s", video_pixel_format_.c_str());
     RCLCPP_INFO(get_logger(), "  Adaptive bitrate: %s",
                 enable_adaptive_bitrate_ ? "enabled" : "disabled");
     RCLCPP_INFO(get_logger(), "  Keyframe interval: %d", keyframe_interval_);
@@ -411,12 +510,14 @@ private:
     const auto now = std::chrono::steady_clock::now();
     {
       std::lock_guard<std::mutex> lock(rate_mutex_);
-      if (now - last_accepted_frame_time_ < frame_interval_) {
+      if (now < next_accepted_frame_time_) {
         std::lock_guard<std::mutex> stats_lock(stats_mutex_);
         stats_.frames_dropped++;
         return;
       }
-      last_accepted_frame_time_ = now;
+      next_accepted_frame_time_ = std::max(
+          next_accepted_frame_time_ + std::chrono::duration_cast<
+              std::chrono::steady_clock::duration>(frame_interval_), now);
     }
 
     cv_bridge::CvImageConstPtr cv_ptr;
@@ -470,12 +571,14 @@ private:
     const auto now = std::chrono::steady_clock::now();
     {
       std::lock_guard<std::mutex> lock(rate_mutex_);
-      if (now - last_accepted_frame_time_ < frame_interval_) {
+      if (now < next_accepted_frame_time_) {
         std::lock_guard<std::mutex> stats_lock(stats_mutex_);
         stats_.frames_dropped++;
         return;
       }
-      last_accepted_frame_time_ = now;
+      next_accepted_frame_time_ = std::max(
+          next_accepted_frame_time_ + std::chrono::duration_cast<
+              std::chrono::steady_clock::duration>(frame_interval_), now);
     }
 
     if (msg->data.empty()) {
@@ -669,6 +772,14 @@ private:
       }
 
       apply_frame_orientation(frame.image);
+      if (stream_layout_ == StreamLayout::EquirectangularSbs) {
+        if (frame.pixel_format != AV_PIX_FMT_BGR24 || frame.image.cols % 2 != 0) {
+          RCLCPP_ERROR_THROTTLE(get_logger(), *get_clock(), 5000,
+                               "Fisheye preprojection requires even-width BGR SBS input");
+          continue;
+        }
+        preproject_fisheye(frame.image);
+      }
       align_frame_for_hardware_decoder(frame.image);
 
       if (encoder_resync_requested_.exchange(false)) {
@@ -701,7 +812,7 @@ private:
 
     const uint8_t* src_slices[1] = {source.image.data};
     const int src_stride[1] = {static_cast<int>(source.image.step)};
-    sws_scale(sws_context_, src_slices, src_stride, 0, encoder_height_, yuv_frame_->data,
+    sws_scale(sws_context_, src_slices, src_stride, 0, source_height_, yuv_frame_->data,
               yuv_frame_->linesize);
 
     yuv_frame_->pts = next_pts_++;
@@ -744,6 +855,62 @@ private:
 
     enqueue_encoded_frame(std::move(encoded));
     return produced_packet;
+  }
+
+  void preproject_fisheye(cv::Mat& image) {
+    // Cache a backwards map: spherical output direction -> original fisheye pixel.
+    // Preserve both eye dimensions. No intermediate resize or second encoder.
+    FisheyeSettings settings;
+    std::uint64_t revision;
+    {
+      std::lock_guard<std::mutex> lock(fisheye_settings_mutex_);
+      settings = fisheye_settings_;
+      revision = fisheye_settings_revision_;
+    }
+    if (fisheye_map_size_ != image.size() || fisheye_map_revision_ != revision) {
+      const int eye_width = image.cols / 2;
+      const double aspect = static_cast<double>(eye_width) / image.rows;
+      const double half_fov = settings.fov_deg * CV_PI / 360.0;
+      cv::Mat map_x(image.size(), CV_32FC1, cv::Scalar(-1));
+      cv::Mat map_y(image.size(), CV_32FC1, cv::Scalar(-1));
+      cv::parallel_for_(cv::Range(0, image.rows), [&](const cv::Range& rows) {
+        for (int y = rows.start; y < rows.end; ++y) {
+          const double latitude = (0.5 - (y + 0.5) / image.rows) * (2 * CV_PI / 3);
+          const double sin_lat = std::sin(latitude), cos_lat = std::cos(latitude);
+          for (int x = 0; x < eye_width; ++x) {
+            const double longitude = ((x + 0.5) / eye_width - 0.5) * (160 * CV_PI / 180);
+            const double dx = cos_lat * std::sin(longitude);
+            const double dy = sin_lat;
+            const double theta = std::acos(std::clamp(cos_lat * std::cos(longitude), -1.0, 1.0));
+            if (theta > half_fov) continue;
+            const double transverse = std::hypot(dx, dy);
+            const double radial = settings.projection == "equisolid"
+                ? std::sin(theta / 2) / std::sin(half_fov / 2) : theta / half_fov;
+            const double scale = transverse > 1e-9 ? radial / transverse : 0;
+            for (int eye = 0; eye < 2; ++eye) {
+              const auto& p = eye == 0 ? settings.left : settings.right;
+              const double u = p[0] + dx * scale * p[2];
+              const double v = p[1] - dy * scale * p[2] * aspect * p[3] * (settings.flip_y ? -1 : 1);
+              if (u < 0 || u > 1 || v < 0 || v > 1) continue;
+              const int source_eye = (eye == 1) != settings.swap_eyes ? 1 : 0;
+              map_x.at<float>(y, x + eye * eye_width) = source_eye * eye_width +
+                  std::clamp(u * eye_width - 0.5, 0.0, static_cast<double>(eye_width - 1));
+              map_y.at<float>(y, x + eye * eye_width) =
+                  std::clamp(v * image.rows - 0.5, 0.0, static_cast<double>(image.rows - 1));
+            }
+          }
+        }
+      });
+      cv::convertMaps(map_x, map_y, fisheye_map_1_, fisheye_map_2_, CV_16SC2);
+      fisheye_map_size_ = image.size();
+      fisheye_map_revision_ = revision;
+      RCLCPP_INFO(get_logger(), "Robot fisheye preprojection: %dx%d SBS, per-eye 160x120 deg, logical left first; mapping revision=%llu",
+                  image.cols, image.rows, static_cast<unsigned long long>(revision));
+    }
+    cv::Mat projected;
+    cv::remap(image, projected, fisheye_map_1_, fisheye_map_2_, cv::INTER_LINEAR,
+              cv::BORDER_CONSTANT, cv::Scalar());
+    image = std::move(projected);
   }
 
   void apply_frame_orientation(cv::Mat& image) {
@@ -845,7 +1012,7 @@ private:
   }
 
   bool ensure_encoder(int width, int height, AVPixelFormat source_pixel_format) {
-    if (encoder_context_ != nullptr && width == encoder_width_ && height == encoder_height_ &&
+    if (encoder_context_ != nullptr && width == source_width_ && height == source_height_ &&
         source_pixel_format == source_pixel_format_) {
       return true;
     }
@@ -854,7 +1021,12 @@ private:
 
     const AVCodec* codec = nullptr;
     if (video_codec_ == VideoCodec::H264) {
-      codec = avcodec_find_encoder_by_name("libx264");
+      if (prefer_hardware_encoder_ && video_pixel_format_ == "yuv420p") {
+        codec = avcodec_find_encoder_by_name("h264_nvenc");
+      }
+      if (codec == nullptr) {
+        codec = avcodec_find_encoder_by_name("libx264");
+      }
       if (codec == nullptr) {
         codec = avcodec_find_encoder_by_name("h264_v4l2m2m");
       }
@@ -875,42 +1047,59 @@ private:
                    codec_label(video_codec_));
       return false;
     }
+    const bool using_nvenc = std::string(codec->name) == "h264_nvenc";
 
     encoder_context_ = avcodec_alloc_context3(codec);
     if (encoder_context_ == nullptr) {
       return false;
     }
 
-    encoder_width_ = width;
-    encoder_height_ = height;
+    source_width_ = width;
+    source_height_ = height;
+    encoder_width_ = output_width_ > 0 ? output_width_ : width;
+    encoder_height_ = output_height_ > 0 ? output_height_ : height;
     source_pixel_format_ = source_pixel_format;
     encoder_context_->codec_type = AVMEDIA_TYPE_VIDEO;
     encoder_context_->codec_id = codec->id;
-    encoder_context_->width = width;
-    encoder_context_->height = height;
-    encoder_context_->pix_fmt = AV_PIX_FMT_YUV420P;
+    encoder_context_->width = encoder_width_;
+    encoder_context_->height = encoder_height_;
+    encoder_context_->pix_fmt = video_pixel_format_ == "yuv422p"
+        ? AV_PIX_FMT_YUV422P : AV_PIX_FMT_YUV420P;
     encoder_context_->bit_rate = static_cast<int64_t>(video_bitrate_kbps_) * 1000LL;
     encoder_context_->rc_max_rate = encoder_context_->bit_rate;
     encoder_context_->rc_buffer_size = encoder_context_->bit_rate;
     encoder_context_->gop_size = std::max(keyframe_interval_, 1);
     encoder_context_->max_b_frames = 0;
-    encoder_context_->thread_count = 1;
+    encoder_context_->thread_count = encoder_threads_;
     encoder_context_->time_base = AVRational{1, std::max(target_fps_, 1)};
     encoder_context_->framerate = AVRational{std::max(target_fps_, 1), 1};
     encoder_context_->flags |= AV_CODEC_FLAG_LOW_DELAY;
 
     if (encoder_context_->priv_data != nullptr) {
-      av_opt_set(encoder_context_->priv_data, "preset", "ultrafast", 0);
-      av_opt_set(encoder_context_->priv_data, "tune", "zerolatency", 0);
+      av_opt_set(encoder_context_->priv_data, "preset", using_nvenc ? "p4" : "ultrafast", 0);
+      av_opt_set(encoder_context_->priv_data, "tune", using_nvenc ? "ull" : "zerolatency", 0);
+      if (using_nvenc) {
+        av_opt_set(encoder_context_->priv_data, "zerolatency", "1", 0);
+        av_opt_set(encoder_context_->priv_data, "delay", "0", 0);
+        av_opt_set(encoder_context_->priv_data, "rc", "cbr", 0);
+      }
       if (video_codec_ == VideoCodec::H264) {
-        av_opt_set(encoder_context_->priv_data, "profile", "baseline", 0);
+        av_opt_set(encoder_context_->priv_data, "profile",
+                   video_pixel_format_ == "yuv422p" ? "high422" : "baseline", 0);
       }
       av_opt_set(encoder_context_->priv_data, "repeat-headers", "1", 0);
       av_opt_set(encoder_context_->priv_data, "annexb", "1", 0);
     }
 
-    if (avcodec_open2(encoder_context_, codec, nullptr) < 0) {
+    const int open_result = avcodec_open2(encoder_context_, codec, nullptr);
+    if (open_result < 0) {
       reset_encoder();
+      if (using_nvenc) {
+        prefer_hardware_encoder_ = false;
+        RCLCPP_WARN(get_logger(), "NVENC initialization failed (%d); falling back to software encoding",
+                    open_result);
+        return ensure_encoder(width, height, source_pixel_format);
+      }
       return false;
     }
 
@@ -933,9 +1122,11 @@ private:
       return false;
     }
 
-    sws_context_ = sws_getCachedContext(nullptr, encoder_width_, encoder_height_,
+    const int scaling_filter = encoder_width_ < source_width_ || encoder_height_ < source_height_
+        ? SWS_AREA : SWS_BILINEAR;
+    sws_context_ = sws_getCachedContext(nullptr, source_width_, source_height_,
                                         source_pixel_format_, encoder_width_, encoder_height_,
-                                        AV_PIX_FMT_YUV420P, SWS_BILINEAR, nullptr, nullptr,
+                                        encoder_context_->pix_fmt, scaling_filter, nullptr, nullptr,
                                         nullptr);
     if (sws_context_ == nullptr) {
       reset_encoder();
@@ -944,8 +1135,8 @@ private:
 
     next_pts_ = 0;
     frame_index_ = 0;
-    RCLCPP_INFO(get_logger(), "%s encoder ready: %dx%d @ %dfps, %dkbps",
-                codec_label(video_codec_), encoder_width_, encoder_height_, target_fps_,
+    RCLCPP_INFO(get_logger(), "%s encoder ready (%s): %dx%d @ %dfps, %dkbps",
+                codec_label(video_codec_), codec->name, encoder_width_, encoder_height_, target_fps_,
                 video_bitrate_kbps_);
     return true;
   }
@@ -967,6 +1158,8 @@ private:
 
     encoder_width_ = 0;
     encoder_height_ = 0;
+    source_width_ = 0;
+    source_height_ = 0;
     source_pixel_format_ = AV_PIX_FMT_NONE;
     next_pts_ = 0;
     frame_index_ = 0;
@@ -1135,6 +1328,10 @@ private:
   rclcpp::TimerBase::SharedPtr stats_timer_;
 
   int target_fps_ = 20;
+  int output_width_ = 0;
+  int output_height_ = 0;
+  int encoder_threads_ = 1;
+  bool prefer_hardware_encoder_ = false;
   int video_bitrate_kbps_ = 4000;
   bool enable_adaptive_bitrate_ = false;
   int keyframe_interval_ = 30;
@@ -1143,8 +1340,16 @@ private:
   std::string udp_host_;
   VideoCodec video_codec_ = VideoCodec::H264;
   std::string video_codec_name_ = "h264";
+  std::string video_pixel_format_ = "yuv420p";
   int max_queue_size_ = 1;
   StreamLayout stream_layout_ = StreamLayout::Mono;
+  FisheyeSettings fisheye_settings_;
+  std::mutex fisheye_settings_mutex_;
+  std::uint64_t fisheye_settings_revision_ = 0;
+  std::uint64_t fisheye_map_revision_ = 0;
+  rclcpp::node_interfaces::OnSetParametersCallbackHandle::SharedPtr fisheye_parameter_callback_;
+  cv::Size fisheye_map_size_;
+  cv::Mat fisheye_map_1_, fisheye_map_2_;
   bool flip_vertical_ = false;
   bool flip_horizontal_ = false;
   bool side_by_side_per_eye_flip_ = false;
@@ -1160,7 +1365,7 @@ private:
 
   std::chrono::duration<double> frame_interval_{0.05};
   std::mutex rate_mutex_;
-  std::chrono::steady_clock::time_point last_accepted_frame_time_{};
+  std::chrono::steady_clock::time_point next_accepted_frame_time_{};
 
   std::atomic<bool> running_{true};
   std::atomic<bool> client_connected_{false};
@@ -1195,6 +1400,8 @@ private:
   AVPacket* packet_ = nullptr;
   int encoder_width_ = 0;
   int encoder_height_ = 0;
+  int source_width_ = 0;
+  int source_height_ = 0;
   AVPixelFormat source_pixel_format_ = AV_PIX_FMT_NONE;
   std::uint32_t frame_index_ = 0;
   std::int64_t next_pts_ = 0;

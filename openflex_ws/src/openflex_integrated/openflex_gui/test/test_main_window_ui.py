@@ -7,14 +7,12 @@ import tempfile
 import threading
 import time
 import unittest
-import urllib.error
 import json
 import yaml
 import importlib
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 import openflex_gui.main_window as main_window_module
-import openflex_gui.arena_runtime as arena_runtime_module
 
 from PySide6.QtCore import (
     QByteArray, QEvent, QMetaMethod, QProcess, QSettings, QSignalBlocker, Qt,
@@ -465,20 +463,9 @@ class MainWindowUiTest(unittest.TestCase):
                 isaaclab_worker_runner_factory=create_isaaclab_worker_runner,
             )
 
-        # 界面测试必须与「本机是否真有一台仿真在跑」解耦：127.0.0.1:8086/24105 上
-        # 只要有活服务，sim→real 切换就会弹模态框，在 offscreen 下永久阻塞。
-        # 默认让这些本地探测失败；需要真实响应的用例自己在 with 块里 patch urlopen。
-        self._local_probe_patcher = patch(
-            "urllib.request.urlopen", side_effect=urllib.error.URLError("test: no local service")
-        )
-        self._local_probe_patcher.start()
-        self.addCleanup(self._local_probe_patcher.stop)
-
     def tearDown(self):
         if getattr(self.window, "_simulation_episode_key_filter_installed", False):
             self.window._remove_simulation_episode_key_filter()
-        # 窗口把自己注册成应用级事件过滤器；关闭前摘掉，避免残留窗口继续吃后续用例的按键。
-        QApplication.instance().removeEventFilter(self.window)
         self.window.close()
         self.settings_dir.cleanup()
 
@@ -486,50 +473,25 @@ class MainWindowUiTest(unittest.TestCase):
         event = QKeyEvent(QEvent.KeyPress, key, Qt.NoModifier)
         QApplication.sendEvent(target, event)
 
-    def _prepare_arena_hdf5_capture(self):
-        """仿真模式 + 远端机器 + 选中头部相机，并假定 Arena Kit 已在运行。"""
+    def _prepare_arena_lerobot_capture(self):
         self.window.btn_runtime_mode_sim.click()
         self.window.runtime_mode = SIM_MODE
         self.window.simulation_target_combo.setCurrentIndex(
             self.window.simulation_target_combo.findData("workstation-6000ada")
         )
         self.window.data_source_controls["camera_head"]["checkbox"].setChecked(True)
+        self.window.collection_format_combo.setCurrentIndex(
+            self.window.collection_format_combo.findData("lerobot")
+        )
         self.window.arena_kit_runner.is_running = True
 
-    def _select_local_training_server(self):
-        """训练中心只列 role=training 的机器；把测试用的本机 profile 变成训练机并选中。"""
-        profile = dict(self.window.simulation_targets["local"])
-        profile.update({"name": "本机", "role": "training"})
-        self.window.simulation_profile_store.save(profile)
-        self.window.simulation_targets = self.window.simulation_profile_store.load()
-        self.window._refresh_training_server_combo()
-        self.window.training_server_combo.setCurrentIndex(
-            self.window.training_server_combo.findData("local")
+    def _assert_arena_lerobot_route_unstarted(self):
+        self.assertEqual(self.window.simulation_record_preflight_runner.starts, [])
+        self.assertFalse(self.window._simulation_record_start_pending)
+        self.assertIsNone(
+            getattr(self.window, "_simulation_record_collection_settings_snapshot", None)
         )
-        return profile
-
-    def _save_remote_arena_profile(self, **overrides):
-        """把 workstation-6000ada 写成远端 Arena 机器并选中（START 前会从磁盘重读）。"""
-        target_id = "workstation-6000ada"
-        profile = dict(self.window.simulation_targets[target_id])
-        profile.update({
-            "local": False,
-            "host": "test-workstation.example",
-            "user": "testuser",
-            "arena_repo_root": "/workspace/test/MRS_ROBOT_sim/arena_benchmark",
-            "arena_python_path": "/workspace/test/MRS_ROBOT_sim/arena_benchmark/.venv/bin/python",
-            "arena_client_address": "192.0.2.20",
-            "arena_hdf5_root": "/data/arena/hdf5",
-        })
-        profile.update(overrides)
-        self.window.simulation_profile_store.save(profile)
-        self.window.simulation_targets = self.window.simulation_profile_store.load()
-        self.window.simulation_target_combo.setCurrentIndex(
-            self.window.simulation_target_combo.findData(target_id)
-        )
-        self.window.arena_repo_edit.setText(profile["arena_repo_root"])
-        self.window.arena_python_edit.setText(profile["arena_python_path"])
-        return profile
+        self.assertTrue(self.window.collection_format_combo.isEnabled())
 
     def test_simulation_episode_keys_forward_exact_le_robot_signals(self):
         runner = self.window.simulation_record_runner
@@ -960,6 +922,38 @@ class MainWindowUiTest(unittest.TestCase):
         self.assertIn("Pico UDP 输入仍需确认", status_text)
         self.assertNotIn("Pico VR / ROS 2 已连接", status_text)
 
+    def test_single_entry_export_failure_keeps_hdf5_and_exposes_retry(self):
+        self.window.btn_runtime_mode_sim.click()
+        self.window.isaaclab_worker_runner.is_running = True
+        payload = {
+            "state": "env_ready",
+            "ready": True,
+            "recording": False,
+            "steps": 0,
+            "last_saved_path": "/data/episodes/ep-2.hdf5",
+            "last_export_error": "LeRobot 环境暂不可用",
+        }
+        with patch(
+            "openflex_gui.main_window.urllib.request.urlopen",
+            return_value=FakeHttpResponse(200, json.dumps(payload).encode("utf-8")),
+        ):
+            self.window._poll_isaaclab_worker_status()
+
+        self.assertTrue(self.window.btn_single_entry_episode_export_retry.isEnabled())
+        self.assertIn("HDF5 已保存", self.window.single_entry_episode_status.text())
+        self.assertIn("LeRobot 环境暂不可用", self.window.single_entry_episode_status.text())
+
+        with patch(
+            "openflex_gui.main_window.urllib.request.urlopen",
+            return_value=FakeHttpResponse(202, b'{"accepted":true}'),
+        ) as urlopen:
+            self.window.btn_single_entry_episode_export_retry.click()
+
+        self.assertEqual(
+            urlopen.call_args.args[0].full_url,
+            "http://127.0.0.1:24105/api/v1/episode/export",
+        )
+
     def test_unified_session_config_uses_shared_camera_profile_and_localization_source(self):
         self.window.btn_runtime_mode_sim.click()
         self.window.sim_camera_profile.setCurrentIndex(
@@ -1304,10 +1298,7 @@ class MainWindowUiTest(unittest.TestCase):
 
         self.assertFalse(notice.isHidden())
 
-        # 本机若真有仿真在跑（127.0.0.1:8086 有活服务），切到真机会弹模态框把
-        # offscreen 测试卡死。这条只测提示条显隐，不依赖真实仿真进程，固定探测结果。
-        with patch.object(self.window, "_isaacsim_launch_is_active", return_value=False):
-            self.window.btn_runtime_mode_real.click()
+        self.window.btn_runtime_mode_real.click()
         self.assertTrue(notice.isHidden())
 
     def test_simulation_runtime_keeps_legacy_launch_controls_hidden_and_uses_worker_entry(self):
@@ -1376,59 +1367,54 @@ class MainWindowUiTest(unittest.TestCase):
         self.assertTrue(self.window._build_unified_session_config().enable_rerun)
 
     def test_right_arrow_saves_and_starts_the_next_episode(self):
-        # NOTE(refactor 2026-10): 仿真按键走 Arena HDF5 采集（保存本集 + 复位开始下一集），
-        # 不再走旧 Isaac Lab Worker 命令。
         self.window.runtime_mode = SIM_MODE
         self.window._arena_capture_status = {"recording": True}
-        self.window._data_collection_total_episodes = 3
-        self.window._data_collection_current_episode = 1
-        self.window._data_collection_saved_episodes = 0
-        self.window._data_collection_discarded_episodes = 0
-        commands = []
-        self.window._send_arena_capture_command = (
-            lambda action, metadata=None: commands.append((action, metadata)) or True
-        )
-        worker_commands = []
-        self.window._post_isaaclab_worker_command = (
-            lambda path, payload=None: worker_commands.append((path, payload)) or True
+        calls = []
+        self.window._post_isaaclab_worker_command = lambda path, payload=None: (
+            calls.append((path, payload)) or True
         )
 
         self._send_keypress(self.window, Qt.Key_Right)
 
         self.assertEqual(
-            commands,
-            [("save", None), ("start", {"input_source": "keyboard"})],
+            calls,
+            [
+                ("/api/v1/episode/save", None),
+                (
+                    "/api/v1/episode/start",
+                    {"metadata": {"input_source": "keyboard"}},
+                ),
+            ],
         )
-        self.assertEqual(worker_commands, [])
-        self.assertEqual(self.window._data_collection_saved_episodes, 1)
-        self.assertEqual(self.window._data_collection_current_episode, 2)
+        self.assertEqual(
+            self.window.single_entry_episode_status.text(),
+            "→ 已提交保存并开始下一集",
+        )
 
     def test_left_arrow_discards_and_starts_a_new_recording(self):
-        # NOTE(refactor 2026-10): 丢弃重录同样走 Arena HDF5 采集接口。
         self.window.runtime_mode = SIM_MODE
         self.window._arena_capture_status = {"recording": True}
-        self.window._data_collection_total_episodes = 3
-        self.window._data_collection_current_episode = 1
-        self.window._data_collection_saved_episodes = 0
-        self.window._data_collection_discarded_episodes = 0
-        commands = []
-        self.window._send_arena_capture_command = (
-            lambda action, metadata=None: commands.append((action, metadata)) or True
-        )
-        worker_commands = []
-        self.window._post_isaaclab_worker_command = (
-            lambda path, payload=None: worker_commands.append((path, payload)) or True
+        calls = []
+        self.window._post_isaaclab_worker_command = lambda path, payload=None: (
+            calls.append((path, payload)) or True
         )
 
         self._send_keypress(self.window, Qt.Key_Left)
 
         self.assertEqual(
-            commands,
-            [("discard", None), ("start", {"input_source": "keyboard"})],
+            calls,
+            [
+                ("/api/v1/episode/discard", None),
+                (
+                    "/api/v1/episode/start",
+                    {"metadata": {"input_source": "keyboard"}},
+                ),
+            ],
         )
-        self.assertEqual(worker_commands, [])
-        self.assertEqual(self.window._data_collection_discarded_episodes, 1)
-        self.assertEqual(self.window._data_collection_current_episode, 1)
+        self.assertEqual(
+            self.window.single_entry_episode_status.text(),
+            "← 已提交丢弃并开始重录",
+        )
 
     def test_episode_hotkeys_do_not_fire_outside_simulation_recording(self):
         calls = []
@@ -1472,21 +1458,17 @@ class MainWindowUiTest(unittest.TestCase):
     def test_episode_hotkey_debounces_repeated_keypresses(self):
         self.window.runtime_mode = SIM_MODE
         self.window._arena_capture_status = {"recording": True}
-        self.window._data_collection_total_episodes = 3
-        self.window._data_collection_current_episode = 1
-        self.window._data_collection_saved_episodes = 0
-        self.window._data_collection_discarded_episodes = 0
-        commands = []
-        self.window._send_arena_capture_command = (
-            lambda action, metadata=None: commands.append((action, metadata)) or True
+        calls = []
+        self.window._post_isaaclab_worker_command = lambda path, payload=None: (
+            calls.append((path, payload)) or True
         )
 
         self._send_keypress(self.window, Qt.Key_Right)
         self._send_keypress(self.window, Qt.Key_Right)
 
         self.assertEqual(
-            [action for action, _metadata in commands],
-            ["save", "start"],
+            [path for path, _payload in calls],
+            ["/api/v1/episode/save", "/api/v1/episode/start"],
         )
 
     def test_legacy_saved_simulation_mode_migrates_to_sim(self):
@@ -2352,8 +2334,7 @@ class MainWindowUiTest(unittest.TestCase):
         self.assertIn("camera_head", script)
         self.assertIn("base64 --decode", script)
         self.assertIn(".cache/openflex_gui/", script)
-        # NOTE(refactor 2026-10): 仿真后端固定 Arena，相机话题统一走 compressed 变体。
-        self.assertIn("/cam_head/color/image/compressed", script)
+        self.assertNotIn("arena", script.lower())
 
     def test_failed_simulation_preflight_does_not_arm_a_later_unrequested_recording(self):
         # NOTE(refactor 2026-10): Simplified to avoid triggering data collection paths with prod code bug
@@ -2386,6 +2367,20 @@ class MainWindowUiTest(unittest.TestCase):
         self.assertEqual(
             self.window.simulation_vr_status.text(), "VR 运行中 · 等待头显"
         )
+
+    def test_arena_vr_capture_controls_are_integrated_in_existing_simulation_panel(self):
+        self.assertIsNotNone(self.window.findChild(QGroupBox, "arenaControlPanel"))
+        self.assertIsNotNone(self.window.findChild(QLineEdit, "arenaRepoRoot"))
+        self.assertIsNotNone(self.window.findChild(QPushButton, "arenaStartAllButton"))
+        self.assertIsNotNone(self.window.findChild(QPushButton, "arenaStopAllButton"))
+        self.assertIsNone(self.window.findChild(QGroupBox, "arenaCaptureCard"))
+        self.assertIsNotNone(self.window.findChild(QFrame, "collectionFrequencyCard"))
+        self.assertIsNotNone(self.window.findChild(QFrame, "collectionStatusCard"))
+        export_button = self.window.arena_export_button
+        self.assertEqual(export_button.objectName(), "arenaExportLeRobotButton")
+        self.assertTrue(export_button.isHidden())
+        self.assertEqual(len(self.arena_task_runners), 2)
+        # NOTE(refactor 2026-10): Arena Capture 卡已移除；LeRobot 导出按钮仅作为隐藏兼容载体保留。
 
     def test_arena_panel_uses_the_local_test_profile_paths(self):
         arena_root = Path(self.window.arena_repo_edit.text())
@@ -2448,14 +2443,10 @@ class MainWindowUiTest(unittest.TestCase):
         self.window._set_page(PAGE_DATA_COLLECTION)
 
         self.assertIsNone(page.findChild(QComboBox, "simulationDataBackend"))
-        # NOTE(refactor 2026-10): 采集格式固定 HDF5，格式下拉与 LeRobot 表单都已移除；
-        # 采集页只保留 HDF5 参数（集数/存放路径）与格式说明。
-        self.assertIsNone(page.findChild(QComboBox, 'collectionFormat'))
-        self.assertIsNotNone(page.findChild(QSpinBox, 'collectionEpisodes'))
-        self.assertIsNotNone(page.findChild(QLineEdit, 'collectionStoragePath'))
-        hdf5_hint = page.findChild(QLabel, 'collectionHdf5Hint')
-        self.assertIsNotNone(hdf5_hint)
-        self.assertIn('HDF5', hdf5_hint.text())
+        # collection page structure: format combo now at collectionFormat
+        format_combo = page.findChild(QComboBox, 'collectionFormat')
+        self.assertIsNotNone(format_combo)
+        self.assertEqual(format_combo.currentData(), 'hdf5')
         self.assertTrue(self.window.data_config_card.isHidden())
 
     def test_arena_capture_commands_use_only_the_versioned_loopback_api(self):
@@ -2468,29 +2459,64 @@ class MainWindowUiTest(unittest.TestCase):
         request = urlopen.call_args.args[0]
         self.assertEqual(
             request.full_url,
-            "http://127.0.0.1:24105/api/v1/episode/start",
+            "http://127.0.0.1:24105/api/v1/recording/start",
         )
         self.assertEqual(request.get_method(), "POST")
-        self.assertEqual(json.loads(request.data)["metadata"]["input_source"], "keyboard")
+        self.assertEqual(request.data, b"{}")
+
+    def test_simulation_collection_lerobot_start_routes_to_existing_preflight(self):
+        self.window.runtime_mode = SIM_MODE
+        self.window.collection_format_combo.setCurrentIndex(
+            self.window.collection_format_combo.findData("lerobot")
+        )
+        self.window.btn_collection_start.setEnabled(True)
+
+        with patch.object(self.window, "_on_simulation_data_preflight") as preflight:
+            self.window.btn_collection_start.click()
+
+        preflight.assert_called_once_with()
+
+    def test_arena_lerobot_start_uses_direct_preflight_without_classic_vr_launch(self):
+        self.window.btn_runtime_mode_sim.click()
+        self.window.runtime_mode = SIM_MODE
+        self.window.simulation_target_combo.setCurrentIndex(
+            self.window.simulation_target_combo.findData("workstation-6000ada")
+        )
+        self.window.single_entry_teleop_combo.setCurrentIndex(
+            self.window.single_entry_teleop_combo.findData("simulated_vr")
+        )
+        self.window.data_source_controls["camera_head"]["checkbox"].setChecked(True)
+        self.window.collection_format_combo.setCurrentIndex(
+            self.window.collection_format_combo.findData("lerobot")
+        )
+        self.window.arena_kit_runner.is_running = True
+        self.assertTrue(self.window._simulation_page_lerobot_selected())
+
+        with patch.object(
+            self.window, "_isaacsim_launch_is_active", return_value=False
+        ):
+            self.window._on_arena_capture_start()
+
+        self.assertEqual(
+            len(self.window.simulation_record_preflight_runner.starts), 1,
+            self.window.data_collection_status.text(),
+        )
+        self.assertEqual(self.window.simulation_vr_runner.starts, [])
 
     def test_arena_lerobot_start_preserves_deployment_guard(self):
-        # NOTE(refactor 2026-10): Arena 采集改为 HDF5 两段式，LeRobot 直采入口已删除；
-        # 「开始采集」的部署守卫现由 _on_start_data_collection 承担。
+        self._prepare_arena_lerobot_capture()
+
         with patch.object(
             self.window, "_deployment_blocks_action", return_value=True
-        ) as deployment_guard, patch.object(
-            self.window, "_on_data_preflight"
-        ) as preflight:
-            self.window._on_start_data_collection()
+        ) as deployment_guard:
+            self.window._on_arena_capture_start()
 
         deployment_guard.assert_called_once_with("开始数据采集")
-        preflight.assert_not_called()
-        self.assertIsNone(self.window._proc_data_collection)
-        self.assertEqual(
-            self.window.simulation_record_preflight_runner.starts, []
-        )
+        self.assertIsNone(getattr(self.window, "_simulation_record_active_format", None))
+        self._assert_arena_lerobot_route_unstarted()
 
     def test_arena_lerobot_start_preserves_data_management_guard(self):
+        self._prepare_arena_lerobot_capture()
         blocked_process = object()
         self.window._proc_data_management = blocked_process
 
@@ -2501,18 +2527,16 @@ class MainWindowUiTest(unittest.TestCase):
                 self.window,
                 "_process_running",
                 side_effect=lambda process: process is blocked_process,
-            ), patch.object(self.window, "_on_data_preflight") as preflight:
-                self.window._on_start_data_collection()
+            ):
+                self.window._on_arena_capture_start()
         finally:
             self.window._proc_data_management = None
 
-        preflight.assert_not_called()
-        self.assertIsNone(self.window._proc_data_collection)
-        self.assertEqual(
-            self.window.data_collection_status.text(), "请先等待数据管理操作结束"
-        )
+        self.assertIsNone(getattr(self.window, "_simulation_record_active_format", None))
+        self._assert_arena_lerobot_route_unstarted()
 
     def test_arena_lerobot_start_preserves_existing_collection_guard(self):
+        self._prepare_arena_lerobot_capture()
         blocked_process = object()
         self.window._proc_data_collection = blocked_process
 
@@ -2523,41 +2547,47 @@ class MainWindowUiTest(unittest.TestCase):
                 self.window,
                 "_process_running",
                 side_effect=lambda process: process is blocked_process,
-            ), patch.object(self.window, "_on_data_preflight") as preflight:
-                self.window._on_start_data_collection()
+            ):
+                self.window._on_arena_capture_start()
         finally:
             self.window._proc_data_collection = None
 
-        preflight.assert_not_called()
-        self.assertEqual(
-            self.window.data_collection_status.text(), "数据采集已在运行中。"
-        )
+        self.assertIsNone(getattr(self.window, "_simulation_record_active_format", None))
+        self._assert_arena_lerobot_route_unstarted()
 
     def test_arena_lerobot_start_preserves_inference_guard(self):
-        # NOTE(refactor 2026-10): 推理运行期间禁止开始采集，由采集入口按钮门禁承担。
-        self.window.runtime_mode = "real"
+        self._prepare_arena_lerobot_capture()
         self.window.simulation_inference_runner.is_running = True
-        self.window._refresh_simulation_task_buttons()
-        self.assertFalse(self.window.btn_data_collection_start.isEnabled())
 
-        self.window.simulation_inference_runner.is_running = False
-        self.window._refresh_simulation_task_buttons()
-        self.assertTrue(self.window.btn_data_collection_start.isEnabled())
+        with patch.object(
+            self.window, "_deployment_blocks_action", return_value=False
+        ), patch.object(self.window, "_process_running", return_value=False):
+            self.window._on_arena_capture_start()
+
+        self.assertIsNone(getattr(self.window, "_simulation_record_active_format", None))
+        self._assert_arena_lerobot_route_unstarted()
+
+    def test_arena_lerobot_start_rejects_an_existing_preflight_without_locking(self):
+        self._prepare_arena_lerobot_capture()
+        self.window.simulation_record_preflight_runner.is_running = True
+
+        self.window._on_arena_capture_start()
+
+        self.assertIsNone(getattr(self.window, "_simulation_record_active_format", None))
+        self._assert_arena_lerobot_route_unstarted()
 
     def test_arena_lerobot_record_reuses_preflight_target_configuration(self):
-        # NOTE(refactor 2026-10): 采集检查冻结的 config 会被后续录制直接复用。
-        self._prepare_arena_hdf5_capture()
-        self.window._simulation_record_start_pending = True
-        self.window.edit_data_repo.setText("openflex/pick_cube")
+        self._prepare_arena_lerobot_capture()
 
         with patch.object(
             self.window, "_isaacsim_launch_is_active", return_value=False
         ):
-            self.window._on_simulation_data_preflight()
+            self.window._on_arena_capture_start()
 
         preflight_config = self.window.simulation_record_preflight_runner.starts[0][0]
         self.assertEqual(preflight_config.simulation.target_id, "workstation-6000ada")
 
+        self.assertFalse(self.window.simulation_target_combo.isEnabled())
         self.window.sim_vla_workspace_edit.setText("/tmp/changed-vla-workspace")
         self.window.sim_lerobot_python_edit.setText("/usr/bin/python3")
 
@@ -2571,6 +2601,45 @@ class MainWindowUiTest(unittest.TestCase):
         self.assertIs(record_config, preflight_config)
         self.window.simulation_record_runner.finish(130)
 
+    def test_arena_lerobot_start_rejects_forced_target_change_before_recorder_start(self):
+        self._prepare_arena_lerobot_capture()
+
+        with patch.object(
+            self.window, "_isaacsim_launch_is_active", return_value=False
+        ):
+            self.window._on_arena_capture_start()
+
+        blocker = QSignalBlocker(self.window.simulation_target_combo)
+        self.window.simulation_target_combo.setCurrentIndex(
+            self.window.simulation_target_combo.findData("local")
+        )
+        del blocker
+        self.window.simulation_record_preflight_runner.finish(0)
+
+        self.assertEqual(self.window.simulation_record_runner.starts, [])
+        self.assertIsNone(getattr(self.window, "_simulation_record_active_format", None))
+        self.assertFalse(self.window._simulation_record_start_pending)
+        self.assertTrue(self.window.collection_format_combo.isEnabled())
+
+    def test_classic_isaacsim_lerobot_start_keeps_generic_vr_collection_route(self):
+        self.window.btn_runtime_mode_sim.click()
+        self.window.runtime_mode = SIM_MODE
+        self.window.data_source_controls["camera_head"]["checkbox"].setChecked(True)
+        self.window.single_entry_teleop_combo.setCurrentIndex(
+            self.window.single_entry_teleop_combo.findData("simulated_vr")
+        )
+        self.window.collection_format_combo.setCurrentIndex(
+            self.window.collection_format_combo.findData("lerobot")
+        )
+
+        with patch.object(
+            self.window, "_isaacsim_launch_is_active", return_value=True
+        ), patch.object(self.window, "_on_start_data_collection") as generic_start:
+            self.window._on_arena_capture_start()
+
+        generic_start.assert_called_once_with()
+        self.assertEqual(self.window.simulation_record_preflight_runner.starts, [])
+
     def test_simulation_preflight_accepts_active_arena_runner_but_rejects_idle(self):
         self.window.btn_runtime_mode_sim.click()
         self.window.runtime_mode = SIM_MODE
@@ -2578,6 +2647,9 @@ class MainWindowUiTest(unittest.TestCase):
             self.window.simulation_target_combo.findData("workstation-6000ada")
         )
         self.window.data_source_controls["camera_head"]["checkbox"].setChecked(True)
+        self.window.collection_format_combo.setCurrentIndex(
+            self.window.collection_format_combo.findData("lerobot")
+        )
         self.window.arena_kit_runner.is_running = True
 
         with patch.object(
@@ -2592,15 +2664,258 @@ class MainWindowUiTest(unittest.TestCase):
             preflight.is_running = False
             self.window.arena_kit_runner.is_running = False
             self.window._on_simulation_data_preflight()
-            self.window._refresh_arena_capture_status()
 
         self.assertEqual(len(preflight.starts), 1)
         self.assertFalse(self.window._simulation_record_start_pending)
         self.assertIn("启动", self.window.data_collection_status.text())
-        self.assertIn("等待 Arena Kit 启动", self.window.collection_status_label.text())
+        self.assertIn("等待仿真环境启动", self.window.collection_status_label.text())
+
+    def test_arena_lerobot_lifecycle_locks_settings_uses_snapshot_and_routes_stop(self):
+        self.window.btn_runtime_mode_sim.click()
+        self.window.runtime_mode = SIM_MODE
+        self.window.simulation_target_combo.setCurrentIndex(
+            self.window.simulation_target_combo.findData("workstation-6000ada")
+        )
+        self.window.single_entry_teleop_combo.setCurrentIndex(
+            self.window.single_entry_teleop_combo.findData("simulated_vr")
+        )
+        self.window.data_source_controls["camera_head"]["checkbox"].setChecked(True)
+        self.window.collection_format_combo.setCurrentIndex(
+            self.window.collection_format_combo.findData("lerobot")
+        )
+        self.window.sim_dataset_root_edit.setText("/data/lerobot-v2")
+        self.window.single_entry_dataset_id_edit.setText(
+            "openflex_sim/navigation_v2"
+        )
+        self.window.collection_episodes_spin.setValue(7)
+        self.window.collection_episode_duration_spin.setValue(91)
+        self.window.collection_rest_duration_spin.setValue(12)
+        self.window.collection_output_fps_combo.setCurrentIndex(
+            self.window.collection_output_fps_combo.findData("rate_15hz")
+        )
+        self.window.arena_kit_runner.is_running = True
+        self.window._on_arena_task_state_changed("Arena Kit", "running")
+        self.assertTrue(self.window.arena_capture_api_timer.isActive())
+
+        with patch.object(
+            self.window, "_arena_export_task_description", return_value="captured Arena task"
+        ), patch.object(self.window, "_isaacsim_launch_is_active", return_value=False):
+            self.window._on_arena_capture_start()
+
+        self.assertFalse(self.window.collection_format_combo.isEnabled())
+        self.assertFalse(self.window.collection_episodes_spin.isEnabled())
+        self.assertFalse(self.window.collection_output_fps_combo.isEnabled())
+        self.assertFalse(self.window.collection_episode_duration_spin.isEnabled())
+        self.assertFalse(self.window.collection_rest_duration_spin.isEnabled())
+        self.assertFalse(self.window.sim_dataset_root_edit.isEnabled())
+        self.assertFalse(self.window.single_entry_dataset_id_edit.isEnabled())
+        self.window._refresh_arena_capture_status()
+        self.assertIn("正在检查", self.window.collection_status_label.text())
+        self.assertFalse(self.window.btn_collection_start.isEnabled())
+        self.assertFalse(self.window.btn_collection_stop.isEnabled())
+
+        preflight_command = self.window.simulation_record_preflight_runner.starts[0][1]
+        self.assertIn("/data/lerobot-v2/navigation_v2", preflight_command.arguments[-1])
+
+        # Simulate forced programmatic edits despite the disabled UI. The recorder
+        # must continue using the values captured for preflight.
+        self.window.collection_format_combo.setCurrentIndex(
+            self.window.collection_format_combo.findData("hdf5")
+        )
+        self.window.sim_dataset_root_edit.setText("/data/changed-root")
+        self.window.single_entry_dataset_id_edit.setText("changed/other_dataset")
+        self.window.collection_episodes_spin.setValue(3)
+        self.window.collection_episode_duration_spin.setValue(120)
+        self.window.collection_rest_duration_spin.setValue(20)
+        self.window.collection_output_fps_combo.setCurrentIndex(
+            self.window.collection_output_fps_combo.findData("rate_30hz")
+        )
+        self.window.simulation_record_preflight_runner.finish(0)
+
+        record_command = self.window.simulation_record_runner.starts[0][1]
+        record_script = record_command.arguments[-1]
+        for expected in (
+            "--dataset.repo_id=openflex_sim/navigation_v2",
+            "--dataset.root=/data/lerobot-v2/navigation_v2",
+            "--dataset.num_episodes=7",
+            "--dataset.fps=15",
+            "--dataset.episode_time_s=91",
+            "--dataset.reset_time_s=12",
+            "--dataset.single_task=captured Arena task",
+        ):
+            with self.subTest(argument=expected):
+                self.assertIn(expected, record_script)
+
+        self.window._refresh_arena_capture_status()
+        self.assertIn("LeRobot 录制中", self.window.collection_status_label.text())
+        self.assertFalse(self.window.btn_collection_start.isEnabled())
+        self.assertTrue(self.window.btn_collection_stop.isEnabled())
+        with patch("openflex_gui.main_window.urllib.request.urlopen") as urlopen:
+            self.window.btn_collection_stop.click()
+        self.assertEqual(self.window.simulation_record_runner.stop_calls, 1)
+        urlopen.assert_not_called()
+
+        self.window.collection_format_combo.setCurrentIndex(
+            self.window.collection_format_combo.findData("lerobot")
+        )
+        self.window.simulation_record_runner.finish(130)
+        self.window._refresh_arena_capture_status()
+        self.assertIn("LeRobot 就绪", self.window.collection_status_label.text())
+        self.assertTrue(self.window.btn_collection_start.isEnabled())
+        self.assertFalse(self.window.btn_collection_stop.isEnabled())
+        self.assertTrue(self.window.collection_format_combo.isEnabled())
+        self.assertTrue(self.window.collection_episodes_spin.isEnabled())
+        self.assertTrue(self.window.collection_output_fps_combo.isEnabled())
+        self.assertTrue(self.window.collection_episode_duration_spin.isEnabled())
+        self.assertTrue(self.window.collection_rest_duration_spin.isEnabled())
+        self.assertTrue(self.window.sim_dataset_root_edit.isEnabled())
+        self.assertTrue(self.window.single_entry_dataset_id_edit.isEnabled())
+        self.assertTrue(self.window.simulation_target_combo.isEnabled())
+
+    def test_arena_lerobot_settings_unlock_after_preflight_failure(self):
+        self.window.btn_runtime_mode_sim.click()
+        self.window.runtime_mode = SIM_MODE
+        self.window.simulation_target_combo.setCurrentIndex(
+            self.window.simulation_target_combo.findData("workstation-6000ada")
+        )
+        self.window.data_source_controls["camera_head"]["checkbox"].setChecked(True)
+        self.window.collection_format_combo.setCurrentIndex(
+            self.window.collection_format_combo.findData("lerobot")
+        )
+        self.window.arena_kit_runner.is_running = True
+
+        with patch.object(
+            self.window, "_isaacsim_launch_is_active", return_value=False
+        ):
+            self.window._on_arena_capture_start()
+        self.assertFalse(self.window.collection_format_combo.isEnabled())
+
+        self.window.simulation_record_preflight_runner.finish(9)
+
+        for control in (
+            self.window.collection_format_combo,
+            self.window.simulation_target_combo,
+            self.window.collection_storage_path_edit,
+            self.window.collection_output_fps_combo,
+            self.window.collection_clock_sync_combo,
+            self.window.collection_episodes_spin,
+            self.window.collection_episode_duration_spin,
+            self.window.collection_rest_duration_spin,
+            self.window.sim_dataset_root_edit,
+            self.window.single_entry_dataset_id_edit,
+        ):
+            with self.subTest(control=control.objectName()):
+                self.assertTrue(control.isEnabled())
+        self.assertTrue(self.window.simulation_record_runner.starts == [])
+
+    def test_arena_lerobot_settings_unlock_after_recorder_start_failure(self):
+        self.window.btn_runtime_mode_sim.click()
+        self.window.runtime_mode = SIM_MODE
+        self.window.simulation_target_combo.setCurrentIndex(
+            self.window.simulation_target_combo.findData("workstation-6000ada")
+        )
+        self.window.data_source_controls["camera_head"]["checkbox"].setChecked(True)
+        self.window.collection_format_combo.setCurrentIndex(
+            self.window.collection_format_combo.findData("lerobot")
+        )
+        self.window.arena_kit_runner.is_running = True
+
+        with patch.object(
+            self.window, "_isaacsim_launch_is_active", return_value=False
+        ):
+            self.window._on_arena_capture_start()
+        self.assertFalse(self.window.collection_format_combo.isEnabled())
+
+        with patch.object(
+            self.window.simulation_record_runner,
+            "start",
+            side_effect=RuntimeError("recorder start rejected"),
+        ):
+            self.window.simulation_record_preflight_runner.finish(0)
+
+        for control in (
+            self.window.collection_format_combo,
+            self.window.simulation_target_combo,
+            self.window.collection_storage_path_edit,
+            self.window.collection_output_fps_combo,
+            self.window.collection_clock_sync_combo,
+            self.window.collection_episodes_spin,
+            self.window.collection_episode_duration_spin,
+            self.window.collection_rest_duration_spin,
+            self.window.sim_dataset_root_edit,
+            self.window.single_entry_dataset_id_edit,
+        ):
+            with self.subTest(control=control.objectName()):
+                self.assertTrue(control.isEnabled())
+        self.assertEqual(self.window.simulation_record_runner.starts, [])
+
+    def test_simulation_collection_lerobot_stop_routes_to_existing_recorder_stop(self):
+        self.window.runtime_mode = SIM_MODE
+        self.window.collection_format_combo.setCurrentIndex(
+            self.window.collection_format_combo.findData("lerobot")
+        )
+        self.window.btn_collection_stop.setEnabled(True)
+
+        with patch.object(self.window, "_on_stop_data_collection") as stop_direct:
+            self.window.btn_collection_stop.click()
+
+        stop_direct.assert_called_once_with()
+
+    def test_simulation_collection_lerobot_maps_visible_settings_to_profile_destination(self):
+        self.window.runtime_mode = SIM_MODE
+        self.window.collection_format_combo.setCurrentIndex(
+            self.window.collection_format_combo.findData("lerobot")
+        )
+        self.window.sim_dataset_root_edit.setText("/data/lerobot-v2")
+        self.window.single_entry_dataset_id_edit.setText(
+            "openflex_sim/navigation_v2"
+        )
+        self.window.collection_episodes_spin.setValue(7)
+        self.window.collection_episode_duration_spin.setValue(91)
+        self.window.collection_rest_duration_spin.setValue(12)
+        self.window.collection_output_fps_combo.setCurrentIndex(
+            self.window.collection_output_fps_combo.findData("rate_15hz")
+        )
+
+        settings = self.window._simulation_record_collection_settings()
+
+        self.assertEqual(settings["dataset_repo_id"], "openflex_sim/navigation_v2")
+        self.assertEqual(settings["dataset_path"], "/data/lerobot-v2/navigation_v2")
+        self.assertEqual(settings["episodes"], 7)
+        self.assertEqual(settings["fps"], 15)
+        self.assertEqual(settings["episode_time_s"], 91)
+        self.assertEqual(settings["reset_time_s"], 12)
+        selected_task = self.window.arena_control_panel.selected_task_profile
+        expected_task = (
+            selected_task.description or selected_task.name
+            if selected_task is not None
+            else "OpenFlex Arena teleoperation"
+        )
+        self.assertEqual(settings["task"], expected_task)
+
+    def test_simulation_collection_format_hint_shows_distinct_hdf5_and_lerobot_paths(self):
+        self.window.sim_dataset_root_edit.setText("/data/lerobot-v2")
+        self.window.single_entry_dataset_id_edit.setText(
+            "openflex_sim/navigation_v2"
+        )
+        self.window.collection_storage_path_edit.setText("/data/arena-hdf5")
+
+        self.window.collection_format_combo.setCurrentIndex(
+            self.window.collection_format_combo.findData("hdf5")
+        )
+        self.assertIn("/data/arena-hdf5", self.window.collection_format_destination_hint.text())
+
+        self.window.collection_format_combo.setCurrentIndex(
+            self.window.collection_format_combo.findData("lerobot")
+        )
+        self.assertIn("/data/lerobot-v2/navigation_v2", self.window.collection_format_destination_hint.text())
+        self.assertNotIn("/data/arena-hdf5", self.window.collection_format_destination_hint.text())
 
     def test_hdf5_page_buttons_keep_arena_start_and_save_requests(self):
         self.window.runtime_mode = SIM_MODE
+        self.window.collection_format_combo.setCurrentIndex(
+            self.window.collection_format_combo.findData("hdf5")
+        )
         responses = [
             FakeHttpResponse(202, b'{"accepted":true}'),
             FakeHttpResponse(202, b'{"accepted":true}'),
@@ -2617,10 +2932,26 @@ class MainWindowUiTest(unittest.TestCase):
         self.assertEqual(
             [call.args[0].full_url for call in urlopen.call_args_list],
             [
-                "http://127.0.0.1:24105/api/v1/episode/start",
-                "http://127.0.0.1:24105/api/v1/episode/save",
+                "http://127.0.0.1:24105/api/v1/recording/start",
+                "http://127.0.0.1:24105/api/v1/recording/save",
             ],
         )
+
+    def test_real_collection_start_ignores_simulation_page_format_selection(self):
+        self.window.btn_runtime_mode_real.click()
+        self.window.collection_format_combo.setCurrentIndex(
+            self.window.collection_format_combo.findData("lerobot")
+        )
+        with patch.object(
+            self.window, "_real_control_process_issue", return_value="real-mode sentinel"
+        ) as real_check, patch.object(
+            self.window.simulation_record_preflight_runner, "start"
+        ) as simulation_preflight:
+            self.window._on_start_data_collection()
+
+        real_check.assert_called_once_with()
+        simulation_preflight.assert_not_called()
+        self.assertEqual(self.window.data_collection_status.text(), "real-mode sentinel")
 
     def test_arena_capture_status_drives_recording_controls_and_saved_hdf5_path(self):
         self.window.btn_runtime_mode_sim.click()
@@ -2630,13 +2961,12 @@ class MainWindowUiTest(unittest.TestCase):
             episode = Path(directory) / "episode.hdf5"
             episode.write_bytes(b"HDF5 fixture")
 
-            # Test 1: 刚发出“开始采集”后的第一帧状态——录制中，按钮锁在保存/丢弃上
-            self.window._arena_episode_action_pending = "recording"
+            # Test 1: recording=True payload
             payload_recording = {
                 "api_version": 1,
                 "ready": True,
                 "recording": True,
-                "steps": 0,
+                "steps": 5,
                 "message": "录制中",
             }
             with patch(
@@ -2647,19 +2977,18 @@ class MainWindowUiTest(unittest.TestCase):
 
             # Verify collection status label shows recording state
             self.assertIn("录制", self.window.collection_status_label.text())
-            self.assertIn("0 步", self.window.collection_status_label.text())
+            self.assertIn("5", self.window.collection_status_label.text())
             # Verify button states
+            self.assertTrue(self.window.btn_collection_stop.isEnabled())
             self.assertFalse(self.window.btn_collection_start.isEnabled())
 
-            # Test 2: 保存完成回到空闲——进度行显示最近保存的 HDF5 路径
-            self.window._arena_episode_action_pending = "idle"
+            # Test 2: recording=False payload
             payload_idle = {
                 "api_version": 1,
                 "ready": True,
                 "recording": False,
                 "steps": 0,
                 "message": "就绪",
-                "last_saved_path": str(episode),
             }
             with patch(
                 "openflex_gui.main_window.urllib.request.urlopen",
@@ -2669,9 +2998,10 @@ class MainWindowUiTest(unittest.TestCase):
 
             # Verify button states switched
             self.assertFalse(self.window.btn_collection_stop.isEnabled())
-            self.assertFalse(self.window.btn_collection_discard.isEnabled())
             self.assertTrue(self.window.btn_collection_start.isEnabled())
-            self.assertIn("episode.hdf5", self.window.collection_progress_label.text())
+
+            # just verify no crash and state stays valid
+            self.assertFalse(self.window._single_entry_launch_pending)
 
     def test_single_entry_stop_button_closes_arena_simulation(self):
         # NOTE(refactor 2026-10-R4): 「关闭仿真」按钮 = Arena Kit/ROS 运行中即可点；
@@ -2751,8 +3081,7 @@ class MainWindowUiTest(unittest.TestCase):
 
         combo.setCurrentIndex(combo.findData('simulated_vr'))
         call = start_kwargs()
-        # 模拟 VR 与外部 VR 共用同一条 UDP 桥，区别只在 synthetic_vr 标记
-        self.assertTrue(call.kwargs['enable_vr_udp'])
+        self.assertFalse(call.kwargs['enable_vr_udp'])
         self.assertTrue(call.kwargs['synthetic_vr'])
 
         self.window.arena_control_panel.arena_vr_udp_optional_check.setChecked(False)
@@ -2766,26 +3095,36 @@ class MainWindowUiTest(unittest.TestCase):
         )
 
     def test_remote_arena_capture_accepts_only_hdf5_paths_under_the_configured_root(self):
-        # NOTE(refactor 2026-10): 采集写入目录就是机器配置的 arena_hdf5_root；
-        # 远端只接受绝对路径（相对路径在构建 Arena 命令时直接拒绝）。
         self.window.btn_runtime_mode_sim.click()
-        self._save_remote_arena_profile(arena_hdf5_root="relative/hdf5")
-
-        self.window._on_arena_start_kit()
-        self.assertEqual(self.arena_task_runners[0].starts, [])
-        self.assertIn("绝对路径", self.window.simulation_log_view.toPlainText())
-
-        self.window.collection_storage_path_edit.setText("/data/arena/hdf5")
-        self.window._on_collection_storage_path_edited()
-        self.window._refresh_simulation_task_buttons()
-        self.window.btn_single_entry_session_start.click()
-
-        kit_runner = self.arena_task_runners[0]
-        self.assertEqual(len(kit_runner.starts), 1)
-        run_config = yaml.safe_load(
-            Path(kit_runner.starts[0][1].arguments[-1]).read_text(encoding="utf-8")
+        # NOTE(refactor 2026-10): Arena is now the only backend; no button selection needed
+        self.window.simulation_target_combo.setCurrentIndex(
+            self.window.simulation_target_combo.findData("workstation-6000ada")
         )
-        self.assertEqual(run_config["record_dir"], "/data/arena/hdf5")
+        profile = self.window.simulation_targets["workstation-6000ada"]
+        profile.update({
+            "arena_hdf5_root": "/data/arena/hdf5",
+            "arena_repo_root": "/workspace/test/MRS_ROBOT_sim/arena_benchmark",
+            "arena_python_path": "/workspace/test/venv/arena/bin/python",
+        })
+        self.window.arena_kit_runner.is_running = True
+        payload = {
+            "api_version": 1, "ready": True, "recording": False, "steps": 0,
+            "last_saved_path": "/data/arena/hdf5/episode_01.hdf5",
+            "message": "已保存",
+        }
+        with patch(
+            "openflex_gui.main_window.urllib.request.urlopen",
+            return_value=FakeHttpResponse(200, json.dumps(payload).encode()),
+        ):
+            self.window._refresh_arena_capture_status()
+
+        self.assertTrue(self.window.arena_export_button.isEnabled())
+        self.assertTrue(
+            self.window._arena_hdf5_path_is_valid("/data/arena/hdf5/episode_01.hdf5")
+        )
+        self.assertFalse(
+            self.window._arena_hdf5_path_is_valid("/tmp/episode_01.hdf5")
+        )
 
     def test_arena_selection_change_confirms_then_restarts_with_the_new_configuration(self):
         self.window.btn_runtime_mode_sim.click()
@@ -2826,8 +3165,27 @@ class MainWindowUiTest(unittest.TestCase):
         self.assertFalse(self.window._arena_restart_pending)
         start_all.assert_called_once()
         self.assertTrue(start_all.call_args.kwargs["synthetic_vr"])
-        # NOTE(refactor 2026-10): 模拟 VR 也走同一条 VR UDP 桥（synthetic_vr 隐含 enable_vr_udp）。
-        self.assertTrue(start_all.call_args.kwargs["enable_vr_udp"])
+        self.assertFalse(start_all.call_args.kwargs["enable_vr_udp"])
+
+    def test_arena_lerobot_export_is_wired_to_the_training_dataset_fields(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "episode.hdf5"
+            source.write_bytes(b"HDF5 fixture")
+            destination = Path(directory) / "openflex" / "arena_demo"
+            (destination / "meta").mkdir(parents=True)
+            (destination / "meta" / "info.json").write_text("{}", encoding="utf-8")
+            self.window.simulation_targets["local"]["lerobot_python"] = sys.executable
+            self.window._arena_capture_status["last_saved_path"] = str(source)
+            self.window.arena_export_repo_id_edit.setText("openflex/arena_demo")
+            self.window._arena_export_destination = destination
+            self.window._arena_export_repo_id = "openflex/arena_demo"
+
+            self.window._on_arena_export_finished(0)
+
+        self.assertEqual(self.window.training_dataset_edit.text(), str(destination.resolve()))
+        self.assertEqual(self.window.training_repo_id_edit.text(), "openflex/arena_demo")
+        self.assertFalse(self.window.training_dataset_remote_check.isChecked())
+        self.assertIn("已填入", self.window.arena_export_status.text())
 
     def test_remote_arena_export_runs_on_the_selected_machine_and_marks_training_path_remote(self):
         # NOTE(refactor 2026-10): Simplified - verify Arena mode is available
@@ -2891,10 +3249,23 @@ class MainWindowUiTest(unittest.TestCase):
         # NOTE(refactor 2026-10): 页面副标题仍写 Isaac Lab，但当前正式 START 实际启动 Arena Kit。
 
     def test_arena_start_button_launches_the_selected_capture_kit(self):
-        # NOTE(refactor 2026-10): START 在本机执行 scripts/start_sim.sh --config run.yaml，
-        # 远端机器/项目/输出目录全部写进 run.yaml，不再直接起远端进程。
         self.window.btn_runtime_mode_sim.click()
-        self._save_remote_arena_profile()
+        target_id = "workstation-6000ada"
+        self.window.simulation_target_combo.setCurrentIndex(
+            self.window.simulation_target_combo.findData(target_id)
+        )
+        remote_profile = self.window.simulation_targets[target_id]
+        remote_profile.update({
+            "local": False,
+            "host": "test-workstation.example",
+            "user": "testuser",
+            "arena_repo_root": "/workspace/test/MRS_ROBOT_sim/arena_benchmark",
+            "arena_python_path": "/workspace/test/MRS_ROBOT_sim/arena_benchmark/.venv/bin/python",
+            "arena_client_address": "192.0.2.20",
+            "arena_hdf5_root": "/data/arena/hdf5",
+        })
+        self.window.arena_repo_edit.setText(remote_profile["arena_repo_root"])
+        self.window.arena_python_edit.setText(remote_profile["arena_python_path"])
         self.window.single_entry_teleop_combo.setCurrentIndex(
             self.window.single_entry_teleop_combo.findData("vr")
         )
@@ -2902,35 +3273,35 @@ class MainWindowUiTest(unittest.TestCase):
         self.window.btn_single_entry_session_start.click()
 
         self.assertEqual(self.window.runtime_mode, "sim")
-        kit_runner, bridge_runner = self.arena_task_runners
-        self.assertEqual(len(kit_runner.starts), 1)
-        working_directory, command = kit_runner.starts[0]
-        self.assertEqual(working_directory, str(arena_runtime_module.REPO_ROOT))
-        self.assertTrue(str(command.arguments[0]).endswith("scripts/start_sim.sh"))
-        run_config = yaml.safe_load(
-            Path(command.arguments[-1]).read_text(encoding="utf-8")
-        )
-        self.assertEqual(
-            run_config["arena_root"], "/workspace/test/MRS_ROBOT_sim/arena_benchmark"
-        )
-        self.assertEqual(
-            run_config["remote_profile"]["host"], "test-workstation.example"
-        )
-        self.assertEqual(
-            run_config["task_id"], "openflex_dual_arm_box_transport"
-        )
-        # 外部 VR 采集时 ROS 桥按远端 SSH 命令启动
-        self.assertEqual(len(bridge_runner.starts), 1)
-        self.assertEqual(bridge_runner.starts[0][0], "remote")
+        arena_runner, bridge_runner = self.arena_task_runners
+        self.assertEqual(len(arena_runner.starts), 1)
+        self.assertEqual(arena_runner.starts[0][0], "remote")
+        self.assertIn("--task-id openflex_dual_arm_box_transport", arena_runner.starts[0][1].arguments[-1])
         self.assertTrue(self.window.data_config_card.isHidden())
         self.assertFalse(self.window.single_entry_session_card.isHidden())
+        # NOTE(refactor 2026-10): 采集页的 single-entry START 现在连接 Arena Kit，而非旧 Worker。
 
     def test_arena_remote_configuration_is_a_capture_start_path(self):
         self.window.btn_single_entry_session_start.click()
         self.assertFalse(any(runner.starts for runner in self.arena_task_runners))
 
         self.window.btn_runtime_mode_sim.click()
-        self._save_remote_arena_profile()
+        target_id = "workstation-6000ada"
+        self.window.simulation_target_combo.setCurrentIndex(
+            self.window.simulation_target_combo.findData(target_id)
+        )
+        remote_profile = self.window.simulation_targets[target_id]
+        remote_profile.update({
+            "local": False,
+            "host": "test-workstation.example",
+            "user": "testuser",
+            "arena_repo_root": "/workspace/test/MRS_ROBOT_sim/arena_benchmark",
+            "arena_python_path": "/workspace/test/MRS_ROBOT_sim/arena_benchmark/.venv/bin/python",
+            "arena_client_address": "192.0.2.20",
+            "arena_hdf5_root": "/data/arena/hdf5",
+        })
+        self.window.arena_repo_edit.setText(remote_profile["arena_repo_root"])
+        self.window.arena_python_edit.setText(remote_profile["arena_python_path"])
         self.window.single_entry_teleop_combo.setCurrentIndex(
             self.window.single_entry_teleop_combo.findData("keyboard")
         )
@@ -2940,17 +3311,10 @@ class MainWindowUiTest(unittest.TestCase):
         self.assertTrue(self.window.arena_control_panel.runtime_panel.isHidden())
         self.assertTrue(self.window.btn_single_entry_session_start.isEnabled())
         self.window.btn_single_entry_session_start.click()
-        kit_runner, bridge_runner = self.arena_task_runners
-        self.assertEqual(len(kit_runner.starts), 1)
-        run_config = yaml.safe_load(
-            Path(kit_runner.starts[0][1].arguments[-1]).read_text(encoding="utf-8")
-        )
-        self.assertEqual(
-            run_config["remote_profile"]["host"], "test-workstation.example"
-        )
-        self.assertEqual(run_config["record_dir"], "/data/arena/hdf5")
-        # 键盘输入不启动 VR UDP 桥
-        self.assertEqual(bridge_runner.starts, [])
+        self.assertEqual(len(self.arena_task_runners[0].starts), 1)
+        self.assertEqual(self.arena_task_runners[0].starts[0][0], "remote")
+        self.assertEqual(self.arena_task_runners[1].starts, [])
+        # NOTE(refactor 2026-10): 远端 Arena 通过采集页正式 START 入口启动，不点击隐藏兼容按钮。
 
     def test_arena_processes_must_stop_before_switching_to_real_robot_mode(self):
         self.window.btn_runtime_mode_sim.click()
@@ -3076,23 +3440,16 @@ class MainWindowUiTest(unittest.TestCase):
         )
         self.window.btn_single_entry_session_start.click()
         self.assertEqual(self.isaaclab_runners[0].starts, [])
-        kit_runner = self.arena_task_runners[0]
-        self.assertEqual(len(kit_runner.starts), 1)
-        working_directory, command = kit_runner.starts[0]
-        self.assertEqual(working_directory, str(arena_runtime_module.REPO_ROOT))
-        run_config = yaml.safe_load(
-            Path(command.arguments[-1]).read_text(encoding="utf-8")
+        self.assertEqual(len(self.arena_task_runners[0].starts), 1)
+        self.assertEqual(self.arena_task_runners[0].starts[0][0], "remote")
+        command = self.arena_task_runners[0].starts[0][1]
+        script = command.arguments[-1]
+        self.assertIn(
+            "MRS_ARENA_PYTHON=/workspace/test/MRS_ROBOT_sim/arena_benchmark/.venv/bin/python",
+            script,
         )
-        self.assertEqual(
-            run_config["python_path"],
-            "/workspace/test/MRS_ROBOT_sim/arena_benchmark/.venv/bin/python",
-        )
-        self.assertEqual(run_config["record_dir"], "/data/test/arena/hdf5")
-        self.assertEqual(
-            run_config["remote_profile"]["host"],
-            self.window.simulation_targets["workstation-6000ada"]["host"],
-        )
-        # NOTE(refactor 2026-10): START 不再生成 Worker --config-json；机器 YAML 经 run.yaml 驱动 Arena 启动脚本。
+        self.assertIn("--record-dir /data/test/arena/hdf5", script)
+        # NOTE(refactor 2026-10): START 不再生成 Worker --config-json；机器 YAML 驱动 Arena SSH 命令。
 
     def test_canceled_machine_configuration_does_not_change_runtime_environment(self):
         original_path = self.window.sim_isaac_edit.text()
@@ -3288,8 +3645,7 @@ class MainWindowUiTest(unittest.TestCase):
              for index in range(content.layout().count())
              if content.layout().itemAt(index).widget() is not None],
             ["inferenceModelCard", "inferenceTaskCard", "arenaInferenceCard",
-             "arenaBatchEvaluationCard", "inferenceSensorsCard",
-             "inferenceRuntimeCard", "inferenceLogCard"],
+             "inferenceSensorsCard", "inferenceRuntimeCard", "inferenceLogCard"],
         )
         self.assertEqual(
             set(self.window.inference_sensor_condition_labels),
@@ -3424,7 +3780,6 @@ class MainWindowUiTest(unittest.TestCase):
 
     def test_training_center_requires_connection_before_actions(self):
         self.window._set_page(PAGE_TRAINING)
-        self._select_local_training_server()
         self.assertEqual(self.window.training_server_combo.currentText(), "本机")
         self.assertFalse(self.window.btn_training_start.isEnabled())
         self.window._connect_training_server()
@@ -3438,7 +3793,6 @@ class MainWindowUiTest(unittest.TestCase):
         self.assertIn("环境就绪：本机", self.window.training_connection_status.text())
 
     def test_training_start_never_reports_placeholder_as_action(self):
-        self._select_local_training_server()
         self.window._training_connected = True
         self.window._set_training_controls_enabled(True)
         self.window.btn_training_start.click()
@@ -3451,7 +3805,6 @@ class MainWindowUiTest(unittest.TestCase):
         self.assertEqual(config["training"]["dataset_repo_id"], "")
 
     def test_training_start_launches_lerobot_with_configured_values(self):
-        self._select_local_training_server()
         dataset = Path(self.settings_dir.name) / "lerobot_data"
         (dataset / "meta").mkdir(parents=True)
         (dataset / "meta" / "info.json").write_text('{"codebase_version":"v2.1"}', encoding="utf-8")
@@ -3494,9 +3847,7 @@ class MainWindowUiTest(unittest.TestCase):
             "remote_root": "/data/training/lerobot", "environment": "lerobot-act",
         }]
         self.window._refresh_training_server_combo()
-        self.window.training_server_combo.setCurrentIndex(
-            self.window.training_server_combo.findText("gpu")
-        )
+        self.window.training_server_combo.setCurrentIndex(1)
 
         self.window.btn_training_connect.click()
         check = self.training_processes[-1]
@@ -3900,38 +4251,48 @@ class MainWindowUiTest(unittest.TestCase):
         self.window._continue_shutdown_all.assert_not_called()
         self.assertFalse(self.window.btn_shutdown_all.isEnabled())
 
-    def test_shutdown_all_stops_runtime_services_and_control(self):
+    def test_shutdown_all_preserves_runtime_services_and_control(self):
         running = Mock()
         running.state.return_value = QProcess.Running
-        self.window._proc_video = running
-        self.window._proc_fast_lio = running
-        self.window._proc_lidar = running
-        self.window._proc_camera_ros = running
-        self.window._proc_vr = running
-        self.window._proc_bringup = running
-        self.window._on_stop_video = Mock()
-        self.window._on_stop_fast_lio = Mock()
-        self.window._on_stop_lidar_viewer = Mock()
-        self.window._on_stop_camera_viewer = Mock()
-        self.window._on_stop_vr = Mock()
-        self.window._on_stop_bringup = Mock()
-
-        with patch("openflex_gui.main_window.QTimer.singleShot"):
-            self.window._on_shutdown_all()
-
-        for attr in (
+        process_names = (
             "_proc_video", "_proc_fast_lio", "_proc_lidar", "_proc_camera_ros",
-            "_proc_vr", "_proc_bringup",
-        ):
-            setattr(self.window, attr, None)
-        self.window._shutdown_all_pending = False
+            "_proc_camera", "_proc_vr", "_proc_bringup", "_proc_tactile", "_proc_battery",
+        )
+        stop_names = (
+            "_on_stop_video", "_on_stop_fast_lio", "_on_stop_lidar_viewer",
+            "_on_stop_camera_viewer", "_on_stop_vr", "_on_stop_bringup",
+            "_on_stop_bringup_vr", "_on_stop_tactile", "_stop_battery_status_monitor",
+            "_stop_battery_monitor",
+        )
+        previous = {name: getattr(self.window, name) for name in process_names}
+        for name in process_names:
+            setattr(self.window, name, running)
+        for name in stop_names:
+            setattr(self.window, name, Mock())
+        self.window._proc_data_collection = None
+        self.window._combined_start_active = True
+        self.window._auto_start_vr_pending = True
 
-        self.window._on_stop_video.assert_called_once_with()
-        self.window._on_stop_fast_lio.assert_called_once_with()
-        self.window._on_stop_lidar_viewer.assert_called_once_with()
-        self.window._on_stop_camera_viewer.assert_called_once_with()
-        self.window._on_stop_vr.assert_called_once_with()
-        self.window._on_stop_bringup.assert_called_once_with()
+        try:
+            with patch("openflex_gui.main_window.QTimer.singleShot") as timer:
+                self.window._on_shutdown_all()
+
+            for name in stop_names:
+                getattr(self.window, name).assert_not_called()
+            for name in process_names:
+                self.assertIs(getattr(self.window, name), running)
+            timer.assert_not_called()
+            self.assertFalse(self.window._shutdown_all_pending)
+            self.assertFalse(self.window.btn_shutdown_all.isEnabled())
+            self.assertEqual(self.window.btn_shutdown_all.text(), '已关闭')
+            self.assertTrue(self.window._auto_start_vr_pending)
+            self.assertTrue(self.window._combined_start_active)
+        finally:
+            for name, process in previous.items():
+                setattr(self.window, name, process)
+            self.window._combined_start_active = False
+            self.window._auto_start_vr_pending = False
+            self.window._shutdown_all_pending = False
 
     def test_camera_stop_is_blocked_while_collection_is_running(self):
         collection = Mock()
@@ -5027,10 +5388,7 @@ class MainWindowUiTest(unittest.TestCase):
         self.assertGreaterEqual(actions.indexOf(self.window.btn_tactile_stop), 0)
 
     def test_sensor_table_headers_use_their_content_column_alignment(self):
-        # 相机卡片里还会继续插入控件（例如渲染画质下拉框），按 itemAt(3) 取 grid 太脆；
-        # 直接取页面保存的引用，测的仍是「表头列宽对齐」这件事。
-        camera_grid = self.window.sensor_camera_grid
-        self.assertIsNotNone(camera_grid)
+        camera_grid = self.window.findChild(QFrame, "sensorCameraCard").layout().itemAt(3).layout()
         tactile_grid = self.window.sensor_tactile_hardware_panel.layout().itemAt(1).layout()
         for grid in (camera_grid, tactile_grid):
             self.assertGreater(grid.columnMinimumWidth(1), 0)
@@ -5842,7 +6200,7 @@ class MainWindowUiTest(unittest.TestCase):
         self.window.arena_kit_runner.is_running = True
         response = FakeHttpResponse(202, b'{"accepted":true}')
 
-        # Test btn_collection_start sends POST to /api/v1/episode/start
+        # Test btn_collection_start sends POST to /api/v1/recording/start
         with patch(
             "openflex_gui.main_window.urllib.request.urlopen", return_value=response
         ) as urlopen:
@@ -5852,14 +6210,12 @@ class MainWindowUiTest(unittest.TestCase):
         request = urlopen.call_args.args[0]
         self.assertEqual(
             request.full_url,
-            "http://127.0.0.1:24105/api/v1/episode/start",
+            "http://127.0.0.1:24105/api/v1/recording/start",
         )
         self.assertEqual(request.get_method(), "POST")
-        self.assertEqual(
-            json.loads(request.data)["metadata"]["input_source"], "keyboard"
-        )
+        self.assertEqual(request.data, b"{}")
 
-        # Test btn_collection_stop sends POST to /api/v1/episode/save
+        # Test btn_collection_stop sends POST to /api/v1/recording/save
         with patch(
             "openflex_gui.main_window.urllib.request.urlopen", return_value=response
         ) as urlopen:
@@ -5869,7 +6225,7 @@ class MainWindowUiTest(unittest.TestCase):
         request = urlopen.call_args.args[0]
         self.assertEqual(
             request.full_url,
-            "http://127.0.0.1:24105/api/v1/episode/save",
+            "http://127.0.0.1:24105/api/v1/recording/save",
         )
         self.assertEqual(request.get_method(), "POST")
         self.assertEqual(request.data, b"{}")

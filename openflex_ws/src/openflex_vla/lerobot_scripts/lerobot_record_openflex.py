@@ -34,23 +34,42 @@ import time
 import traceback
 import hashlib
 import json
+import queue
 from dataclasses import dataclass, field
 import inspect
+import numpy as np
 from pathlib import Path
 from typing import Any
 
 import lerobot.scripts.lerobot_record as upstream
+from lerobot.teleoperators.utils import TeleopEvents
 import rerun as rr
 
 from openflex_tactile_dataset import (
     add_tactile_dataset_features,
     build_tactile_dataset_frame,
     tactile_metadata,
+    save_tactile_metadata,
 )
 from episode_provenance import EpisodeProvenanceWriter
 
 SCHEMA_CONFIG_ENV = "OPENFLEX_SCHEMA_CONFIG"
 CAMERA_CONFIG_ENV = "OPENFLEX_CAMERA_CONFIG"
+HIL_INTERVENTION_KEY = "intervention"
+
+def _hil_merge_arm_actions(policy_action: Any, teleop_action: Any) -> tuple[Any, bool]:
+    """Override left/right arm+gripper keys from teleop, keeping policy for other DoF."""
+    if not isinstance(policy_action, dict) or not isinstance(teleop_action, dict):
+        return teleop_action, True
+    override = {
+        key: value
+        for key, value in teleop_action.items()
+        if key in policy_action and ("left" in key or "right" in key)
+    }
+    if not override:
+        return policy_action, False
+    return {**policy_action, **override}, True
+
 
 
 # Global events dictionary for signal handlers
@@ -86,8 +105,18 @@ class OpenFlexRecordConfig(upstream.RecordConfig):
     openflex_async_actions_per_chunk: int = 50
     openflex_async_chunk_size_threshold: float = 0.5
     openflex_async_aggregate_fn: str = "weighted_average"
+    # Phase 1 RECAP-style human-in-the-loop: keep the policy and a teleop
+    # action stream alive in the same episode. When the teleop reports
+    # is_intervention, its arm/gripper actions override the policy action
+    # and the frame is tagged with the `intervention` feature.
+    openflex_hil_enabled: bool = False
 
     def __post_init__(self) -> None:
+        if self.openflex_hil_enabled:
+            if self.policy is None:
+                raise ValueError("openflex_hil_enabled requires --policy.path")
+            if self.teleop is None:
+                raise ValueError("openflex_hil_enabled requires --teleop.type")
         if self.openflex_async_policy_server is None:
             super().__post_init__()
             return
@@ -168,6 +197,13 @@ def _make_dataset_create_kwargs(
         if _supports_kwarg(create_fn, key):
             kwargs[key] = value
     return kwargs
+
+
+def _limit_image_writer_queue(dataset: Any, num_cameras: int) -> None:
+    writer = dataset.image_writer
+    if writer is not None and isinstance(writer.queue, queue.Queue):
+        writer.queue.maxsize = max(1, num_cameras * 2)
+        upstream.logging.info("Image writer queue limited to %s pending images", writer.queue.maxsize)
 
 
 def _save_effective_recording_config(dataset: Any, cfg: OpenFlexRecordConfig) -> None:
@@ -702,6 +738,8 @@ def _record_config_sha256(cfg: Any) -> str:
 
 
 def _record_input_source(cfg: Any, remote_policy_client: Any | None) -> str:
+    if getattr(cfg, "openflex_hil_enabled", False):
+        return "hil_policy_with_teleop_intervention"
     if remote_policy_client is not None:
         return "remote_policy"
     if getattr(cfg, "policy", None) is not None:
@@ -984,6 +1022,80 @@ def _emit_collection_progress(phase: str, saved: int, current: int, total: int) 
     )
 
 
+def _infer_log_enabled() -> bool:
+    return os.environ.get("OPENFLEX_INFER_LOG", "0").strip() == "1"
+
+
+def _infer_log_every() -> int:
+    try:
+        return max(1, int(os.environ.get("OPENFLEX_INFER_LOG_EVERY", "1")))
+    except ValueError:
+        return 1
+
+
+def _infer_log_number(value: Any) -> Any:
+    """Convert tensors/numpy values to JSON-friendly rounded numbers."""
+    if hasattr(value, "detach"):
+        value = value.detach().cpu().tolist()
+    elif hasattr(value, "tolist") and not isinstance(value, (int, float, str, bool)):
+        value = value.tolist()
+    if isinstance(value, (list, tuple)):
+        return [_infer_log_number(item) for item in value]
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return round(float(value), 4)
+    return value
+
+
+def _infer_log_action_map(action_values: Any, features: dict | None) -> dict[str, Any] | None:
+    if action_values is None:
+        return None
+    if isinstance(action_values, dict):
+        return {str(key): _infer_log_number(value) for key, value in action_values.items()}
+    values = _infer_log_number(action_values)
+    if not isinstance(values, list):
+        return {"action": values}
+    names = None
+    try:
+        feature = (features or {}).get(upstream.ACTION)
+        if isinstance(feature, dict):
+            names = feature.get("names")
+    except Exception:
+        names = None
+    if names and len(names) == len(values):
+        return {str(name): value for name, value in zip(names, values)}
+    return {f"dim{index}": value for index, value in enumerate(values)}
+
+
+def _emit_inference_step(
+    *,
+    episode_index: int,
+    loop_index: int,
+    elapsed_s: float,
+    loop_s: float,
+    stage_s: dict[str, float],
+    action_values: Any,
+    features: dict | None,
+) -> None:
+    """Emit one machine-readable inference record (robot policy action)."""
+    action_map = _infer_log_action_map(action_values, features)
+    if action_map is None:
+        return
+    payload = {
+        "ep": int(episode_index),
+        "step": int(loop_index),
+        "t": round(float(elapsed_s), 3),
+        "predict_ms": round(float(stage_s.get("predict", 0.0)) * 1000.0, 1),
+        "loop_ms": round(float(loop_s) * 1000.0, 1),
+        "action": action_map,
+    }
+    print(
+        "OPENFLEX_INFER " + json.dumps(payload, ensure_ascii=False, separators=(",", ":")),
+        flush=True,
+    )
+
+
 @upstream.safe_stop_image_writer
 def _record_loop_with_progress(
     robot: upstream.Robot,
@@ -1015,6 +1127,7 @@ def _record_loop_with_progress(
     total_episodes: int = 1,
     record_frames: bool = True,
     require_action: bool = True,
+    hil_enabled: bool = False,
     provenance_writer: EpisodeProvenanceWriter | None = None,
 ) -> None:
     if record_frames and dataset is None:
@@ -1064,6 +1177,7 @@ def _record_loop_with_progress(
     timing_interval_s = max(0.0, _env_float("OPENFLEX_RECORD_TIMING_INTERVAL_S", 1.0))
     timing_trace_loops = max(0, _env_int("OPENFLEX_RECORD_TIMING_TRACE_LOOPS", 0))
     timing_last_log_t = 0.0
+    slow_loop_last_log_t = float('-inf')
     predict_timing_enabled = _env_bool("OPENFLEX_PREDICT_TIMING", False)
     predict_timing_trace_loops = max(0, _env_int("OPENFLEX_PREDICT_TIMING_TRACE_LOOPS", 5))
     predict_timing_slow_ms = max(0.0, _env_float("OPENFLEX_PREDICT_TIMING_SLOW_MS", 1000.0 / fps))
@@ -1098,6 +1212,8 @@ def _record_loop_with_progress(
             async_chunk_size,
         )
     loop_index = 0
+    infer_log_enabled = _infer_log_enabled()
+    infer_log_every = _infer_log_every()
 
     while control_time_s is None or timestamp < control_time_s:
         loop_index += 1
@@ -1154,9 +1270,30 @@ def _record_loop_with_progress(
             )
             stage_s["build_obs"] = time.perf_counter() - stage_t
 
+        intervention_flag = False
+        teleop_action_for_hil = None
         if require_action:
             act_processed_policy = None
             act_processed_teleop = None
+            if hil_enabled and isinstance(teleop, upstream.Teleoperator):
+                try:
+                    teleop_action_for_hil = teleop.get_action()
+                    teleop_events = (
+                        teleop.get_teleop_events()
+                        if callable(getattr(teleop, "get_teleop_events", None))
+                        else {}
+                    )
+                    intervention_flag = bool(
+                        teleop_events.get(TeleopEvents.IS_INTERVENTION, False)
+                    )
+                except Exception as exc:
+                    if loop_index == 1 or loop_index % 30 == 0:
+                        upstream.logging.warning(
+                            "HIL teleop unavailable at step %s: %s; using policy action.",
+                            loop_index, exc,
+                        )
+                    teleop_action_for_hil = None
+                    intervention_flag = False
             if remote_policy_client is not None:
                 stage_t = time.perf_counter()
                 remote_policy_client.maybe_send_observation(
@@ -1334,6 +1471,29 @@ def _record_loop_with_progress(
                     )
                 continue
 
+            if hil_enabled and act_processed_policy is None:
+                # Pure teleop segment (no policy) is human data by definition.
+                intervention_flag = True
+            if (
+                hil_enabled
+                and intervention_flag
+                and teleop_action_for_hil is not None
+                and act_processed_policy is not None
+            ):
+                try:
+                    teleop_processed = teleop_action_processor((teleop_action_for_hil, obs))
+                except Exception as exc:
+                    upstream.logging.warning("HIL teleop action processing failed: %s", exc)
+                else:
+                    # Phase 1 scope: human takes over arms/grippers; head,
+                    # lift and base stay on the policy action.
+                    act_processed_policy, merged = _hil_merge_arm_actions(
+                        act_processed_policy, teleop_processed
+                    )
+                    if not merged:
+                        intervention_flag = False
+            elif hil_enabled and intervention_flag and teleop_action_for_hil is None:
+                intervention_flag = False
             stage_t = time.perf_counter()
             if act_processed_policy is not None:
                 action_values = act_processed_policy
@@ -1352,10 +1512,23 @@ def _record_loop_with_progress(
             robot_reported_action = robot.send_action(robot_action_to_send)
             stage_s["send"] = time.perf_counter() - stage_t
 
+        if infer_log_enabled and action_values is not None and loop_index % infer_log_every == 0:
+            _emit_inference_step(
+                episode_index=episode_index,
+                loop_index=loop_index,
+                elapsed_s=time.perf_counter() - start_episode_t,
+                loop_s=time.perf_counter() - start_loop_t,
+                stage_s=stage_s,
+                action_values=action_values,
+                features=dataset.features,
+            )
+
         if record_frames:
             stage_t = time.perf_counter()
             action_frame = upstream.build_dataset_frame(dataset.features, action_values, prefix=upstream.ACTION)
             frame = {**observation_frame, **action_frame, "task": single_task}
+            if hil_enabled:
+                frame[HIL_INTERVENTION_KEY] = np.array([bool(intervention_flag)], dtype=bool)
             stage_s["build_action"] = time.perf_counter() - stage_t
             stage_t = time.perf_counter()
             dataset.add_frame(frame)
@@ -1408,7 +1581,8 @@ def _record_loop_with_progress(
                     )
                 )
                 timing_last_log_t = now_t
-        if sleep_time_s < 0:
+        if sleep_time_s < 0 and time.perf_counter() - slow_loop_last_log_t >= 1.0:
+            slow_loop_last_log_t = time.perf_counter()
             upstream.logging.warning(
                 f"Record loop is running slower ({1 / dt_s:.1f} Hz) than the target FPS ({fps} Hz). Dataset frames might be dropped and robot control might be unstable. Common causes are: 1) Camera FPS not keeping up 2) Policy inference taking too long 3) CPU starvation"
             )
@@ -1426,6 +1600,16 @@ def _record_loop_with_progress(
 @upstream.parser.wrap()
 def record(cfg: OpenFlexRecordConfig) -> upstream.LeRobotDataset:
     upstream.init_logging()
+    # The GUI accepts a local directory name; LeRobot requires namespace/name.
+    repo_id = cfg.dataset.repo_id.strip()
+    if repo_id and "/" not in repo_id and not cfg.dataset.push_to_hub:
+        repo_id = f"local/{repo_id}"
+    cfg.dataset.repo_id = repo_id
+    if not cfg.resume:
+        upstream.sanity_check_dataset_name(
+            cfg.dataset.repo_id,
+            _policy_config_for_dataset_name_check(cfg),
+        )
     upstream.logging.info(upstream.pformat(upstream.asdict(cfg)))
     if cfg.display_data:
         upstream.init_rerun(session_name="recording", ip=cfg.display_ip, port=cfg.display_port)
@@ -1468,6 +1652,17 @@ def record(cfg: OpenFlexRecordConfig) -> upstream.LeRobotDataset:
             "柔电触觉 data collection enabled: %s",
             tactile_metadata(tactile_features),
         )
+    if cfg.openflex_hil_enabled:
+        dataset_features[HIL_INTERVENTION_KEY] = {
+            "dtype": "bool",
+            "shape": (1,),
+            "names": None,
+        }
+        upstream.logging.info(
+            "OpenFlex HIL enabled: recording per-frame '%s' flag; "
+            "policy and teleop share the same episode.",
+            HIL_INTERVENTION_KEY,
+        )
 
     dataset = None
     listener = None
@@ -1491,16 +1686,13 @@ def record(cfg: OpenFlexRecordConfig) -> upstream.LeRobotDataset:
                 dataset, robot, cfg.dataset.fps, dataset_features
             )
         else:
-            upstream.sanity_check_dataset_name(
-                cfg.dataset.repo_id,
-                _policy_config_for_dataset_name_check(cfg),
-            )
             dataset = upstream.LeRobotDataset.create(
                 cfg.dataset.repo_id,
                 cfg.dataset.fps,
                 **_make_dataset_create_kwargs(cfg, robot, dataset_features),
             )
 
+        _limit_image_writer_queue(dataset, len(robot.cameras))
         _save_effective_recording_config(dataset, cfg)
 
         provenance_writer = _make_episode_provenance_writer(dataset, cfg.dataset.repo_id)
@@ -1550,6 +1742,10 @@ def record(cfg: OpenFlexRecordConfig) -> upstream.LeRobotDataset:
         provenance_input_source = _record_input_source(cfg, remote_policy_client)
 
         robot.connect()
+        if tactile_features:
+            orientations = robot.begin_tactile_recording()
+            save_tactile_metadata(dataset.root, tactile_features, orientations, resume=cfg.resume)
+            upstream.logging.info("触觉方向已核对并锁定：%s", orientations)
         if teleop is not None:
             teleop.connect()
 
@@ -1602,6 +1798,7 @@ def record(cfg: OpenFlexRecordConfig) -> upstream.LeRobotDataset:
                     phase_label="REC",
                     episode_index=recorded_episodes + 1,
                     total_episodes=cfg.dataset.num_episodes,
+                    hil_enabled=cfg.openflex_hil_enabled,
                     provenance_writer=provenance_writer,
                 )
 
@@ -1710,6 +1907,11 @@ def record(cfg: OpenFlexRecordConfig) -> upstream.LeRobotDataset:
             except Exception:
                 upstream.logging.exception("Failed to close incomplete episode provenance sidecar.")
 
+        if tactile_features:
+            try:
+                robot.end_tactile_recording()
+            except Exception:
+                upstream.logging.exception("释放触觉录制锁失败，需检查驱动状态")
         if dataset:
             dataset.finalize()
 
