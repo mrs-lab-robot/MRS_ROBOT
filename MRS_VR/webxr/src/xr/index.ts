@@ -172,10 +172,10 @@ export const initWorld = async (
 			if (view !== "main") panel?.setImmersiveWrist(state.headDisplay.mode === "immersive");
 			const client = videoClients.get(view);
 			if (enabled.includes(view) && !client) {
-				videoClients.set(view, new VideoClient(view, (canvas, layout) => {
+				videoClients.set(view, new VideoClient(view, (canvas, layout, sourceTimestampUs) => {
 					panel?.setVideoCanvas(canvas, layout);
 					if (view === "main") {
-						teleopPanel.setHeadVideo(canvas, layout);
+						teleopPanel.setHeadVideo(canvas, layout, sourceTimestampUs);
 						const preprojected = layout === "equirectangular_sbs";
 						if (useAppStore.getState().headVideoPreprojected !== preprojected)
 							useAppStore.setState({ headVideoPreprojected: preprojected });
