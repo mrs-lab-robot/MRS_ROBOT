@@ -75,3 +75,18 @@ __pycache__/
 
 # Local pre-sync copies duplicate the tracked WebXR sources
 /.MRS_VR-pre-sync-*/
+
+# Local repair snapshots, robot maps and generated installation metadata
+/repair_backups/
+/openflex_maps/
+*.egg-info/
+*.backup_*
+
+# Deployed VR exports and assets are provided separately from source
+/MRS_VR/webxr/out/
+/MRS_VR/webxr/public/audio/
+/MRS_VR/webxr/public/fonts/
+/MRS_VR/webxr/public/models/
+/MRS_VR/webxr/public/ui/
+/openflex_vr_apk/apk/
+/MRS_VR/docs/vr-architecture-*.svg
