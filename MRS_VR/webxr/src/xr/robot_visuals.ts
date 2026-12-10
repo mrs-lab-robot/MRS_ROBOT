@@ -162,7 +162,7 @@ export class RobotVisualSystem extends createSystem({}) {
 			if (message.type !== "robot_state" || !message.data || typeof message.data.joints !== "object" || message.data.joints === null) return;
 			this.lastFeedback = performance.now();
 			const tracked = this.articulation.apply(message.data.joints);
-			this.immersiveRobot.apply(message.data.joints);
+			this.immersiveRobot.apply(message.data.joints, message.data.status === "live");
 			const status = message.data.status;
 			if (status === "live") {
 				this.setFeedback(tracked === this.articulation.total ? "live" : tracked > 0 ? "partial" : "waiting", tracked);
@@ -194,7 +194,9 @@ export class RobotVisualSystem extends createSystem({}) {
 			this.immersiveSession = session;
 		}
 		this.immersiveRobot.update(this.world.player.head,
-			Boolean(tracking && immersive && state.robotSettings.robotVisible && !state.workspaceHidden));
+			Boolean(tracking && immersive && state.robotSettings.robotVisible && !state.workspaceHidden),
+			GlobalRefs.teleopPanelRoot?.immersiveRegistrationFrame, tracking || undefined,
+			Boolean(GlobalRefs.teleopPanelRoot?.immersiveRegistrationVideoReady && this.feedbackSocket?.readyState === WebSocket.OPEN && this.lastFeedback > 0 && performance.now() - this.lastFeedback <= 1000));
 		this.reference.visible = Boolean(session && state.robotSettings.robotVisible && !state.workspaceHidden && !immersive);
 		if (this.reference.parent) this.reference.parent.visible = this.reference.visible;
 		const source = this.world.input.gamepads.right?.inputSource;
