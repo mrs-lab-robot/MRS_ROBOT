@@ -118,7 +118,7 @@ export class WorkspacePanel {
 	private fisheye: FisheyeBackground;
 	private immersiveHead: ImmersiveBackground;
 
-	get immersiveRegistrationFrame(): Object3D { return this.immersiveHead.registrationFrame; }
+	get immersiveRegistrationWorldMatrix(): Matrix4 | undefined { return this.immersiveHead.registrationWorldMatrix; }
 	get immersiveRegistrationVideoReady(): boolean { return this.immersiveHead.registrationVideoReady; }
 	get immersiveRegistrationTimestampUs(): number | undefined { return this.immersiveHead.registrationSourceTimestampUs; }
 
@@ -310,8 +310,7 @@ if (name !== "console" && name !== "dock") {
 
 	recenter() {
 		this.dockNeedsLayout = true;
-		this.immersiveHead.recenter();
-		GlobalRefs.immersiveRobot?.recenter();
+		// Workspace positioning must not recapture the immersive direction anchor.
 		const head = this.world.player?.head;
 		const root = this.entity.object3D;
 		if (!head || !root) return;
@@ -464,10 +463,16 @@ if (name !== "console" && name !== "dock") {
 		this.fisheye.update(state.headDisplay,
 			immersive || hidden || state.cameraConfig.head === false || state.connectionStatus !== "connected",
 			this.world.renderer.xr.isPresenting);
-		if (immersive && this.positionedSession !== session) this.immersiveHead.recenter();
+		const frame = this.world.renderer.xr.getFrame();
+		const space = this.world.renderer.xr.getReferenceSpace();
+		const immersiveTracking = Boolean(!document.hidden && session?.visibilityState === "visible" &&
+			frame?.session === session && space && frame.getViewerPose(space));
+		// Only a new session or entry into immersive mode may capture yaw.
+		// Ordinary workspace movement, hide/show, and free look do not.
+		if (immersive && immersiveTracking && this.positionedSession !== session) this.immersiveHead.recenter();
 		this.immersiveHead.update(this.world.player.head, state.headDisplay, immersive,
 			hidden || state.cameraConfig.head === false || state.connectionStatus !== "connected",
-			this.world.renderer.xr.isPresenting);
+			this.world.renderer.xr.isPresenting, immersiveTracking);
 		this.cameraFrames.get("head")!.object3D!.visible = false;
 		this.cameraGroup.object3D!.visible = !hidden;
 		for (const key of ["wrist_left", "wrist_right"])
@@ -483,8 +488,6 @@ if (name !== "console" && name !== "dock") {
 		this.exposurePanel.object3D!.visible = exposureVisible;
 		this.exposurePanel.object3D!.pointerEvents = exposureVisible ? "auto" : "none";
 		this.exposurePanel.object3D!.intersectChildren = exposureVisible;
-		const frame = this.world.renderer.xr.getFrame();
-		const space = this.world.renderer.xr.getReferenceSpace();
 		if (!session) {
 			this.positionedSession = null;
 			this.interactionPointers.clear();
