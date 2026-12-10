@@ -200,7 +200,7 @@ export class RobotVisualSystem extends createSystem({}) {
 		}
 		this.immersiveRobot.update(this.world.player.head,
 			Boolean(tracking && immersive && state.robotSettings.robotVisible && !state.workspaceHidden),
-			GlobalRefs.teleopPanelRoot?.immersiveRegistrationFrame, tracking || undefined,
+			GlobalRefs.teleopPanelRoot?.immersiveRegistrationWorldMatrix, tracking || undefined,
 			Boolean(GlobalRefs.teleopPanelRoot?.immersiveRegistrationVideoReady && this.feedbackSocket?.readyState === WebSocket.OPEN && this.lastFeedback > 0 && performance.now() - this.lastFeedback <= 1000),
 			GlobalRefs.teleopPanelRoot?.immersiveRegistrationTimestampUs);
 		this.reference.visible = Boolean(session && state.robotSettings.robotVisible && !state.workspaceHidden && !immersive);
