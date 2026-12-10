@@ -27,7 +27,9 @@ def main():
         joints = {name: float(value) for name, value in zip(message.name, message.position)
                   if name and math.isfinite(value)}
         if joints:
-            print(json.dumps(joints, separators=(",", ":")), flush=True)
+            stamp = message.header.stamp
+            stamp_us = stamp.sec * 1_000_000 + stamp.nanosec // 1000
+            print(json.dumps({"joint_sample": joints, "stamp_us": stamp_us}, separators=(",", ":")), flush=True)
 
     subscription = node.create_subscription(JointState, args.topic, on_joints, qos_profile_sensor_data)
 
