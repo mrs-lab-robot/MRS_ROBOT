@@ -33,3 +33,11 @@
 近似鱼眼重映射尚未替换成实测标定映射，未提供实际相机内外参；配置标识不是视频包内的标定来源。尚未校验图像硬件采集时间、关节测量时间及跨设备时钟偏差，未新增缓冲等待未来关节样本（没有前后样本时回退）。需验收自由转头与机器人头部跟随使能/禁用及实际运动的视觉连续性、逐眼重投影误差、FOV 边界、动态时延及真实遮挡表现。暂不追求头显任意平移下的严格配准；RGB 图像无完整深度，配准不等于遮挡已解决。不得将未验收的几何一致性用于接触安全判断。
 
 在 MRS_VR 运行 python -m pytest server/tests/test_feedback_timestamps.py；在 MRS_VR/webxr 运行 npm ci、npx vitest run src/xr/__tests__/stereo_registration.test.ts src/xr/__tests__/joint_history.test.ts、npm run build。部署前重新构建网页；本轮不更新 out 快照。真机分别验收静态左右眼重投影、自由转头、真实头部 yaw/pitch 转动、跨越 160°×120° 边界及动态时延。新增测试代码并不代表已经执行测试或通过真机验收。
+
+## 1b34e78 后的沉浸模式专项修复
+
+- L7R 夹爪更新采用独立的显示 URDF 和 GLB 导出/加载链路，平面模式仍使用原资产。见 [immersive-l7r-model.md](immersive-l7r-model.md)。实际 STEP 文件与生成网格不随 Git 自动部署。
+- 自由转头不再以 Object3D 父节点的局部朝向作为配准方向：ImmersiveReference 保存进入沉浸模式时的世界朝向，之后仅根据配置更新头显平移；每帧以当前父节点逆矩阵转换视频球面，并把同一个世界矩阵传给机械臂。机器人实际头部关节运动仍由 URDF FK 处理。
+- 工作区普通 recenter、跟随或显隐操作不再重新捕获沉浸方向；仅在进入沉浸模式或新的有效 XR 会话时捕获。跟踪无效/共享矩阵缺失时暂停显示沉浸模型，而非回退为头显锁定模型。
+- 运行日志标识：`[MRS_VR] immersive-world-anchor-v2 captured`。在静止机器人、关闭头部跟随时左右及上下自由转头，检查双臂相对于视频的方向不变；随后开启实际头部跟随，核对真实头部反馈更新。进出沉浸模式、暂停/恢复跟踪和隐藏/显示工作区也需测试。
+- 测试命令：在 webxr 目录运行 `npx vitest run src/xr/__tests__/immersive_reference.test.ts`；必须重新构建前端并验证真机所服务的 out 目录。该修复没有启用实测逐眼配准，也没有完成真机验收。
