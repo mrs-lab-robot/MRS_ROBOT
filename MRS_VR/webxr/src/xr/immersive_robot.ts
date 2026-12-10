@@ -1,5 +1,6 @@
 import { Euler, Group, LineSegments, Matrix4, Mesh, Quaternion, Vector3, type Object3D } from "three";
 import { ImmersiveArmAppearance } from "./immersive_arm_appearance";
+import { selectMovingArmMeshes } from "./immersive_arm_visibility";
 import { ArticulatedRobot } from "./robot_feedback";
 import armBases from "../../../config/immersive-arm-bases.json";
 import { getHeadDisplayConfig, getHeadImmersiveConfig } from "./head_display_config";
@@ -39,22 +40,12 @@ export class ImmersiveRobot {
 		this.articulation = new ArticulatedRobot(this.model);
 		this.head = this.model.getObjectByName("head_yaw_link")!;
 		this.root.updateWorldMatrix(true, true);
-		// Retain the hidden URDF hierarchy for head-to-shoulder calibration;
-		// only the two arm subtrees (including their own grippers) are rendered.
-		const visibleMeshes = new Set<Object3D>();
-		for (const side of ["left", "right"] as const) {
-			this.model.getObjectByName(`openarmx_${side}_link0`)!.traverse((object) => {
-				if (object instanceof Mesh) visibleMeshes.add(object);
-			});
-		}
-		this.model.traverse((object) => {
-			if (object instanceof Mesh) object.visible = visibleMeshes.has(object);
-		});
+		// Keep the fixed link0 transforms for head-to-shoulder calibration and
+		// joint1 FK. Render from link1 onward, excluding only the fixed motor housing.
+		const visibleMeshes = selectMovingArmMeshes(this.model);
 		// Apply only to the immersive clone, never to shared panel assets.
 		// Do this before cloning per-eye models so both paths share the style.
-		for (const object of visibleMeshes) {
-			if (object instanceof Mesh) this.appearance.apply(object);
-		}
+		for (const mesh of visibleMeshes) this.appearance.apply(mesh);
 		for (const side of ["left", "right"] as const) {
 			const tcp = new Group();
 			tcp.name = `${side}-immersive-tcp`;
