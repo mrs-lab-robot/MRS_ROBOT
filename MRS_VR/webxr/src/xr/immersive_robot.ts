@@ -133,9 +133,10 @@ export class ImmersiveRobot {
 
 	recenter() { this.calibrated = false; }
 
-	update(head: Object3D, visible: boolean, videoReference?: Object3D, pose?: XRViewerPose, fresh = false, sourceTimestampUs?: number) {
-		this.root.visible = visible;
-		if (!visible) return;
+	update(head: Object3D, visible: boolean, videoReference?: Matrix4, pose?: XRViewerPose, fresh = false, sourceTimestampUs?: number) {
+		// Never fall back to the HMD pose: that makes arms head-locked.
+		this.root.visible = visible && Boolean(videoReference);
+		if (!visible || !videoReference) return;
 		if (!this.calibrated) {
 			this.root.position.set(0, 0, 0);
 			this.root.quaternion.identity();
@@ -151,20 +152,18 @@ export class ImmersiveRobot {
 			.multiply(this.head.matrixWorld).multiply(this.headViewBasis).invert();
 		// Share the actual video dome frame instead of rotating independently
 		// with the HMD. Nominal URDF alignment is not a measured calibration.
-		const reference = videoReference ?? head;
-		reference.updateWorldMatrix(true, false);
-		this.placement.copy(this.headTransform).premultiply(reference.matrixWorld);
+		this.placement.copy(this.headTransform).premultiply(videoReference);
 		if (this.root.parent) {
+			this.root.parent.updateWorldMatrix(true, false);
 			this.parentTransform.copy(this.root.parent.matrixWorld).invert();
 			this.placement.premultiply(this.parentTransform);
 		}
 		this.placement.decompose(this.root.position, this.root.quaternion, this.root.scale);
-		this.root.scale.setScalar(1);
 		this.root.updateWorldMatrix(true, true);
 		this.updateRegisteredEyes(head, videoReference, pose, fresh, sourceTimestampUs);
 	}
 
-	private updateRegisteredEyes(head: Object3D, reference: Object3D | undefined, pose: XRViewerPose | undefined, fresh: boolean, sourceTimestampUs: number | undefined) {
+	private updateRegisteredEyes(head: Object3D, reference: Matrix4 | undefined, pose: XRViewerPose | undefined, fresh: boolean, sourceTimestampUs: number | undefined) {
 		if (!this.stereo || !this.stereoHead) return;
 		const views = pose?.views;
 		const sampled = fresh && this.feedbackFresh ?
@@ -178,7 +177,7 @@ export class ImmersiveRobot {
 		if (!ready || !reference || !pose || !views || !sampled) return;
 		head.updateWorldMatrix(true, false);
 		const rootInverse = this.root.matrixWorld.clone().invert();
-		const referenceRotation = reference.getWorldQuaternion(new Quaternion());
+		const referenceRotation = new Quaternion().setFromRotationMatrix(reference);
 		for (const view of views) {
 			if (view.eye !== "left" && view.eye !== "right") continue;
 			const eye = this.stereoModels.get(view.eye)!;
