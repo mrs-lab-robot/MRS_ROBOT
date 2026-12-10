@@ -37,6 +37,8 @@
     "headLink": "",
     "requiredJoints": [],
     "leftHeadFromRectifiedEyeGL": null,
-    "rightHeadFromRectifiedEyeGL": null
+    "rightHeadFromRectifiedEyeGL": null,
+    "timestampClock": "unverified",
+    "maxJointGapMs": 100
   }
 }
