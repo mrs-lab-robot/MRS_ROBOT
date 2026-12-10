@@ -56,7 +56,7 @@ export class VideoClient {
 
 	constructor(
 		private view: VideoView,
-		private onFrame: (canvas: HTMLCanvasElement, layout: VideoLayout) => void,
+		private onFrame: (canvas: HTMLCanvasElement, layout: VideoLayout, sourceTimestampUs: number) => void,
 		private onStatus: (message: string) => void,
 	) {
 		const context = this.canvas.getContext("2d", { alpha: false });
@@ -180,6 +180,7 @@ export class VideoClient {
 		const pending = this.pendingFrame;
 		if (!pending) return;
 		this.pendingFrame = null;
+		const sourceTimestampUs = pending.frame.timestamp;
 		try {
 			this.context.drawImage(pending.frame, 0, 0, this.canvas.width, this.canvas.height);
 			if (pending.timing) {
@@ -187,7 +188,7 @@ export class VideoClient {
 				canvasVideoFrame(pending.timing);
 			}
 		} finally { pending.frame.close(); }
-		this.onFrame(this.canvas, this.layout);
+		this.onFrame(this.canvas, this.layout, sourceTimestampUs);
 	}
 
 	close() {
