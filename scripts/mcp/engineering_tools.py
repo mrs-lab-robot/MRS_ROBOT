@@ -3,6 +3,7 @@
 Call register(mcp) from the existing server before starting its transport.
 No repository paths, credentials, or hardware actions are embedded here.
 """
+import ast
 from contextlib import contextmanager
 import fcntl
 import hashlib
@@ -13,7 +14,7 @@ import re
 import stat
 import subprocess
 from urllib.parse import urlencode, urlsplit
-from urllib.request import HTTPRedirectHandler, Request, build_opener
+from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
 NAME = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,39}")
 BRANCH = re.compile(r"(?:feature|fix|future|dev)/[a-zA-Z0-9][a-zA-Z0-9_/-]{0,100}")
@@ -218,7 +219,11 @@ def register(mcp):
             git(path, "fetch", "--no-tags", "origin", "refs/heads/" + branch)
             if git(path, "rev-parse", "FETCH_HEAD") != sha or not clean(path) or head(path) != expected_head:
                 raise RuntimeError("State changed; no merge performed")
+            if run("git", "-C", str(path), "merge-base", "--is-ancestor", expected_head, sha, allow_failure=True).returncode != 0:
+                raise RuntimeError("Local branch is ahead or divergent; no merge performed")
             git(path, "merge", "--ff-only", sha, timeout=120)
+            if head(path) != sha:
+                raise RuntimeError("Unexpected post-merge HEAD")
             return {"status": "completed", "head": head(path)}
 
     @mcp.tool()
@@ -264,6 +269,32 @@ def register(mcp):
         worktree(name)
         return build_state(name)
 
+    @mcp.tool()
+    def check_dev_python(name: str, expected_commit: str) -> dict:
+        """Parse tracked Python sources in a clean development worktree without
+        importing or executing them, or writing bytecode.
+        """
+        checked(SHA, expected_commit, "commit")
+        with lock():
+            path = worktree(name)
+            if not clean(path) or head(path) != expected_commit:
+                raise RuntimeError("Worktree dirty or HEAD changed")
+            raw = run("git", "-C", str(path), "ls-files", "-z", "--", "*.py").stdout
+            count, errors = 0, []
+            for relative in raw.split("\0"):
+                if not relative:
+                    continue
+                file = path / relative
+                if file.is_symlink() or not file.is_file() or not file.resolve().is_relative_to(path):
+                    continue
+                count += 1
+                try:
+                    ast.parse(file.read_bytes(), filename=relative)
+                except (SyntaxError, ValueError) as exc:
+                    errors.append({"path": relative, "line": getattr(exc, "lineno", None)})
+            return {"ok": not errors, "checked": count, "errors": errors[:50],
+                    "error_count": len(errors), "commit": head(path)}
+
     def cloudcli(path, params=None):
         base = os.environ.get("MRS_MCP_CLOUDCLI_URL", "")
         parsed = urlsplit(base)
@@ -281,7 +312,7 @@ def register(mcp):
             raise RuntimeError("CloudCLI credential is empty")
         url = base.rstrip("/") + path + ("?" + urlencode(params) if params else "")
         try:
-            with build_opener(NoRedirect()).open(Request(url, headers={"Authorization": "Bearer " + token}), timeout=8) as response:
+            with build_opener(ProxyHandler({}), NoRedirect()).open(Request(url, headers={"Authorization": "Bearer " + token}), timeout=8) as response:
                 payload = json.loads(response.read(2 * 1024 * 1024))
         except Exception as exc:
             raise RuntimeError("CloudCLI request failed: " + type(exc).__name__) from None
