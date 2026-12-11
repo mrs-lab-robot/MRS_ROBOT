@@ -58,15 +58,18 @@ standard library, and does not require a new tunnel or credentials for OpenAI.
 
 ## VR developer onboarding
 
-The VR/data-collection branch is `dev/vr-collection`, initially based on
-`future/vr/model_alignment` at commit `8dc59ff314a6de51548a0cc5bed3e2e7aae26e2c`.
+Use the existing VR/data-collection branch `future/vr/model_alignment`.
+Do not create a duplicate developer branch. Its verified starting HEAD was
+`8dc59ff314a6de51548a0cc5bed3e2e7aae26e2c`.
 Use the default development root and name `VR`. Until MCP writes are deployed,
 the operator can create the worktree directly from the existing checkout:
 
 ```bash
 git fetch origin
 mkdir -p ../MRS_ROBOT_worktrees
-git worktree add --track -b dev/vr-collection ../MRS_ROBOT_worktrees/VR origin/dev/vr-collection
+git worktree add ../MRS_ROBOT_worktrees/VR future/vr/model_alignment
+# If the local branch does not exist yet, use instead:
+# git worktree add --track -b future/vr/model_alignment ../MRS_ROBOT_worktrees/VR origin/future/vr/model_alignment
 git worktree list
 ```
 
