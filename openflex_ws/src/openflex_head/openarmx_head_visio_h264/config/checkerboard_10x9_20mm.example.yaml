@@ -1,0 +1,18 @@
+# 10 columns x 9 rows of SQUARES; OpenCV needs 9 x 8 INNER CORNERS.
+board:
+  inner_corners: [9, 8]
+  square_size_m: 0.020
+camera:
+  topic: /cam_head/color/image/compressed
+  sbs_size: [3840, 1080]
+  # Eye order must be physically checked; capture requires --source-order.
+output:
+  eye_size: [1920, 1080]
+  perspective_horizontal_fov_deg: 110.0700866270655
+  equirectangular_fov_deg: [160.0, 120.0]
+validation:
+  minimum_pairs: 10
+  median_vertical_px: 0.5
+  p95_vertical_px: 1.0
+  p95_crossview_rms_px: 1.0
+  minimum_visible_corners: 20

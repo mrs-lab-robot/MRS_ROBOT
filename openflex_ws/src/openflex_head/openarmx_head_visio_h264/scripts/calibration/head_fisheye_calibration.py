@@ -4,6 +4,7 @@
 import argparse
 from datetime import datetime, timezone
 import json
+import hashlib
 import os
 from pathlib import Path
 import select
@@ -58,7 +59,7 @@ def annotated(image, corners, config, label):
             x, y = np.round(corners[index, 0]).astype(int)
             cv2.putText(result, str(index), (x + 8, y - 8), cv2.FONT_HERSHEY_SIMPLEX,
                         0.8, (0, 0, 255), 2)
-    cv2.putText(result, f"{label}: {'72 corners' if corners is not None else 'board not found'}",
+    cv2.putText(result, f"{label}: {str(len(corners)) + ' corners' if corners is not None else 'board not found'}",
                 (20, 40), cv2.FONT_HERSHEY_SIMPLEX, 0.9, (0, 255, 0), 2)
     return result
 
@@ -195,7 +196,7 @@ def capture(args, config):
                 annotated(right, right_c, config, "logical right")]))
             if left_c is None or right_c is None:
                 previous_corners = None
-                print("SKIP: both eyes must detect all 72 corners. See latest-corners.jpg.", flush=True)
+                print("SKIP: both eyes must detect all configured corners. See latest-corners.jpg.", flush=True)
                 continue
             joined = np.concatenate([left_c, right_c])
             if args.auto:
@@ -352,6 +353,18 @@ def solve(args, _config):
     print(f"Result: {path / 'calibration.json'}; run validate before deployment.")
 
 
+def calibration_digest(path):
+    return hashlib.sha256((path / "calibration.json").read_bytes()).hexdigest()
+
+
+def validated_parameters(path):
+    calibration, matrices = parameters(path)
+    report = read_json(path / "validation-report.json")
+    if not report.get("numeric_checks_passed") or report.get("calibration_sha256") != calibration_digest(path):
+        raise ValueError("Run validate successfully on the current calibration before proceeding.")
+    return calibration, matrices
+
+
 def parameters(path):
     result = read_json(path / "calibration.json")
     if result["model"] != "opencv_fisheye":
@@ -430,7 +443,8 @@ def validate(args, _config):
                   and len(pairs) >= limits["minimum_pairs"]
                   and crossview_p95 <= limits["p95_crossview_rms_px"]
                   and all(row["visible_corners"] >= limits["minimum_visible_corners"] for row in rows))
-    report = {"validation_pairs": len(pairs), "rejected": rejected,
+    report = {"calibration_sha256": calibration_digest(path),
+              "validation_pairs": len(pairs), "rejected": rejected,
               "evaluated_corners": len(vertical), "median_vertical_px": median,
               "p95_vertical_px": p95, "criteria": limits, "numeric_checks_passed": checks,
               "p95_crossview_rms_px": crossview_p95,
@@ -445,13 +459,14 @@ def validate(args, _config):
 
 def export_maps(args, _config):
     path = session_path(args)
-    calibration, m = parameters(path)
+    calibration, m = validated_parameters(path)
     config = calibration["config"]
     width, height = config["output"]["eye_size"]
     src_width = config["camera"]["sbs_size"][0] // 2
     src_height = config["camera"]["sbs_size"][1]
     folder = path / "maps"
     folder.mkdir(exist_ok=True)
+    exported = {}
     for view in (["perspective", "equirectangular"] if args.view == "both" else [args.view]):
         if view == "perspective":
             maps = perspective_maps(calibration, m)
@@ -492,10 +507,13 @@ def export_maps(args, _config):
         fs.write("output_height", height)
         fs.write("view", view)
         fs.write("output_eye_order", "left-right")
+        fs.write("calibration_sha256", calibration_digest(path))
         fs.release()
+        exported[view] = hashlib.sha256((folder / f"{view}.yml.gz").read_bytes()).hexdigest()
         save_image(folder / f"{view}-valid.png", ((map_x >= 0) * 255).astype(np.uint8))
         print(f"Exported {view}: {folder / (view + '.yml.gz')}, valid={np.mean(map_x >= 0):.3f}")
     write_json(folder / "manifest.json", {
+        "calibration_sha256": calibration_digest(path), "map_sha256": exported,
         "model": calibration["model"], "source_order": calibration["source_order"],
         "monotonic_half_fov_deg": calibration["monotonic_half_fov_deg"],
         "corner_coverage": calibration["corner_coverage"],
