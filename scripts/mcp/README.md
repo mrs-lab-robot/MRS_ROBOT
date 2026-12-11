@@ -25,6 +25,7 @@ standard library, and does not require a new tunnel or credentials for OpenAI.
    (do not commit values for this machine):
    - MRS_MCP_REPO_ROOT: absolute path to the main MRS_ROBOT checkout
    - MRS_MCP_WORKTREE_ROOT: optional separate directory for development worktrees
+   - MRS_MCP_ENABLE_BUILD_LOGS: defaults disabled; use only on the private administrator endpoint
    - MRS_MCP_STATE_DIR: optional private state directory
    - MRS_MCP_CLOUDCLI_URL: actual local HTTP loopback endpoint
    - MRS_MCP_CLOUDCLI_JWT_FILE: existing locally provisioned private JWT file
@@ -48,10 +49,32 @@ standard library, and does not require a new tunnel or credentials for OpenAI.
 - build_dev_worktree: fixed ROS Humble colcon command, allowlisted package,
   isolated worktree and user systemd unit; no ROS launch or hardware actions.
 - get_dev_build_status: read registered build unit status.
+- get_dev_git_status: branch, HEAD, dirty paths and cached upstream drift.
+- get_dev_build_log: optional bounded journal output for a registered build.
 - check_dev_python: parse tracked Python files, without importing or executing.
 - list_project_agents: list CloudCLI sessions scoped to the main repository and
   its registered development worktrees.
 - get_project_agent_messages: optional private access to scoped session messages.
+
+## VR developer onboarding
+
+The VR/data-collection branch is `dev/vr-collection`, initially based on
+`future/vr/model_alignment` at commit `8dc59ff314a6de51548a0cc5bed3e2e7aae26e2c`.
+Use the default development root and name `VR`. Until MCP writes are deployed,
+the operator can create the worktree directly from the existing checkout:
+
+```bash
+git fetch origin
+mkdir -p ../MRS_ROBOT_worktrees
+git worktree add --track -b dev/vr-collection ../MRS_ROBOT_worktrees/VR origin/dev/vr-collection
+git worktree list
+```
+
+Run from the main checkout, without switching its branch. If a local branch
+or directory already exists, inspect it instead of forcing the command.
+Do not copy uncommitted changes or generated install directories. Keep ROS
+build/install/log separate, provision machine-local configuration privately,
+and do not start competing physical robot controllers.
 
 ## Acceptance and boundaries
 
