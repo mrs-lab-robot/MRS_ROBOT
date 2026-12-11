@@ -182,7 +182,7 @@ def register(mcp):
             result = authorize(plan, execute, preview_sha256)
             if result:
                 return result
-            git(root(), "fetch", "--no-tags", "origin", "refs/heads/" + branch)
+            git(root(), "fetch", "--no-tags", "origin", "refs/heads/" + branch + ":refs/remotes/origin/" + branch)
             if git(root(), "rev-parse", "FETCH_HEAD") != sha:
                 raise RuntimeError("Remote changed during fetch")
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -191,7 +191,13 @@ def register(mcp):
                     raise RuntimeError("Local branch changed")
                 git(root(), "worktree", "add", str(path), branch, timeout=180)
             else:
-                git(root(), "worktree", "add", "-b", branch, str(path), sha, timeout=180)
+                git(root(), "worktree", "add", "--track", "-b", branch, str(path), "origin/" + branch, timeout=180)
+            if head(path) != sha:
+                raise RuntimeError("Worktree created but HEAD changed; inspect before using")
+            if exists:
+                upstream = run("git", "-C", str(path), "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}", allow_failure=True)
+                if upstream.returncode != 0:
+                    git(path, "branch", "--set-upstream-to=origin/" + branch, branch)
             return {"status": "completed", "path": str(path), "head": head(path)}
 
     @mcp.tool()
@@ -216,7 +222,7 @@ def register(mcp):
             result = authorize(plan, execute, preview_sha256)
             if result:
                 return result
-            git(path, "fetch", "--no-tags", "origin", "refs/heads/" + branch)
+            git(path, "fetch", "--no-tags", "origin", "refs/heads/" + branch + ":refs/remotes/origin/" + branch)
             if git(path, "rev-parse", "FETCH_HEAD") != sha or not clean(path) or head(path) != expected_head:
                 raise RuntimeError("State changed; no merge performed")
             if run("git", "-C", str(path), "merge-base", "--is-ancestor", expected_head, sha, allow_failure=True).returncode != 0:
@@ -268,6 +274,44 @@ def register(mcp):
         """Read the status of a registered development build; no service changes."""
         worktree(name)
         return build_state(name)
+
+    @mcp.tool()
+    def get_dev_git_status(name: str) -> dict:
+        """Read local branch, full commit, dirty paths and cached upstream drift.
+        Does not fetch, modify files, or expose source contents.
+        """
+        path = worktree(name)
+        branch = git(path, "symbolic-ref", "--short", "HEAD", allow_failure=True)
+        upstream = run("git", "-C", str(path), "rev-parse", "--abbrev-ref",
+                       "--symbolic-full-name", "@{upstream}", allow_failure=True)
+        tracking = upstream.stdout.strip() if upstream.returncode == 0 else None
+        counts = None
+        if tracking:
+            result = run("git", "-C", str(path), "rev-list", "--left-right",
+                         "--count", "HEAD...@{upstream}", allow_failure=True)
+            if result.returncode == 0:
+                ahead, behind = map(int, result.stdout.split())
+                counts = {"ahead": ahead, "behind": behind}
+        status = git(path, "status", "--porcelain", "--untracked-files=normal").splitlines()
+        return {"path": str(path), "branch": branch or None, "head": head(path),
+                "upstream": tracking, "cached_drift": counts,
+                "dirty_count": len(status), "dirty_files": status[:100],
+                "truncated": len(status) > 100}
+
+    @mcp.tool()
+    def get_dev_build_log(name: str, lines: int = 80) -> dict:
+        """Read a bounded log of the registered development build only.
+        Disabled by default because build logs can contain private information.
+        """
+        if os.environ.get("MRS_MCP_ENABLE_BUILD_LOGS") != "1":
+            raise RuntimeError("Administrator has not enabled build log access")
+        worktree(name)
+        count = max(1, min(lines, 200))
+        p = run("journalctl", "--user", "-u", unit(name), "--no-pager",
+                "-n", str(count), "-o", "short-iso", timeout=10, allow_failure=True)
+        if p.returncode:
+            raise RuntimeError("Build journal unavailable")
+        return {"unit": unit(name), "log": p.stdout[-16000:]}
 
     @mcp.tool()
     def check_dev_python(name: str, expected_commit: str) -> dict:
