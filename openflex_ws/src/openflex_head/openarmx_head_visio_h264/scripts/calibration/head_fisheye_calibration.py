@@ -362,6 +362,19 @@ def validated_parameters(path):
     report = read_json(path / "validation-report.json")
     if not report.get("numeric_checks_passed") or report.get("calibration_sha256") != calibration_digest(path):
         raise ValueError("Run validate successfully on the current calibration before proceeding.")
+    if calibration.get("profile") == "immersive-equirectangular-v1":
+        if report.get("profile") != calibration["profile"]:
+            raise ValueError("Run immersive validation on the current calibration.")
+        refinement = calibration["refinement"]
+        source_name = refinement["source_session"]
+        if Path(source_name).name != source_name or source_name in (".", ".."):
+            raise ValueError("Invalid source session")
+        source = path.parent / source_name
+        if (hashlib.sha256((source / "train/pairs.jsonl").read_bytes()).hexdigest()
+                != refinement["training_manifest_sha256"] or
+            hashlib.sha256((source / "validation/pairs.jsonl").read_bytes()).hexdigest()
+                != report["validation_manifest_sha256"]):
+            raise ValueError("Immersive calibration inputs changed; solve/validate again.")
     return calibration, matrices
 
 
@@ -460,6 +473,8 @@ def validate(args, _config):
 def export_maps(args, _config):
     path = session_path(args)
     calibration, m = validated_parameters(path)
+    if calibration.get("profile") == "immersive-equirectangular-v1" and args.view != "equirectangular":
+        raise ValueError("Immersive candidate is approved only for equirectangular export.")
     config = calibration["config"]
     width, height = config["output"]["eye_size"]
     src_width = config["camera"]["sbs_size"][0] // 2

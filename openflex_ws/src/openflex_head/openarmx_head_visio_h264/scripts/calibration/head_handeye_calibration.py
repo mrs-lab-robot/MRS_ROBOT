@@ -142,7 +142,12 @@ def reprojection(obj, corners, pose, k, d):
 
 
 def stereo_board(obj, left, right, m):
-    pose = board_pose(obj, left, m["K1"], m["D1"])
+    if m.get("_immersive_profile"):
+        from head_immersive_calibration import estimate_pose
+        _, x = estimate_pose(obj, left, m["K1"], m["D1"])
+        pose = rigid(cv2.Rodrigues(x[:3])[0], x[3:])
+    else:
+        pose = board_pose(obj, left, m["K1"], m["D1"])
     right_from_left = rigid(m["R"], m["T"])
     errors = [reprojection(obj, left, pose, m["K1"], m["D1"]),
               reprojection(obj, right, right_from_left @ pose, m["K2"], m["D2"])]
@@ -375,6 +380,8 @@ def main():
     cv2.setNumThreads(2)
     stereo, path = paths(args)
     calibration, m = validated_parameters(stereo)
+    if calibration.get("profile") == "immersive-equirectangular-v1":
+        m["_immersive_profile"] = True
     if args.command == "capture":
         capture(args, stereo, path, calibration, m)
         return 0
