@@ -4,6 +4,7 @@ import argparse
 import asyncio
 from contextlib import asynccontextmanager
 import json
+import os
 from pathlib import Path
 import socket
 import subprocess
@@ -59,6 +60,9 @@ def create_app(*, udp_host="127.0.0.1", udp_port=5100, frame_timeout=0.4,
     app.state.joint_feedback = feedback
 
     def forward(datagrams):
+        # No robot command, including release packets, in visual comparison.
+        if os.environ.get('OPENFLEX_HAND_EYE_PREVIEW') == '1':
+            return
         for datagram in datagrams:
             udp.sendto(datagram.encode("ascii"), endpoint)
 

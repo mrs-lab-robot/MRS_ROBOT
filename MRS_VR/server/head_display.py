@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import os
 from pathlib import Path
 
 CONFIG_PATH = Path(__file__).resolve().parents[1] / 'config' / 'head-display.json'
@@ -9,11 +10,18 @@ IMMERSIVE_CONFIG_PATH = CONFIG_PATH.with_name('head-immersive.json')
 
 
 def load_head_display_config():
-    return json.loads(CONFIG_PATH.read_text(encoding='utf-8'))
+    config = json.loads(CONFIG_PATH.read_text(encoding='utf-8'))
+    if os.environ.get('OPENFLEX_HAND_EYE_PREVIEW') == '1':
+        config['source']['calibrationId'] = 'ad5a988ab9640bfb949eaf53d3dbee8eab32de1c9e58eb24ce600e9c7d4c1cbc'
+    return config
 
 
 def load_head_immersive_config():
-    return json.loads(IMMERSIVE_CONFIG_PATH.read_text(encoding='utf-8'))
+    config = json.loads(IMMERSIVE_CONFIG_PATH.read_text(encoding='utf-8'))
+    if os.environ.get('OPENFLEX_HAND_EYE_PREVIEW') == '1':
+        profile = json.loads(CONFIG_PATH.with_name('handeye-preview.json').read_text(encoding='utf-8'))
+        config['registration'].update(profile['registration'])
+    return config
 
 
 def lens_ros_arguments():

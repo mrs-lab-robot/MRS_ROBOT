@@ -39,6 +39,10 @@
     "leftHeadFromRectifiedEyeGL": null,
     "rightHeadFromRectifiedEyeGL": null,
     "timestampClock": "unverified",
-    "maxJointGapMs": 100
+    "maxJointGapMs": 100,
+    "experimentalPreview": false,
+    "previewVariant": "",
+    "axisTiltDeg": 0,
+    "axisDisplacementMm": 0
   }
 }
