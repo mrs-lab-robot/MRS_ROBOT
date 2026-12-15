@@ -9,17 +9,25 @@ CONFIG_PATH = Path(__file__).resolve().parents[1] / 'config' / 'head-display.jso
 IMMERSIVE_CONFIG_PATH = CONFIG_PATH.with_name('head-immersive.json')
 
 
+def selected_preview_profile():
+    if __package__:
+        from .handeye_profiles import selected_preview_profile as load
+    else:
+        from handeye_profiles import selected_preview_profile as load
+    return load()
+
+
 def load_head_display_config():
     config = json.loads(CONFIG_PATH.read_text(encoding='utf-8'))
     if os.environ.get('OPENFLEX_HAND_EYE_PREVIEW') == '1':
-        config['source']['calibrationId'] = 'ad5a988ab9640bfb949eaf53d3dbee8eab32de1c9e58eb24ce600e9c7d4c1cbc'
+        config['source']['calibrationId'] = selected_preview_profile()['registration']['videoCalibrationId']
     return config
 
 
 def load_head_immersive_config():
     config = json.loads(IMMERSIVE_CONFIG_PATH.read_text(encoding='utf-8'))
     if os.environ.get('OPENFLEX_HAND_EYE_PREVIEW') == '1':
-        profile = json.loads(CONFIG_PATH.with_name('handeye-preview.json').read_text(encoding='utf-8'))
+        profile = selected_preview_profile()
         config['registration'].update(profile['registration'])
     return config
 

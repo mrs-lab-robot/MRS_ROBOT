@@ -177,7 +177,11 @@ async function compileUIKit() {
 async function main() {
 	try {
 		console.log("🚀 Starting asset optimization...");
-		await optimizeModels();
+		if (process.env.OPENFLEX_SKIP_GLB_OPTIMIZATION === "1") {
+			console.log("Preserving calibrated GLB assets; skipping model optimization");
+		} else {
+			await optimizeModels();
+		}
 		await compileUIKit();
 		console.log("🏁 Asset optimization complete");
 	} catch (error) {
