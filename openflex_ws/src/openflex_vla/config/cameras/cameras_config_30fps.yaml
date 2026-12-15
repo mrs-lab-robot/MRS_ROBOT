@@ -20,7 +20,7 @@ cameras:
   right_wrist:
     launch_name: cam_right
     camera_model: D405
-    serial_no: "260622271635"
+    serial_no: "315122271493"
     # 427622273267 new
     rgb_topic: /cam_right/color/image/compressed
     raw_rgb_topic: /cam_right/color/image
@@ -37,7 +37,7 @@ cameras:
   left_wrist:
     launch_name: cam_left
     camera_model: D405
-    serial_no: "260622275192"
+    serial_no: "335122270511"
     rgb_topic: /cam_left/color/image/compressed
     raw_rgb_topic: /cam_left/color/image
     depth_topic: /cam_left/depth/image
