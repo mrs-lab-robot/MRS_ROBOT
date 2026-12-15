@@ -4,7 +4,7 @@ import { selectMovingArmMeshes } from "./immersive_arm_visibility";
 import { ArticulatedRobot } from "./robot_feedback";
 import armBases from "../../../config/immersive-arm-bases.json";
 import { getHeadDisplayConfig, getHeadImmersiveConfig } from "./head_display_config";
-import { readStereoRegistration, eyeWorldPosition, registeredModelWorld, type StereoRegistration } from "./stereo_registration";
+import { readStereoRegistration, eyeWorldPosition, registeredModelWorld, previewYawCorrection, type StereoRegistration } from "./stereo_registration";
 import { JointHistory } from "./joint_history";
 
 export class ImmersiveRobot {
@@ -27,6 +27,10 @@ export class ImmersiveRobot {
 	private history = new JointHistory();
 	private maxJointGapUs = 100_000;
 	private feedbackFresh = false;
+	private preview = false;
+	private previewTilt = 0;
+	private previewD = 0;
+	private previewReady: boolean | undefined;
 	private gripperRotation = new Quaternion().setFromEuler(new Euler(Math.PI, 0, -Math.PI / 2));
 	private inverseGripperRotation = this.gripperRotation.clone().invert();
 
@@ -55,6 +59,12 @@ export class ImmersiveRobot {
 		}
 		const display = getHeadDisplayConfig();
 		const settings = getHeadImmersiveConfig();
+        this.preview = settings.registration?.experimentalPreview === true;
+        if (this.preview) {
+            this.previewTilt = settings.registration.axisTiltDeg;
+            this.previewD = settings.registration.axisDisplacementMm;
+            console.warn('[MRS_VR] UNVALIDATED hand-eye preview', settings.registration.previewVariant);
+        }
 		// Measured placement is opt-in and requires a matching video mapping.
 		if (display.source.layout === "equirectangular_sbs" && settings.dome.followHeadPosition &&
 			settings.dome.forwardOffset === 0 && settings.registration?.timestampClock === "ros_system") {
@@ -78,7 +88,17 @@ export class ImmersiveRobot {
 			}
 		}
 		if (this.stereo) {
-			for (const [side, layer] of [["left", 1], ["right", 2]] as const) {
+			if (this.preview) {
+                const pitch = this.model.getObjectByName('head_pitch_link');
+                const yaw = this.model.getObjectByName('head_yaw_link');
+                const validNode = (node: Object3D | undefined, xyz: number[]) => !!node && node.position.distanceTo(new Vector3().fromArray(xyz)) < 1e-5 && Math.abs(node.quaternion.w) > 0.999999;
+                if (!Number.isFinite(this.previewTilt) || Math.abs(this.previewTilt) > 2 || !Number.isFinite(this.previewD) || Math.abs(this.previewD) > 25 ||
+                    !validNode(pitch,[0.0001,0.0068,0.0395]) || !validNode(yaw,[0,-0.0026,0.0677]) || yaw?.parent !== pitch) {
+                    console.error('Experimental hand-eye preview disabled: GLB head chain or correction mismatch');
+                    this.stereo = null;
+                }
+            }
+            if (this.stereo) for (const [side, layer] of [["left", 1], ["right", 2]] as const) {
 				const clone = this.model.clone(true);
 				const anchor = new Group();
 				anchor.name = `registered-robot-${side}`;
@@ -167,7 +187,7 @@ export class ImmersiveRobot {
 	}
 
 	private updateRegisteredEyes(head: Object3D, reference: Matrix4 | undefined, pose: XRViewerPose | undefined, fresh: boolean, sourceTimestampUs: number | undefined) {
-		if (!this.stereo || !this.stereoHead) return;
+		if (!this.stereo || !this.stereoHead) { if (this.preview) this.model.visible = false; return; }
 		const views = pose?.views;
 		const sampled = fresh && this.feedbackFresh ?
 			this.history.at(sourceTimestampUs, this.stereo.requiredJoints, this.maxJointGapUs) : null;
@@ -175,7 +195,8 @@ export class ImmersiveRobot {
 			views?.some(view => view.eye === "left") && views?.some(view => view.eye === "right"));
 		// Keep independent nominal arms visible when measured alignment cannot
 		// be used; never claim alignment with stale or incomplete feedback.
-		this.model.visible = !ready;
+		this.model.visible = this.preview ? false : !ready;
+        if (this.preview && this.previewReady !== ready) { this.previewReady = ready; console.warn('[MRS_VR] experimental registration', ready ? 'image-time joints matched' : 'hidden: waiting for matching video and joint states'); }
 		for (const eye of this.stereoModels.values()) eye.anchor.visible = ready;
 		if (!ready || !reference || !pose || !views || !sampled) return;
 		head.updateWorldMatrix(true, false);
@@ -188,6 +209,7 @@ export class ImmersiveRobot {
 			eye.articulation.apply(sampled);
 			eye.anchor.updateWorldMatrix(true, true);
 			const modelFromHead = eye.anchor.matrixWorld.clone().invert().multiply(eye.head.matrixWorld);
+            if (this.preview) modelFromHead.multiply(previewYawCorrection(sampled.openarmx_head_yaw_joint, this.previewTilt, this.previewD));
 			const position = eyeWorldPosition(head.matrixWorld, pose.transform.matrix, view.transform.matrix);
 			const world = registeredModelWorld(position, referenceRotation, modelFromHead, this.stereo.headFromEye[view.eye]);
 			world.premultiply(rootInverse).decompose(eye.anchor.position, eye.anchor.quaternion, eye.anchor.scale);

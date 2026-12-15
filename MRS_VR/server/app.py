@@ -4,6 +4,7 @@ import argparse
 import asyncio
 from contextlib import asynccontextmanager
 import json
+import os
 from pathlib import Path
 import socket
 import subprocess
@@ -53,12 +54,17 @@ def create_app(*, udp_host="127.0.0.1", udp_port=5100, frame_timeout=0.4,
     app = FastAPI(lifespan=lifespan)
     app.include_router(create_video_router(host=video_host))
     app.include_router(create_feedback_router(feedback))
-    app.include_router(create_collection_router())
-    app.include_router(create_exposure_router(ros_python or ROS_PYTHON))
+    # Preview is deliberately isolated from collection and exposure writes.
+    if os.environ.get('OPENFLEX_HAND_EYE_PREVIEW') != '1':
+        app.include_router(create_collection_router())
+        app.include_router(create_exposure_router(ros_python or ROS_PYTHON))
     app.include_router(create_fisheye_router(ros_python or ROS_PYTHON))
     app.state.joint_feedback = feedback
 
     def forward(datagrams):
+        # No robot command, including release packets, in visual comparison.
+        if os.environ.get('OPENFLEX_HAND_EYE_PREVIEW') == '1':
+            return
         for datagram in datagrams:
             udp.sendto(datagram.encode("ascii"), endpoint)
 
@@ -159,6 +165,9 @@ def main():
     args = parser.parse_args()
 
     import uvicorn
+    if os.environ.get('OPENFLEX_HAND_EYE_PREVIEW') == '1':
+        from .handeye_profiles import selected_preview_profile
+        selected_preview_profile()  # Fail before accepting clients.
 
     cert, key = _local_certificates(args.cert, args.key)
     uvicorn.run(

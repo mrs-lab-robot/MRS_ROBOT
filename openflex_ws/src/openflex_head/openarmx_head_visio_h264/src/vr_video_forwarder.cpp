@@ -20,6 +20,7 @@
 
 #include <builtin_interfaces/msg/time.hpp>
 #include <cv_bridge/cv_bridge.h>
+#include <opencv2/core/persistence.hpp>
 #include <opencv2/imgcodecs.hpp>
 #include <opencv2/imgproc.hpp>
 #include <rclcpp/rclcpp.hpp>
@@ -265,6 +266,23 @@ public:
          output_width_ != 0 || output_height_ != 0)) {
       throw std::invalid_argument("equirectangular_sbs requires valid fisheye parameters and source-size output (0,0)");
     }
+    const auto experimental_map = declare_parameter<std::string>("experimental_calibrated_map", "");
+    if (!experimental_map.empty()) {
+      if (stream_layout_ != StreamLayout::EquirectangularSbs || std::string(get_name()) != "vr_video_handeye_preview")
+        throw std::invalid_argument("Experimental map requires dedicated preview node and equirectangular stream");
+      cv::FileStorage fs(experimental_map, cv::FileStorage::READ);
+      if (!fs.isOpened()) throw std::invalid_argument("Cannot open experimental calibrated map");
+      std::string digest, view, order;
+      fs["calibration_sha256"] >> digest; fs["view"] >> view; fs["output_eye_order"] >> order;
+      int iw=0, ih=0, ow=0, oh=0;
+      fs["input_width"] >> iw; fs["input_height"] >> ih; fs["output_width"] >> ow; fs["output_height"] >> oh;
+      cv::Mat mx,my; fs["map_x"] >> mx; fs["map_y"] >> my;
+      if (digest != "ad5a988ab9640bfb949eaf53d3dbee8eab32de1c9e58eb24ce600e9c7d4c1cbc" || view != "equirectangular" || order != "left-right" ||
+          iw != 3840 || ih != 1080 || ow != 3840 || oh != 1080 || mx.size() != cv::Size(ow,oh) || my.size() != mx.size() || mx.type() != CV_32FC1 || my.type() != CV_32FC1 || !cv::checkRange(mx) || !cv::checkRange(my))
+        throw std::invalid_argument("Experimental map identity or dimensions mismatch");
+      cv::convertMaps(mx,my,experimental_map_1_,experimental_map_2_,CV_16SC2);
+      RCLCPP_WARN(get_logger(), "UNVALIDATED HAND-EYE PREVIEW: exact 160x120 calibrated remap loaded, left-right output");
+    }
     fisheye_parameter_callback_ = add_on_set_parameters_callback(
         [this](const std::vector<rclcpp::Parameter>& parameters) {
           rcl_interfaces::msg::SetParametersResult result;
@@ -289,7 +307,8 @@ public:
             return result;
           }
           if (changed) {
-            result.reason = validate_fisheye(proposed);
+            if (!experimental_map_1_.empty()) { result.reason = "Calibrated preview map is immutable"; return result; }
+             result.reason = validate_fisheye(proposed);
             if (!result.reason.empty()) return result;
             if (stream_layout_ != StreamLayout::EquirectangularSbs) {
               result.reason = "Robot fisheye preprojection is not enabled";
@@ -307,6 +326,8 @@ public:
     side_by_side_swap_eyes_ = declare_parameter<bool>("side_by_side_swap_eyes", false);
     align_output_to_macroblocks_ =
         declare_parameter<bool>("align_output_to_macroblocks", true);
+    if (!experimental_map_1_.empty() && (flip_vertical_ || flip_horizontal_ || side_by_side_per_eye_flip_ || side_by_side_swap_eyes_ || align_output_to_macroblocks_))
+      throw std::invalid_argument("Experimental map requires unflipped raw SBS and no output resize");
     enable_stats_ = declare_parameter<bool>("enable_stats", true);
     stats_interval_ = declare_parameter<double>("stats_interval", 5.0);
     enable_depth_ = declare_parameter<bool>("enable_depth", false);
@@ -778,7 +799,15 @@ private:
                                "Fisheye preprojection requires even-width BGR SBS input");
           continue;
         }
-        preproject_fisheye(frame.image);
+        if (!experimental_map_1_.empty()) {
+          if (frame.image.size() != cv::Size(3840,1080)) {
+            RCLCPP_ERROR_THROTTLE(get_logger(), *get_clock(), 5000, "Preview requires calibrated raw 3840x1080 SBS");
+            continue;
+          }
+          cv::Mat mapped;
+          cv::remap(frame.image,mapped,experimental_map_1_,experimental_map_2_,cv::INTER_LINEAR,cv::BORDER_CONSTANT,cv::Scalar());
+          frame.image = std::move(mapped);
+        } else preproject_fisheye(frame.image);
       }
       align_frame_for_hardware_decoder(frame.image);
 
@@ -1350,6 +1379,7 @@ private:
   rclcpp::node_interfaces::OnSetParametersCallbackHandle::SharedPtr fisheye_parameter_callback_;
   cv::Size fisheye_map_size_;
   cv::Mat fisheye_map_1_, fisheye_map_2_;
+  cv::Mat experimental_map_1_, experimental_map_2_;
   bool flip_vertical_ = false;
   bool flip_horizontal_ = false;
   bool side_by_side_per_eye_flip_ = false;

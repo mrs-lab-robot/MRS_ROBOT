@@ -1,0 +1,38 @@
+# Matrices: row-major 4x4; translations in metres; angle in degrees.
+# Do not apply offline_reference_shift_mm at runtime.
+status: "UNVALIDATED_STATIC_VISUAL_PREVIEW_ONLY"
+observation_sha256: "a17c6a68f69bcdd6f3ba1695262be28a8e4f5be049908b35ec5381981d993fa8"
+dev_metrics:
+  translation_rms_mm: 4.698484561094847
+  rotation_rms_deg: 0.203924416582992
+  p95_reprojection_px: 3.178360694261916
+offline_reference_shift_mm: null
+registration:
+  enabled: true
+  experimentalPreview: true
+  previewVariant: "m3"
+  axisTiltDeg: 1.3725651613472685
+  axisDisplacementMm: 9.999999999999964
+  videoCalibrationId: "ad5a988ab9640bfb949eaf53d3dbee8eab32de1c9e58eb24ce600e9c7d4c1cbc"
+  headLink: "head_yaw_link"
+  requiredJoints: ["openarmx_head_yaw_joint","openarmx_right_joint1","openarmx_right_joint4","openarmx_right_joint6","openarmx_right_joint7","openarmx_left_joint2","openarmx_left_joint3","openarmx_head_pitch_joint","openarmx_left_joint4","openarmx_right_joint3","br_wheel_joint","bl_wheel_joint","fr_steering_joint","openarmx_right_joint5","fl_steering_joint","fr_wheel_joint","openarmx_left_joint7","fl_wheel_joint","bl_steering_joint","openarmx_right_finger_joint1","openarmx_left_joint6","br_steering_joint","lift_joint","openarmx_left_finger_joint1","openarmx_right_joint2","openarmx_left_joint1","openarmx_left_joint5"]
+  leftHeadFromRectifiedEyeGL: [
+      0.9992733800016182, -0.00047345081856872554, -0.03811151878978264, -0.03677132898138056,
+      -0.03808790964835291, 0.02491156593806232, -0.9989638256819577, 0.09275072236892383,
+      0.0014223778543210332, 0.9996895466727839, 0.024875431944060142, 0.10970863331886721,
+      0, 0, 0, 1
+    ]
+  rightHeadFromRectifiedEyeGL: [
+      0.9992733800016181, -0.00047345081855945924, -0.038111518789787316, 0.0445491092092058,
+      -0.03808790964835782, 0.0249115659380626, -0.9989638256819575, 0.089651144651403,
+      0.001422377854311905, 0.9996895466727839, 0.024875431944060732, 0.10982438581733404,
+      0, 0, 0, 1
+    ]
+  timestampClock: "ros_system"
+  maxJointGapMs: 100
+profile_id: "B"
+source_commit: "beeda7a31479c1d7fd27c503b57b94604cd2dc96"
+urdf_sha256: "558bae4165ebf44c2018ba25803cc28b0e1ee97ef73355cb744e63390d4fbf37"
+map_sha256: "bbb18a6f7252a1c7c6e064c5963e84c18bd99e7ce7cb183da9016a4aa26321c7"
+training_ids: ["0001","0002","0003","0004","0005","0006","0007","0008","0009","0010","0011","0012","0013","0014","0015","0016","0017","0018","0019","0020","0021","0022","0023","0024","0025","0026","0027","0028","0029","0030"]
+validation_note: "Original 10 development validation poses; not independent acceptance. Static visual preview only."

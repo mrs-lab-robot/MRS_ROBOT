@@ -96,7 +96,8 @@ def create_video_router(*, host: str | None = None) -> APIRouter:
         try:
             await websocket.accept()
             timing = recorder.connection(view)
-            stream = Oar3Stream(video_host, PORTS[view], on_frame=timing.assembled)
+            port = 5613 if view == 'stereo' and os.environ.get('OPENFLEX_HAND_EYE_PREVIEW') == '1' else PORTS[view]
+            stream = Oar3Stream(video_host, port, on_frame=timing.assembled)
             await serve_video(websocket, stream, timing)
         finally:
             active_views.remove(view)

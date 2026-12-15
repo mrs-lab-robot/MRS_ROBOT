@@ -2,3 +2,5 @@
 fastapi==0.162.4
 uvicorn==0.54.0
 websockets==16.1.1
+# Only required by YAML hand-eye experimental profiles.
+PyYAML==6.0.2

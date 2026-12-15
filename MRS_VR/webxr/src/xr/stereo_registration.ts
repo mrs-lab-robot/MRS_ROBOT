@@ -61,3 +61,8 @@ export function equirectangularUV(direction: Vector3, horizontalDeg: number, ver
 	if (u < 0 || u > 1 || v < 0 || v > 1) return null;
 	return { u: u * 0.5 + (eye === "right" ? 0.5 : 0), v };
 }
+
+// Nominal yaw-link to corrected yaw-link, without changing the robot URDF.
+export function previewYawCorrection(yaw: number, tiltDeg: number, displacementMm: number): Matrix4 {
+ return new Matrix4().makeRotationZ(-yaw).multiply(new Matrix4().makeTranslation(0, displacementMm / 1000, 0)).multiply(new Matrix4().makeRotationY(tiltDeg * Math.PI / 180)).multiply(new Matrix4().makeRotationZ(yaw));
+}

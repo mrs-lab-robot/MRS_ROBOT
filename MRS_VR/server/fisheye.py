@@ -4,6 +4,7 @@ import asyncio
 from contextlib import asynccontextmanager
 import json
 import math
+import os
 from pathlib import Path
 
 from fastapi import APIRouter, Request
@@ -58,6 +59,8 @@ def create_fisheye_router(ros_python):
 
     async def request_settings(settings=None):
         nonlocal process
+        if os.environ.get('OPENFLEX_HAND_EYE_PREVIEW') == '1':
+            return JSONResponse({'error': 'Experimental preview uses an immutable calibrated map'}, status_code=409)
         async with lock:
             try:
                 if process is None or process.returncode is not None:
@@ -92,6 +95,8 @@ def create_fisheye_router(ros_python):
 
     @router.patch('/api/head-immersive-config')
     async def update_immersive_scale(request: Request):
+        if os.environ.get('OPENFLEX_HAND_EYE_PREVIEW') == '1':
+            return JSONResponse({'error': 'Experimental preview settings are read-only'}, status_code=409)
         try:
             payload = await request.json()
         except ValueError:
