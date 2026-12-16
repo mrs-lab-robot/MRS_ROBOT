@@ -1,0 +1,572 @@
+"""整机控制页的导航卡片。
+
+提供地图选择、地点选择、启动/停止导航栈、提交/取消目标、打开 RViz 和状态刷新。
+语音与文字接口统一走导航服务的 Unix socket，不在 GUI 内直接调用 Nav2 action。
+"""
+
+from __future__ import annotations
+
+import http.client
+import json
+import os
+import re
+import shlex
+import socket
+import subprocess
+import uuid
+from pathlib import Path
+
+from PySide6.QtCore import QProcess, QTimer, Qt
+from PySide6.QtWidgets import (
+    QApplication,
+    QComboBox,
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QSizePolicy,
+    QVBoxLayout,
+)
+
+from ..ui_kit import StatusDot
+
+
+OPENFLEX_ROOT = Path(os.environ.get(
+    "MRS_OPENFLEX_ROOT", str(Path.home() / "openflex_all")))
+NAV_ROOT = Path(os.environ.get(
+    "MRS_NAV_ROOT", str(OPENFLEX_ROOT / "MRS_ROBOT_NAV")))
+NAV_MAP_ROOTS = [
+    Path(os.environ.get("MRS_NAV_MAPS_ROOT", str(NAV_ROOT / "maps"))),
+    OPENFLEX_ROOT / "openflex_maps",
+]
+NAV_SOCKET = os.environ.get(
+    "MRS_NAV_SOCKET", str(OPENFLEX_ROOT / ".runtime" / "nav-service.sock"))
+NAV_RVIZ_CONFIG = (
+    NAV_ROOT / "openflex_rtabmap_ws" / "install" / "openflex_rtabmap"
+    / "share" / "openflex_rtabmap" / "rviz" / "navigation.rviz"
+)
+
+
+class _UnixHTTPConnection(http.client.HTTPConnection):
+    def __init__(self, socket_path: str, timeout: float = 0.5):
+        super().__init__("localhost", timeout=timeout)
+        self._socket_path = socket_path
+
+    def connect(self) -> None:
+        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        sock.settimeout(self.timeout)
+        sock.connect(self._socket_path)
+        self.sock = sock
+
+
+def _nav_request(method: str, path: str, payload=None, timeout: float = 0.5):
+    connection = None
+    try:
+        connection = _UnixHTTPConnection(NAV_SOCKET, timeout)
+        body = None
+        headers = {}
+        if payload is not None:
+            body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+            headers["Content-Type"] = "application/json"
+        connection.request(method, path, body=body, headers=headers)
+        response = connection.getresponse()
+        raw = response.read()
+        try:
+            data = json.loads(raw.decode("utf-8")) if raw else {}
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            data = {"error": "invalid json"}
+        if not isinstance(data, dict):
+            data = {"data": data}
+        return response.status, data
+    except (OSError, http.client.HTTPException, ValueError) as exc:
+        return None, {"error": str(exc)}
+    finally:
+        if connection is not None:
+            try:
+                connection.close()
+            except Exception:  # noqa: BLE001
+                pass
+
+
+def _scan_maps():
+    results = []
+    seen = set()
+    for root in NAV_MAP_ROOTS:
+        if not root.is_dir():
+            continue
+        try:
+            children = sorted(root.iterdir(), key=lambda item: item.name)
+        except OSError:
+            continue
+        for child in children:
+            if not child.is_dir():
+                continue
+            map_id = child.name
+            if not re.fullmatch(r"[A-Za-z0-9_-]+", map_id) or "_aborted_" in map_id:
+                continue
+            if not ((child / "export" / f"{map_id}.yaml").is_file()
+                    or (child / f"{map_id}.yaml").is_file()):
+                continue
+            resolved_root = str(root.resolve())
+            key = (resolved_root, map_id)
+            if key in seen:
+                continue
+            seen.add(key)
+            results.append({
+                "map_id": map_id,
+                "maps_root": resolved_root,
+                "db": (child / f"{map_id}.db").is_file(),
+            })
+    return results
+
+
+def _read_places_yaml():
+    candidates = [
+        NAV_ROOT / "openflex_ws" / "src" / "openflex_integrated"
+        / "openflex_nav_service" / "config" / "places.yaml",
+        NAV_ROOT / "maps" / "map_cli_02" / "places.yaml",
+    ]
+    for path in candidates:
+        if not path.is_file():
+            continue
+        try:
+            import yaml  # 延迟导入，未安装 PyYAML 时仍可由导航服务提供地点
+            data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+        except Exception:  # noqa: BLE001
+            continue
+        raw = data.get("places") if isinstance(data, dict) else None
+        if not isinstance(raw, dict):
+            continue
+        places = []
+        for key, item in raw.items():
+            if not isinstance(item, dict):
+                continue
+            name = str(item.get("name") or key).strip()
+            if not name:
+                continue
+            places.append({
+                "key": str(key),
+                "name": name,
+                "aliases": item.get("aliases") or [],
+                "description": str(item.get("description") or ""),
+            })
+        if places:
+            return places
+    return []
+
+
+def _process_exists(pattern: str) -> bool:
+    try:
+        result = subprocess.run(
+            ["pgrep", "-f", pattern], capture_output=True, text=True, timeout=1)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return bool(result.stdout.strip())
+
+
+class NavigationCard(QFrame):
+    """整机控制页中的导航控制卡片。"""
+
+    def __init__(self, win):
+        super().__init__()
+        self.win = win
+        self.setObjectName("voiceCard")
+        self._stack_proc: QProcess | None = None
+        self._service_proc: QProcess | None = None
+        self._rviz_proc: QProcess | None = None
+        self._stopping = False
+        self._active_request: str | None = None
+        self._places_signature = None
+        self._build_ui()
+        self._refresh_maps()
+        self._refresh_places()
+        self._timer = QTimer(self)
+        self._timer.setInterval(1000)
+        self._timer.timeout.connect(self._refresh_status)
+        self._timer.start()
+        QTimer.singleShot(600, self._refresh_status)
+        app = QApplication.instance()
+        if app is not None:
+            app.aboutToQuit.connect(self.shutdown)
+
+    # ── UI ──────────────────────────────────────────────────────
+    def _build_ui(self):
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(18, 17, 18, 18)
+        layout.setSpacing(9)
+
+        kicker = QLabel("NAVIGATION")
+        kicker.setObjectName("kicker")
+        title = QLabel("导航")
+        title.setObjectName("cardTitle")
+        copy = QLabel("选择地图和地点；启动导航栈后可前往、取消目标或打开 RViz。")
+        copy.setObjectName("cardCopy")
+        copy.setWordWrap(True)
+        layout.addWidget(kicker)
+        layout.addWidget(title)
+        layout.addWidget(copy)
+
+        status_row = QHBoxLayout()
+        status_row.setSpacing(8)
+        self.dot_nav = StatusDot()
+        self.nav_status_label = QLabel("导航未启动")
+        self.nav_status_label.setObjectName("statusText")
+        status_row.addWidget(self.dot_nav)
+        status_row.addWidget(self.nav_status_label, 1)
+        layout.addLayout(status_row)
+
+        map_row = QHBoxLayout()
+        map_row.setSpacing(8)
+        map_label = QLabel("地图")
+        map_label.setObjectName("cardCopy")
+        map_label.setMinimumWidth(56)
+        self.nav_map_combo = QComboBox()
+        self.nav_map_combo.setMinimumWidth(140)
+        self.nav_map_combo.setToolTip("选择导航地图；缺少 .db 时定位可能失败")
+        self.btn_nav_rviz = self.win._button("打开 RViz", "secondary")
+        self.btn_nav_rviz.setToolTip("单独打开导航 RViz；导航栈启动时默认已带 RViz")
+        self.btn_nav_rviz.clicked.connect(self._on_open_rviz)
+        map_row.addWidget(map_label)
+        map_row.addWidget(self.nav_map_combo, 1)
+        map_row.addWidget(self.btn_nav_rviz)
+        layout.addLayout(map_row)
+
+        place_row = QHBoxLayout()
+        place_row.setSpacing(8)
+        place_label = QLabel("地点")
+        place_label.setObjectName("cardCopy")
+        place_label.setMinimumWidth(56)
+        self.nav_place_combo = QComboBox()
+        self.nav_place_combo.setMinimumWidth(140)
+        self.nav_place_combo.setToolTip("选择命名地点后点击“前往”")
+        self.btn_nav_go = self.win._button("前往", "primary")
+        self.btn_nav_go.clicked.connect(self._on_go)
+        self.btn_nav_go.setEnabled(False)
+        place_row.addWidget(place_label)
+        place_row.addWidget(self.nav_place_combo, 1)
+        place_row.addWidget(self.btn_nav_go)
+        layout.addLayout(place_row)
+
+        actions_row = QHBoxLayout()
+        actions_row.setSpacing(8)
+        self.btn_nav_start = self.win._button("启动导航", "primary")
+        self.btn_nav_start.clicked.connect(self._on_start)
+        self.btn_nav_stop = self.win._button("停止导航", "danger")
+        self.btn_nav_stop.setEnabled(False)
+        self.btn_nav_stop.clicked.connect(self._on_stop)
+        self.btn_nav_cancel = self.win._button("取消目标", "secondary")
+        self.btn_nav_cancel.setEnabled(False)
+        self.btn_nav_cancel.clicked.connect(self._on_cancel)
+        actions_row.addWidget(self.btn_nav_start)
+        actions_row.addWidget(self.btn_nav_stop)
+        actions_row.addWidget(self.btn_nav_cancel)
+        actions_row.addStretch(1)
+        layout.addLayout(actions_row)
+
+        self.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Maximum)
+
+    # ── 下拉数据 ────────────────────────────────────────────────
+    def _refresh_maps(self):
+        maps = _scan_maps()
+        current = self.nav_map_combo.currentData()
+        current_key = None
+        if isinstance(current, dict):
+            current_key = (current.get("map_id"), current.get("maps_root"))
+        self.nav_map_combo.blockSignals(True)
+        self.nav_map_combo.clear()
+        for item in maps:
+            label = item["map_id"]
+            if not item.get("db"):
+                label += "（缺数据库）"
+            self.nav_map_combo.addItem(label, item)
+        if maps:
+            if current_key:
+                for index in range(self.nav_map_combo.count()):
+                    data = self.nav_map_combo.itemData(index)
+                    if isinstance(data, dict) and (
+                            data.get("map_id"), data.get("maps_root")) == current_key:
+                        self.nav_map_combo.setCurrentIndex(index)
+                        break
+            else:
+                for index in range(self.nav_map_combo.count()):
+                    data = self.nav_map_combo.itemData(index)
+                    if isinstance(data, dict) and data.get("map_id") == "map_cli_02":
+                        self.nav_map_combo.setCurrentIndex(index)
+                        break
+        else:
+            self.nav_map_combo.addItem("未找到地图", None)
+        self.nav_map_combo.blockSignals(False)
+
+    def _refresh_places(self, places=None):
+        if places is None:
+            status, result = _nav_request("GET", "/places", timeout=0.3)
+            if status == 200 and isinstance(result, dict):
+                raw = result.get("places")
+                if isinstance(raw, list) and raw:
+                    places = raw
+        if not places:
+            places = _read_places_yaml()
+        cleaned = []
+        for item in places or []:
+            if not isinstance(item, dict):
+                continue
+            name = str(item.get("name") or item.get("key") or "").strip()
+            if not name:
+                continue
+            cleaned.append({
+                "key": str(item.get("key") or name),
+                "name": name,
+                "aliases": item.get("aliases") or [],
+                "description": str(item.get("description") or ""),
+            })
+        signature = tuple((place["key"], place["name"]) for place in cleaned)
+        if signature == self._places_signature:
+            return
+        self._places_signature = signature
+        current = self.nav_place_combo.currentData()
+        self.nav_place_combo.blockSignals(True)
+        self.nav_place_combo.clear()
+        for place in cleaned:
+            self.nav_place_combo.addItem(place["name"], place["name"])
+            if place.get("description"):
+                self.nav_place_combo.setItemData(
+                    self.nav_place_combo.count() - 1,
+                    place["description"], Qt.ToolTipRole)
+        if cleaned and current:
+            index = self.nav_place_combo.findData(current)
+            if index >= 0:
+                self.nav_place_combo.setCurrentIndex(index)
+        if not cleaned:
+            self.nav_place_combo.addItem("暂无地点", None)
+        self.nav_place_combo.blockSignals(False)
+
+    # ── 状态刷新 ────────────────────────────────────────────────
+    @staticmethod
+    def _proc_running(proc) -> bool:
+        return proc is not None and proc.state() != QProcess.NotRunning
+
+    def _set_status(self, state: str, text: str):
+        self.dot_nav.set_state(state)
+        self.nav_status_label.setText(text)
+
+    def _refresh_status(self):
+        status, state = _nav_request("GET", "/status", timeout=0.35)
+        stack_running = self._proc_running(self._stack_proc)
+        service_running = self._proc_running(self._service_proc) or status == 200
+        if status == 200 and isinstance(state, dict):
+            self._refresh_places(state.get("places"))
+            ready = bool(state.get("ready"))
+            phase = str(state.get("phase") or "idle")
+            place = state.get("place")
+            remaining = state.get("remaining_distance")
+            if not ready:
+                self._set_status("pending", "导航启动中（Nav2 未就绪）")
+            elif phase in ("accepted", "navigating"):
+                text = f"正在去{place}" if place else "正在导航"
+                try:
+                    if remaining is not None:
+                        text += f" · 剩余 {float(remaining):.1f} m"
+                except (TypeError, ValueError):
+                    pass
+                self._set_status("running", text)
+            elif phase == "cancelling":
+                self._set_status("pending", "正在取消导航")
+            elif phase == "completed":
+                self._set_status("running", f"已到达{place}" if place else "已到达")
+            elif phase == "failed":
+                self._set_status("error", "导航失败")
+            else:
+                self._set_status("running", "导航就绪")
+            active = state.get("active_request")
+            self._active_request = active if isinstance(active, str) else None
+            moving = phase in ("accepted", "navigating", "cancelling")
+            self.btn_nav_go.setEnabled(
+                ready and bool(self.nav_place_combo.currentData()) and not moving)
+            self.btn_nav_cancel.setEnabled(
+                ready and (bool(active) or moving))
+        else:
+            if stack_running or service_running:
+                self._set_status("pending", "导航启动中…")
+            else:
+                self._set_status("idle", "导航未启动")
+            self.btn_nav_go.setEnabled(False)
+            self.btn_nav_cancel.setEnabled(False)
+            self._active_request = None
+        running = stack_running or service_running
+        self.btn_nav_start.setEnabled(not running)
+        self.btn_nav_stop.setEnabled(running)
+        self.btn_nav_rviz.setEnabled(NAV_RVIZ_CONFIG.is_file())
+
+    # ── 进程管理 ────────────────────────────────────────────────
+    def _read_output(self, proc):
+        text = bytes(proc.readAllStandardOutput()).decode(errors="replace").rstrip()
+        if not text:
+            return
+        for line in text.splitlines():
+            self.win._append_log(line)
+
+    def _start_process(self, command: str, label: str):
+        proc = QProcess(self)
+        proc.setProcessChannelMode(QProcess.MergedChannels)
+        proc.setProcessEnvironment(self.win._ros_process_environment())
+        proc.readyReadStandardOutput.connect(lambda p=proc: self._read_output(p))
+        proc.finished.connect(
+            lambda code, _status, name=label: self._on_process_finished(name, code))
+        proc.start("setsid", ["--wait", "bash", "-c", command])
+        if not proc.waitForStarted(3000):
+            self.win._log_err(f"{label}启动失败")
+            proc.deleteLater()
+            return None
+        self.win._log_ok(f"{label}已启动（PID: {proc.processId()}）")
+        return proc
+
+    def _on_process_finished(self, label: str, code: int):
+        if label == "导航栈":
+            self._stack_proc = None
+        elif label == "导航服务":
+            self._service_proc = None
+        elif label == "RViz":
+            self._rviz_proc = None
+        if self._stopping:
+            self.win._log(f"{label}已停止")
+        elif code != 0:
+            self.win._log_err(f"{label}退出（code={code}）")
+        else:
+            self.win._log(f"{label}已退出")
+        if self._stopping and not any(
+                self._proc_running(proc)
+                for proc in (self._stack_proc, self._service_proc, self._rviz_proc)):
+            self._stopping = False
+        self._refresh_status()
+
+    def _on_start(self):
+        if self._proc_running(self._stack_proc) or self._proc_running(self._service_proc):
+            self.win._log("导航已在运行")
+            return
+        item = self.nav_map_combo.currentData()
+        if not isinstance(item, dict):
+            self.win._log_err("没有可用地图：请检查导航仓 maps 目录")
+            return
+        rtabmap_setup = NAV_ROOT / "openflex_rtabmap_ws" / "install" / "setup.bash"
+        service_script = NAV_ROOT / "scripts" / "start_nav.sh"
+        main_setup = OPENFLEX_ROOT / "openflex_ws" / "install" / "setup.bash"
+        if not rtabmap_setup.is_file():
+            self.win._log_err(
+                f"导航仓未构建：{rtabmap_setup} 不存在，请先运行 scripts/build.sh --all")
+            return
+        if not service_script.is_file():
+            self.win._log_err(f"导航服务脚本不存在：{service_script}")
+            return
+        map_id = str(item["map_id"])
+        maps_root = str(item["maps_root"])
+        db_path = Path(maps_root) / map_id / f"{map_id}.db"
+        if not db_path.is_file():
+            self.win._log(
+                f"提示：地图数据库不存在 {db_path}；定位可能失败，请确认地图目录完整")
+        stack_cmd = (
+            "set +u; "
+            "source /opt/ros/humble/setup.bash && "
+            f"source {shlex.quote(str(main_setup))} && "
+            f"source {shlex.quote(str(rtabmap_setup))} && "
+            "exec ros2 launch openflex_rtabmap navigation.launch.py "
+            f"map_id:={shlex.quote(map_id)} maps_root:={shlex.quote(maps_root)}"
+        )
+        service_cmd = f"set +u; exec bash {shlex.quote(str(service_script))}"
+        self._stopping = False
+        self._stack_proc = self._start_process(stack_cmd, "导航栈")
+        if self._stack_proc is None:
+            return
+        self._service_proc = self._start_process(service_cmd, "导航服务")
+        self.win._log(f"启动导航：地图 {map_id}（{maps_root}）")
+        self._set_status("pending", "导航启动中…")
+
+    def _on_stop(self):
+        procs = (
+            (self._stack_proc, "导航栈"),
+            (self._service_proc, "导航服务"),
+            (self._rviz_proc, "RViz"),
+        )
+        if not any(self._proc_running(proc) for proc, _ in procs):
+            self.win._log("导航未在运行")
+            self._refresh_status()
+            return
+        self._stopping = True
+        for proc, label in procs:
+            if self._proc_running(proc):
+                self.win._stop_process(
+                    proc, self.dot_nav, self.btn_nav_start, self.btn_nav_stop, label)
+        self.win._log("正在停止导航…")
+        self._set_status("pending", "正在停止导航…")
+
+    def _on_open_rviz(self):
+        if not NAV_RVIZ_CONFIG.is_file():
+            self.win._log_err(f"RViz 配置不存在：{NAV_RVIZ_CONFIG}")
+            return
+        if self._proc_running(self._rviz_proc) or _process_exists(
+                r"[r]viz2.*navigation\.rviz"):
+            self.win._log("RViz 已在运行")
+            return
+        rtabmap_setup = NAV_ROOT / "openflex_rtabmap_ws" / "install" / "setup.bash"
+        main_setup = OPENFLEX_ROOT / "openflex_ws" / "install" / "setup.bash"
+        command = (
+            "set +u; "
+            "source /opt/ros/humble/setup.bash && "
+            f"source {shlex.quote(str(main_setup))} && "
+            f"source {shlex.quote(str(rtabmap_setup))} && "
+            f"exec rviz2 -d {shlex.quote(str(NAV_RVIZ_CONFIG))}"
+        )
+        self._rviz_proc = self._start_process(command, "RViz")
+
+    def _on_go(self):
+        place = self.nav_place_combo.currentData()
+        if not place:
+            self.win._log_err("没有可前往的地点")
+            return
+        request_id = uuid.uuid4().hex
+        status, result = _nav_request(
+            "POST", "/goto",
+            {"request_id": request_id, "place": place}, timeout=1.2)
+        if status == 200 and isinstance(result, dict) and result.get("status") == "accepted":
+            self._active_request = result.get("request_id") or request_id
+            label = result.get("place") or place
+            self.win._log_ok(f"导航任务已提交：{label}")
+            self._refresh_status()
+            return
+        error = result.get("error") if isinstance(result, dict) else ""
+        if status is None:
+            self.win._log_err("导航服务未连接，无法提交导航")
+        elif error == "unknown_place":
+            self.win._log_err(f"地点不存在：{place}")
+        elif error == "not_ready":
+            self.win._log_err("定位或地图尚未就绪")
+        elif error == "busy":
+            self.win._log_err("已有导航任务在运行")
+        else:
+            self.win._log_err(f"导航请求失败：{result}")
+
+    def _on_cancel(self):
+        payload = {"request_id": self._active_request} if self._active_request else {}
+        status, result = _nav_request("POST", "/cancel", payload, timeout=1.2)
+        if status is None:
+            self.win._log_err("导航服务未连接，无法取消导航")
+        elif isinstance(result, dict) and result.get("status") in ("cancelling", "cancelled"):
+            self._active_request = None
+            self.win._log_ok("已请求取消导航")
+            self._refresh_status()
+        elif isinstance(result, dict) and result.get("status") == "not_running":
+            self._active_request = None
+            self.win._log("当前没有正在进行的导航")
+            self._refresh_status()
+        else:
+            self.win._log_err(f"取消导航失败：{result}")
+
+    def shutdown(self):
+        self._timer.stop()
+        self._stopping = True
+        for proc, label in (
+            (self._stack_proc, "导航栈"),
+            (self._service_proc, "导航服务"),
+            (self._rviz_proc, "RViz"),
+        ):
+            if self._proc_running(proc):
+                self.win._stop_process(
+                    proc, self.dot_nav, self.btn_nav_start, self.btn_nav_stop, label)

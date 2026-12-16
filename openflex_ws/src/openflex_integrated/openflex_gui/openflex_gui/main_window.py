@@ -4165,6 +4165,30 @@ class MainWindow(SceneArenaMixin, SensorMixin, MotorMixin, DataCollectionMixin, 
             self._refresh_battery_mode_button()
             QTimer.singleShot(300, lambda: self._start_battery_status_monitor(switching=True))
 
+    def _battery_node_running_externally(self) -> bool:
+        """检测其他流程启动的电池节点，避免两个进程抢同一个串口。"""
+        if self._process_running(self._proc_battery):
+            return False
+        try:
+            result = subprocess.run(
+                ['pgrep', '-f', '[j]d_battery_master_dual_node'],
+                capture_output=True, text=True, timeout=2,
+            )
+        except (OSError, subprocess.SubprocessError):
+            return False
+        return bool(result.stdout.strip())
+
+    def _append_battery_log(self, text: str):
+        """电池串口冲突时节点每 3 秒刷一行，做限流避免淹没运行诊断。"""
+        if not text:
+            return
+        if 'already owned by another battery process' in text:
+            now = time.monotonic()
+            if now - getattr(self, '_battery_busy_log_at', 0.0) < 30.0:
+                return
+            self._battery_busy_log_at = now
+        self._append_log(text)
+
     def _start_battery_status_monitor(self, *, switching: bool = False):
         """Launch the real robot's battery reader when none is publishing."""
         if os.environ.get('MRS_ROBOT_LOCAL_DEV') == '1':
@@ -4176,6 +4200,14 @@ class MainWindow(SceneArenaMixin, SensorMixin, MotorMixin, DataCollectionMixin, 
         if not (Path(_WORKSPACE_DIR) / 'install' / 'setup.bash').is_file():
             return
         if not switching and self._real_topic_has_publisher('/battery_state'):
+            return
+        if not switching and self._battery_node_running_externally():
+            now = time.monotonic()
+            if now - getattr(self, '_battery_external_notice_at', 0.0) > 60.0:
+                self._battery_external_notice_at = now
+                self._log(
+                    '检测到已有电池读取节点，复用其 /battery_state；'
+                    '若电量无数据，请重启整机控制或点击标题栏电池模式')
             return
         serial_port = self.settings.value(
             BATTERY_SERIAL_PORT_SETTING_KEY, '/dev/ttyACM0', type=str,
@@ -4190,10 +4222,12 @@ class MainWindow(SceneArenaMixin, SensorMixin, MotorMixin, DataCollectionMixin, 
         proc = QProcess(self)
         proc.setProcessEnvironment(self._ros_process_environment())
         proc.readyReadStandardOutput.connect(
-            lambda: self._append_log(bytes(proc.readAllStandardOutput()).decode(errors='replace'))
+            lambda: self._append_battery_log(
+                bytes(proc.readAllStandardOutput()).decode(errors='replace'))
         )
         proc.readyReadStandardError.connect(
-            lambda: self._append_log(bytes(proc.readAllStandardError()).decode(errors='replace'))
+            lambda: self._append_battery_log(
+                bytes(proc.readAllStandardError()).decode(errors='replace'))
         )
         proc.finished.connect(self._on_battery_finished)
         proc.finished.connect(lambda *_: self._on_battery_monitor_process_finished(proc))

@@ -6,9 +6,11 @@ import os
 import shlex
 from pathlib import Path
 
-from PySide6.QtCore import QProcess
+import subprocess
+
+from PySide6.QtCore import QProcess, QTimer
 from PySide6.QtNetwork import QLocalSocket
-from PySide6.QtWidgets import QComboBox
+from PySide6.QtWidgets import QComboBox, QLayout
 
 from ..constants import SENSOR_CAMERA_PROFILES, ARENA_CAPTURE_API_PORT
 from ..main_window import (
@@ -29,6 +31,8 @@ from ..main_window import (
     StatusDot,
 )
 
+from .navigation_card import NavigationCard
+
 
 # ── 语音控制：一键启动 / 停止 ──────────────────────────────────
 # 控制台可能从源码目录运行，也可能从 install/ 运行；不能再用 __file__
@@ -38,7 +42,9 @@ VOICE_ASSISTANT_SCRIPT = str(OPENFLEX_ROOT / "MRS_ROBOT_voice" / "start_voice.sh
 VOICE_CONTROL_SOCKET = str(OPENFLEX_ROOT / "MRS_ROBOT_voice" / ".runtime" / "voice-control.sock")
 
 # ── 动作示教录制 / 回放（统一走主仓 openflex_action_bridge）──
-MOTIONS_DIR = "/home/1024201092WYH/respeaker_fw/motions"
+MOTIONS_DIR = os.environ.get(
+    "MRS_MOTIONS_DIR", str(Path.home() / "respeaker_fw" / "motions")
+)
 MOTION_INDEX_FILE = os.path.join(MOTIONS_DIR, "index.json")
 MOTION_TMP_FILE = "/tmp/motion_rec_tmp.json"
 MOTION_ARM_JOINTS = 7
@@ -194,6 +200,9 @@ def build(self) -> QWidget:
     root = QVBoxLayout(page)
     root.setContentsMargins(28, 24, 28, 28)
     root.setSpacing(18)
+    # 让页面最小高度跟随内容，窗口变矮时由外层滚动区接管，
+    # 避免语音与动作卡片被直接裁掉。
+    root.setSizeConstraint(QLayout.SetMinimumSize)
 
     title = QLabel('整机控制')
     title.setObjectName('pageTitle')
@@ -362,8 +371,9 @@ def build(self) -> QWidget:
 
     workflow = QFrame()
     workflow.setObjectName('controlWorkflow')
-    # 整机控制流程卡片随左列一起收窄。
+    # 整机控制流程卡片随左列一起收窄；高度按内容展开，不随 splitter 拉伸。
     workflow.setMinimumWidth(360)
+    workflow.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Maximum)
     workflow_layout = QVBoxLayout(workflow)
     workflow_layout.setContentsMargins(0, 0, 0, 0)
     workflow_layout.setSpacing(0)
@@ -514,6 +524,7 @@ def build(self) -> QWidget:
     left_column_layout = QVBoxLayout(left_column)
     left_column_layout.setContentsMargins(0, 0, 0, 0)
     left_column_layout.setSpacing(12)
+    left_column_layout.setSizeConstraint(QLayout.SetMinimumSize)
     left_column_layout.addWidget(workflow)
     left_column_layout.addWidget(self.o6_hand_panel)
 
@@ -524,6 +535,7 @@ def build(self) -> QWidget:
     right_column_layout = QVBoxLayout(right_column)
     right_column_layout.setContentsMargins(0, 0, 0, 0)
     right_column_layout.setSpacing(0)
+    right_column_layout.setSizeConstraint(QLayout.SetMinimumSize)
 
     vr_card = QFrame()
     vr_card.setObjectName('vrCard')
@@ -594,32 +606,85 @@ def build(self) -> QWidget:
     vr_card.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Maximum)
     left_column_layout.addWidget(vr_card)
 
+    # ── 导航控制 ──────────────────────────────────────────────
+    self.navigation_card = NavigationCard(self)
+    left_column_layout.addWidget(self.navigation_card)
+
     # ── 语音控制 ──────────────────────────────────────────────
     self._proc_voice = None
     self._voice_standby = False
     self._voice_disabled = False
 
+    def _voice_socket_alive():
+        if not os.path.exists(VOICE_CONTROL_SOCKET):
+            return False
+        sock = QLocalSocket(self)
+        sock.connectToServer(VOICE_CONTROL_SOCKET)
+        alive = sock.waitForConnected(200)
+        sock.abort()
+        return alive
+
+    def _voice_process_running_externally():
+        try:
+            result = subprocess.run(
+                ['pgrep', '-f', '[m]rs_robot_voice.* run'],
+                capture_output=True, text=True, timeout=2,
+            )
+        except (OSError, subprocess.SubprocessError):
+            return False
+        return bool(result.stdout.strip())
+
     def _voice_control(command: str):
         sock = QLocalSocket(self)
         sock.connectToServer(VOICE_CONTROL_SOCKET)
         if not sock.waitForConnected(300):
-            self._log_err("语音会话控制未连接（语音可能未启动）")
-            return
+            if os.path.exists(VOICE_CONTROL_SOCKET):
+                self._log_err(
+                    "语音会话控制不可用：socket 存在但无法连接，"
+                    "通常是重复启动后残留的旧实例；请停止语音后重新启动")
+            else:
+                self._log_err("语音会话控制未连接（语音可能未启动）")
+            return False
         sock.write((json.dumps({"cmd": command}) + "\n").encode("utf-8"))
         sock.flush()
         sock.waitForBytesWritten(300)
         sock.disconnectFromServer()
         self._log(f"语音控制：{command}")
+        return True
+
+    def _set_voice_session_controls(enabled):
+        self.btn_voice_session.setEnabled(enabled)
+        self.btn_voice_enable.setEnabled(enabled)
 
     def _on_voice_session_toggle():
-        self._voice_standby = not self._voice_standby
-        _voice_control("standby" if self._voice_standby else "wake")
-        self.btn_voice_session.setText("唤醒" if self._voice_standby else "待机")
+        standby = not self._voice_standby
+        if not _voice_control("standby" if standby else "wake"):
+            return
+        self._voice_standby = standby
+        self.btn_voice_session.setText("唤醒" if standby else "待机")
 
     def _on_voice_enable_toggle():
-        self._voice_disabled = not self._voice_disabled
-        _voice_control("disable" if self._voice_disabled else "enable")
-        self.btn_voice_enable.setText("恢复" if self._voice_disabled else "暂停")
+        disabled = not self._voice_disabled
+        if not _voice_control("disable" if disabled else "enable"):
+            return
+        self._voice_disabled = disabled
+        self.btn_voice_enable.setText("恢复" if disabled else "暂停")
+
+    self._voice_socket_timer = QTimer(self)
+    self._voice_socket_timer.setInterval(1000)
+    self._voice_socket_attempts = 0
+
+    def _poll_voice_socket():
+        if _voice_socket_alive():
+            _set_voice_session_controls(True)
+            self._voice_socket_timer.stop()
+            return
+        self._voice_socket_attempts += 1
+        if self._voice_socket_attempts >= 30:
+            self._voice_socket_timer.stop()
+            self._log_err('语音控制 socket 30 秒内未就绪，请查看语音日志')
+
+    self._voice_socket_timer.timeout.connect(_poll_voice_socket)
 
     def _on_voice_start():
         if self._deployment_blocks_action('打开语音控制'):
@@ -634,20 +699,31 @@ def build(self) -> QWidget:
             self._log_err(f'语音助手脚本不存在：{VOICE_ASSISTANT_SCRIPT}')
             self.dot_voice.set_state('error')
             return
+        # 重复实例会在启动时 unlink 同一个 control socket，导致 GUI 的
+        # 待机/暂停按钮失效；这里先拒绝重复启动。
+        if _voice_socket_alive() or _voice_process_running_externally():
+            self._log_err(
+                '检测到语音进程已在运行；请先点击“停止”或在终端结束旧实例，'
+                '再启动新的语音控制')
+            return
         self._log('=' * 50)
         self._log('打开语音控制...')
         self._log('语音入口将按需启动 Ollama；音频路由由 start_voice.sh 读取 .env')
         cmd = f'bash {shlex.quote(VOICE_ASSISTANT_SCRIPT)}'
         self._proc_voice = self._launch_process(
             cmd, self.dot_voice, self.btn_voice_start, self.btn_voice_stop, '语音控制')
+        self._voice_socket_attempts = 0
+        self._voice_socket_timer.start()
 
     def _on_voice_stop():
         self._voice_stop_requested = True
         self._voice_standby = False
         self._voice_disabled = False
+        self._voice_socket_timer.stop()
         if hasattr(self, 'btn_voice_session'):
             self.btn_voice_session.setText('待机')
             self.btn_voice_enable.setText('暂停')
+            _set_voice_session_controls(False)
         self._stop_process(self._proc_voice, self.dot_voice,
                            self.btn_voice_start, self.btn_voice_stop, '语音控制')
 
@@ -686,9 +762,11 @@ def build(self) -> QWidget:
     self.btn_voice_session = self._button('待机', 'secondary')
     self.btn_voice_session.setToolTip('进入待机：停止当前会话，仍可用“天智”唤醒')
     self.btn_voice_session.clicked.connect(_on_voice_session_toggle)
+    self.btn_voice_session.setEnabled(False)
     self.btn_voice_enable = self._button('暂停', 'secondary')
     self.btn_voice_enable.setToolTip('暂停语音：不响应唤醒和停止词，但语音进程保持运行')
     self.btn_voice_enable.clicked.connect(_on_voice_enable_toggle)
+    self.btn_voice_enable.setEnabled(False)
     voice_actions = QHBoxLayout()
     voice_actions.addWidget(self.btn_voice_start)
     voice_actions.addWidget(self.btn_voice_stop)
@@ -759,13 +837,15 @@ def build(self) -> QWidget:
     self.btn_estop = self._button('紧急停止', 'danger')
 
     def _on_estop():
+        # 先停 GUI 自己启动的回放，再通知语音助手；语音未运行时也能生效。
+        _on_motion_play_stop()
         try:
             with open(ESTOP_FILE, 'w', encoding='utf-8') as f:
                 f.write('1')
         except OSError as exc:
             self._log_err(f'发送急停信号失败：{exc}')
             return
-        self._log_err('已发送紧急停止信号（语音助手会在 0.5 秒内刹停）')
+        self._log_err('已发送紧急停止：已停止回放并通知语音助手刹停')
 
     self.btn_estop.clicked.connect(_on_estop)
 
@@ -775,7 +855,7 @@ def build(self) -> QWidget:
     play_label.setObjectName('cardCopy')
     play_label.setMinimumWidth(56)
     self.motion_pick_combo = QComboBox()
-    self.motion_pick_combo.setMinimumWidth(90)
+    self.motion_pick_combo.setMinimumWidth(140)
     self.btn_motion_play = self._button('回放', 'primary')
     self.btn_motion_play_stop = self._button('停止回放', 'secondary')
     self.btn_motion_play_stop.setEnabled(False)
@@ -860,7 +940,7 @@ def build(self) -> QWidget:
             "--socket", MOTION_BRIDGE_SOCKET,
             "--name", key, "--speed", str(speed),
         ])
-        if not proc.waitForStarted(5000):
+        if not proc.waitForStarted(1500):
             self._log_err('回放进程启动失败（检查 ROS 环境与 openflex_action_bridge 是否已安装）')
             return
         self._motion_play_proc = proc
@@ -936,7 +1016,7 @@ def build(self) -> QWidget:
             self._log_err('录制器启动失败（检查 ROS 环境与 openflex_action_bridge 是否已安装）')
             return None
         self._motion_proc = proc
-        proc.waitForReadyRead(4000)   # 等 READY（订阅 /joint_states 就绪）
+        proc.waitForReadyRead(800)    # 短暂等待 READY，避免阻塞界面
         return proc
 
     def _on_motion_start():
@@ -981,11 +1061,11 @@ def build(self) -> QWidget:
     self.btn_control_layout.setToolButtonStyle(Qt.ToolButtonIconOnly)
     self.btn_control_layout.clicked.connect(self._toggle_control_layout)
 
+    # 普通整机启动/停止属于日常操作，始终可见；
+    # CAN、状态检查和单独的 VR 控件才收进“高级/手动控制”。
     manual_widgets = (
         self.can_step,
         self.status_step,
-        self.btn_bringup_start,
-        self.btn_bringup_stop,
         self.btn_vr_start,
         self.btn_vr_stop,
         self.btn_vr_web,
