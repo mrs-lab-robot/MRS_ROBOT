@@ -17,6 +17,7 @@ export function HeadDisplaySettings() {
 	const [ready, setReady] = useState(false);
 	const [busy, setBusy] = useState(false);
 	const [message, setMessage] = useState("");
+	const [calibration, setCalibration] = useState("");
 	const dirty = useRef(false);
 	const scaleInput = useRef<HTMLInputElement>(null);
 	const insertDecimalPoint = () => {
@@ -39,6 +40,13 @@ export function HeadDisplaySettings() {
 				const response = await fetch("/api/head-immersive-config", { cache: "no-store", signal: controller.signal });
 				if (!response.ok) return;
 				const config = await response.json();
+				const selected = config.calibration;
+				const loaded = getHeadImmersiveConfig().calibration;
+				setCalibration(selected ? `标定 ${selected.profile} · ${selected.method} · 静态比较，未验收。${
+					loaded?.profile !== selected.profile ? "方案已改变，请刷新页面。" :
+					loaded?.videoReady !== selected.videoReady ? "图传状态已改变，请刷新页面。" :
+					selected.videoReady ? "图传映射已匹配。" : "请启动或重启头部图传，并刷新页面。"}` :
+					loaded ? "已关闭标定，请重启头部图传并刷新页面。" : "默认显示：未加载标定方案。");
 				const value = config.imageScale ?? 1;
 				setImmersiveImageScale(value);
 				setScale(value);
@@ -75,6 +83,7 @@ export function HeadDisplaySettings() {
 	};
 	return <div className="border-t border-border/60 pt-4">
 		<Label>头部画面模式</Label>
+		{calibration && <p role="status" className="mt-2 text-xs leading-5 text-muted-foreground">{calibration}</p>}
 		<div className="mt-2 flex flex-wrap gap-2">
 			{([["immersive", "沉浸"], ["panel", "平面"]] as const).map(([value, label]) =>
 				<Button key={value} type="button" id={value === "immersive" ? "head-immersive" : undefined}

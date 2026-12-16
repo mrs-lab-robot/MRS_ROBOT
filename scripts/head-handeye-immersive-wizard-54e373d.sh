@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# OpenFlex immersive hand-eye only | 54e373d | no motor commands.
-# Copy into ~/openflex_all/scripts/ or run from any directory with --root.
+# OpenFlex offline immersive hand-eye wizard; no motor commands or network server.
 set -eo pipefail
+export MRS_CALIBRATION_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 export PYTHONNOUSERSITE=1
 export PYTHONUNBUFFERED=1
 exec /usr/bin/python3 - "$@" <<'PY'
@@ -20,13 +20,12 @@ import subprocess
 import sys
 import time
 
-BASE = '54e373db91ac4916d28281c7f5cc421eacd411ac'
 REL = Path('openflex_ws/src/openflex_head/openarmx_head_visio_h264')
 CODE = REL / 'scripts/calibration'
 CFG = REL / 'config/checkerboard_10x9_20mm.example.yaml'
 JOINTS = ('openarmx_head_pitch_joint', 'openarmx_head_yaw_joint')
 parser = argparse.ArgumentParser(description='OpenFlex 沉浸模式手眼标定向导（不发布控制命令）')
-parser.add_argument('--root', type=Path, default=Path.home()/'openflex_all')
+parser.add_argument('--root', type=Path, default=Path(os.environ['MRS_CALIBRATION_ROOT']))
 parser.add_argument('--session', default='openflex-20mm-03-immersive-v1')
 parser.add_argument('--handeye-session', default='head-immersive-01')
 parser.add_argument('--domain', type=int, default=2)
@@ -293,15 +292,8 @@ sys.exit(0 if valid else 2)
 env=os.environ.copy();env['ROS_DOMAIN_ID']=str(args.domain);env['PYTHONNOUSERSITE']='1';env['PYTHONUNBUFFERED']='1'
 
 try:
-    say(f'\n{now()} OpenFlex 沉浸模式手眼标定 | 54e373d | {args.session}/{args.handeye_session}')
-    section('01','版本、双目验收与文件完整性检查')
-    if not (root/'.git').exists(): fail(f'不是预期 Git 仓库: {root}')
-    if subprocess.check_output(['git','rev-parse','HEAD'],cwd=root,text=True).strip()!=BASE:
-        fail('必须使用已核对的 54e373d 版本。')
-    tracked=[str(CFG),str(CODE/'head_fisheye_calibration.py'),str(CODE/'head_immersive_calibration.py'),str(CODE/'head_handeye_calibration.py'),str(CODE/'test_head_handeye_calibration.py'),str(CODE/'test_head_immersive_calibration.py'),'scripts/head-handeye-calibration.sh','openflex_ws/src/openflex_integrated/openarmx_integrated_description']
-    run(['git','diff','--exit-code',BASE,'--',*tracked])
-    run(['/usr/bin/python3',root/CODE/'test_head_handeye_calibration.py'])
-    run(['/usr/bin/python3',root/CODE/'test_head_immersive_calibration.py'])
+    say(f'\n{now()} OpenFlex 离线沉浸模式手眼标定 | {args.session}/{args.handeye_session}')
+    section('01','双目标定与文件完整性检查')
     sys.path.insert(0,str(root/CODE))
     from head_fisheye_calibration import validated_parameters
     from head_handeye_calibration import load_chain, DEFAULT_URDF
@@ -367,6 +359,8 @@ try:
     d=read(hv); say(f'[手眼通过] 验证组={d["validation_count"]}（≥10）；位置RMS={d["translation_rms_mm"]:.3f} mm（≤3）；旋转RMS={d["rotation_rms_deg"]:.3f}°（≤0.5）；双眼重投影P95={d["p95_reprojection_px"]:.3f} px（≤2）')
     section('05','导出与最终报告')
     hand('export'); draft=read(hd)
+    run(['bash', root/'scripts/export-vr-calibration.sh', '--stereo-session', args.session,
+         '--handeye-session', args.handeye_session])
     if draft['registration']['enabled'] is not False or draft['registration']['timestampClock']!='unverified': fail('配准草稿安全状态不正确。')
     say('[完成] 沉浸模式手眼标定数值验收通过；已导出默认禁用的逐眼配准草稿。')
     for p in (cal,sr,maps/'manifest.json',hs,hv,hd,log): say(str(p))

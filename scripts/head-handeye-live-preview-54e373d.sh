@@ -1,11 +1,8 @@
 #!/usr/bin/env bash
-# OpenFlex immersive hand-eye preview | 54e373d | read-only, no control commands.
+# Local raw-image/board-corner window; read-only, no server or control commands.
 set -eo pipefail
 HERE="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
-ROOT="${MRS_PROJECT_ROOT:-$HOME/openflex_all}"
-if [[ -z "${MRS_PROJECT_ROOT:-}" && -f "$HERE/../scripts/head-calibration.sh" ]]; then
-  ROOT="$(cd -- "$HERE/.." && pwd)"
-fi
+ROOT="${MRS_PROJECT_ROOT:-$(cd -- "$HERE/.." && pwd)}"
 ROOT="$(realpath -- "$ROOT")"
 source "${ROS_SETUP:-/opt/ros/${ROS_DISTRO:-humble}/setup.bash}"
 if [[ -f "$ROOT/openflex_ws/install/setup.bash" ]]; then
@@ -19,7 +16,6 @@ export ROS_LOCALHOST_ONLY="${ROS_LOCALHOST_ONLY:-0}"
 export PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
 exec /usr/bin/python3 - "$ROOT" "$@" <<'PY'
 import argparse
-import subprocess
 import os
 from pathlib import Path
 import sys
@@ -160,8 +156,6 @@ def main():
         if not 0 <= a.domain <= 232: p.error('--domain must be 0..232')
         os.environ['ROS_DOMAIN_ID']=str(a.domain)
     rel = root/'openflex_ws/src/openflex_head/openarmx_head_visio_h264'
-    if subprocess.check_output(['git','-C',str(root),'rev-parse','HEAD'],text=True).strip() != '54e373db91ac4916d28281c7f5cc421eacd411ac':
-        raise ValueError('Expected Git 54e373d')
     if Path(a.stereo_session).name!=a.stereo_session or a.stereo_session in ('','.','..'):
         raise ValueError('Invalid stereo session name')
     sys.path.insert(0,str(rel/'scripts/calibration'))

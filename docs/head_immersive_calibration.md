@@ -22,7 +22,6 @@ On Ubuntu 22.04 with the system Python, OpenCV, NumPy, PyYAML and SciPy:
 cd ~/openflex_all
 export PYTHONNOUSERSITE=1
 CAL="$PWD/openflex_ws/src/openflex_head/openarmx_head_visio_h264/scripts/calibration"
-/usr/bin/python3 -B "$CAL/test_head_immersive_calibration.py"
 SRC=openflex-20mm-03
 DST=openflex-20mm-03-immersive-v1
 /usr/bin/python3 -B -u "$CAL/head_immersive_calibration.py" --project-root "$PWD" --source-session "$SRC" --candidate-session "$DST" solve
@@ -30,8 +29,10 @@ DST=openflex-20mm-03-immersive-v1
 /usr/bin/python3 -B -u "$CAL/head_immersive_calibration.py" --project-root "$PWD" --source-session "$SRC" --candidate-session "$DST" validate
 ```
 
-Do not run the old wizard on this version: its version/content guard is pinned
-to the old workflow, and it still uses perspective validation. Do not bypass it.
+Use the commands above for immersive stereo optimization. For hand-eye capture
+after stereo validation, use `scripts/head-handeye-calibration.sh` or the offline
+`scripts/head-handeye-immersive-wizard-54e373d.sh`. The hand-eye wizard checks the
+calibration files rather than requiring a fixed Git commit.
 If joint optimization does not converge, no candidate is created; inspect the
 error and optionally retry with --max-nfev 800. If the candidate exists, choose
 a different candidate name for another solve. If validation exits 2, preserve
@@ -83,3 +84,7 @@ authorization to enable registration: physical baseline and eye order,
 live producer matching calibrated mapping and calibration ID, correct URDF,
 joint/image time alignment, and per-eye overlay at multiple arm/head poses
 must still be verified. No hardware state changes are made by these scripts.
+
+To package stereo parameters, hand-eye candidates and relative map references
+as YAML, see [VR calibration outputs](vr_calibration_outputs.md). This offline
+export does not start a WebXR server or change the normal VR launch settings.

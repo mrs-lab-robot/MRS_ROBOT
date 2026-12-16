@@ -17,7 +17,8 @@ def main():
     set_parameters = node.create_client(SetParametersAtomically,
                                        '/vr_video_head/set_parameters_atomically')
     names = ['stream_layout', 'fisheye_projection', 'fisheye_fov_deg',
-             'fisheye_swap_eyes', 'fisheye_flip_y', 'fisheye_left', 'fisheye_right']
+             'fisheye_swap_eyes', 'fisheye_flip_y', 'fisheye_left', 'fisheye_right',
+             'calibration_id']
     eye_fields = ['centerX', 'centerY', 'radius', 'verticalScale']
     raw_input = False
 
@@ -33,7 +34,7 @@ def main():
     def read_state():
         nonlocal raw_input
         values = call(get, GetParameters.Request(names=names)).values
-        if len(values) != len(names) or any(v.type == ParameterType.PARAMETER_NOT_SET for v in values):
+        if len(values) != len(names) or any(v.type == ParameterType.PARAMETER_NOT_SET for v in values[:7]):
             raise RuntimeError('请重启更新后的头部图传程序')
         raw_input = values[0].string_value == 'side_by_side'
         if raw_input:
@@ -45,7 +46,8 @@ def main():
         return {'projection': values[1].string_value, 'fovDeg': values[2].double_value,
                 'swapEyes': values[3].bool_value, 'flipY': values[4].bool_value,
                 'left': dict(zip(eye_fields, values[5].double_array_value)),
-                'right': dict(zip(eye_fields, values[6].double_array_value))}
+                'right': dict(zip(eye_fields, values[6].double_array_value)),
+                'calibrationId': values[7].string_value}
 
     def request(settings):
         state = read_state()

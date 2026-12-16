@@ -37,6 +37,13 @@ TLS 证书和私钥需单独准备为 `.runtime/robot-cert.pem` 与
 `.runtime/robot-key.pem`，不纳入 Git。
 ROS_DOMAIN_ID 应与本体、桌面 GUI 一致，由部署环境设置。
 
+## 标定参数比较
+
+正常 WebXR 可加载本机导出的标定 YAML；在仓库根目录使用
+`bash scripts/select-vr-calibration.sh A` 选择方案。
+首次启用需重启头部图传并刷新头显页面；同一双目标定下切换 A～E 只需刷新页面。
+采集、导出和比较步骤见 [VR 标定文件交付](../docs/vr_calibration_outputs.md)。
+
 虚拟环境、node_modules、构建缓存、机器配置、证书、私钥、数据集、
 运行日志和临时备份副本不属于代码备份。本次整合保留原有运行逻辑；
 源码与当前部署网页的重新构建一致性需另外验证。

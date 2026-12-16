@@ -52,6 +52,14 @@ export function registeredModelWorld(position: Vector3, orientation: Quaternion,
 		.multiply(modelFromHead.clone().multiply(headFromEye).invert());
 }
 
+// Correction is calibration data in the nominal yaw link frame; URDF is unchanged.
+export function headAxisCorrection(yaw: number, tiltDeg: number, displacementMm: number): Matrix4 {
+	return new Matrix4().makeRotationZ(-yaw)
+		.multiply(new Matrix4().makeTranslation(0, displacementMm / 1000, 0))
+		.multiply(new Matrix4().makeRotationY(tiltDeg * Math.PI / 180))
+		.multiply(new Matrix4().makeRotationZ(yaw));
+}
+
 export function equirectangularUV(direction: Vector3, horizontalDeg: number, verticalDeg: number, eye: "left" | "right") {
 	if (direction.lengthSq() === 0 || horizontalDeg <= 0 || verticalDeg <= 0) return null;
 	const lambda = Math.atan2(direction.x, -direction.z);
@@ -60,9 +68,4 @@ export function equirectangularUV(direction: Vector3, horizontalDeg: number, ver
 	const v = phi / (verticalDeg * Math.PI / 180) + 0.5;
 	if (u < 0 || u > 1 || v < 0 || v > 1) return null;
 	return { u: u * 0.5 + (eye === "right" ? 0.5 : 0), v };
-}
-
-// Nominal yaw-link to corrected yaw-link, without changing the robot URDF.
-export function previewYawCorrection(yaw: number, tiltDeg: number, displacementMm: number): Matrix4 {
- return new Matrix4().makeRotationZ(-yaw).multiply(new Matrix4().makeTranslation(0, displacementMm / 1000, 0)).multiply(new Matrix4().makeRotationY(tiltDeg * Math.PI / 180)).multiply(new Matrix4().makeRotationZ(yaw));
 }

@@ -2,8 +2,16 @@ import defaults from "../../../config/head-display.json";
 import immersiveDefaults from "../../../config/head-immersive.json";
 
 export type HeadDisplayConfig = typeof defaults;
+export type HeadImmersiveConfig = Omit<typeof immersiveDefaults, "registration"> & {
+	registration: typeof immersiveDefaults.registration & {
+		mode?: "static-comparison";
+		axisTiltDeg?: number;
+		axisDisplacementMm?: number;
+	};
+	calibration?: { profile: string; method: string; mode: string; status: string; videoReady: boolean };
+};
 let config: HeadDisplayConfig = defaults;
-let immersiveConfig = immersiveDefaults;
+let immersiveConfig: HeadImmersiveConfig = immersiveDefaults;
 
 export const getHeadDisplayConfig = () => config;
 export const getHeadImmersiveConfig = () => immersiveConfig;

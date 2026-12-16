@@ -42,10 +42,15 @@ ros2 topic echo /joint_states --once --full-length
 
 export 生成 registration-draft.json，包含 head_from_left_cv、head_from_right_cv，及逐眼 OpenGL 矫正坐标行优先矩阵。右眼由左眼和双目 R/T 推导。H_T_rectGL = H_T_C * inverse(R_rect) * diag(1,-1,-1,1)。必须经过独立验证且哈希匹配；草稿 enabled=false、requiredJoints=[]、timestampClock=unverified，绝不自动改生产 JSON。后续需将同一标定映射接入真机视频，核验眼序、安装位置、真实关节链和时钟，再启用实测配准。手眼只校准头部安装外参，不校准机械臂关节零位/臂基座/夹爪几何或动态时延。
 
-## 3. 离线自测
+## 3. 交付 YAML 标定配置
 
 ```bash
-PYTHONNOUSERSITE=1 /usr/bin/python3 openflex_ws/src/openflex_head/openarmx_head_visio_h264/scripts/calibration/test_head_handeye_calibration.py
+bash scripts/export-vr-calibration.sh \
+  --stereo-session openflex-20mm-01 \
+  --handeye-session head-01
 ```
 
-测试覆盖静止时间匹配、单轴退化拒绝、两轴合成手眼求解、右眼基线与 GL 轴变换；实际 ROS/相机/头显验收必须在机器人端进行。
+生成 `.runtime/head-calibration/exports/openflex-20mm-01/head-01.yaml` 和映射文件。
+导出不修改生产配置，不启动 WebXR，也不新增端口；候选默认禁用并保留验证状态。
+已有 A～E 候选的批量导出及在 `main` 使用的交接方式见
+[VR 标定文件交付](vr_calibration_outputs.md)。

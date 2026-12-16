@@ -4,7 +4,6 @@ import asyncio
 from contextlib import asynccontextmanager
 import json
 import math
-import os
 from pathlib import Path
 
 from fastapi import APIRouter, Request
@@ -59,8 +58,6 @@ def create_fisheye_router(ros_python):
 
     async def request_settings(settings=None):
         nonlocal process
-        if os.environ.get('OPENFLEX_HAND_EYE_PREVIEW') == '1':
-            return JSONResponse({'error': 'Experimental preview uses an immutable calibrated map'}, status_code=409)
         async with lock:
             try:
                 if process is None or process.returncode is not None:
@@ -91,12 +88,17 @@ def create_fisheye_router(ros_python):
 
     @router.get('/api/head-immersive-config')
     async def head_immersive_config():
-        return JSONResponse(load_head_immersive_config(), headers={'Cache-Control': 'no-store'})
+        config = load_head_immersive_config()
+        if 'calibration' in config:
+            response = await request_settings()
+            producer = json.loads(response.body)
+            ready = producer.get('calibrationId') == config['registration']['videoCalibrationId']
+            config['calibration']['videoReady'] = ready
+            config['registration']['enabled'] = ready
+        return JSONResponse(config, headers={'Cache-Control': 'no-store'})
 
     @router.patch('/api/head-immersive-config')
     async def update_immersive_scale(request: Request):
-        if os.environ.get('OPENFLEX_HAND_EYE_PREVIEW') == '1':
-            return JSONResponse({'error': 'Experimental preview settings are read-only'}, status_code=409)
         try:
             payload = await request.json()
         except ValueError:
@@ -106,11 +108,12 @@ def create_fisheye_router(ros_python):
                 or isinstance(value, bool) or not isinstance(value, (int, float))
                 or not math.isfinite(value) or not 0.1 <= value <= 4):
             return JSONResponse({'error': '缩放须为 0.1～4 之间的数值'}, status_code=400)
-        config = load_head_immersive_config()
+        # Persist only the base display settings, never the selected calibration.
+        config = json.loads(IMMERSIVE_CONFIG_PATH.read_text(encoding='utf-8'))
         config['imageScale'] = float(value)
         temporary = IMMERSIVE_CONFIG_PATH.with_suffix('.json.tmp')
         temporary.write_text(json.dumps(config, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
         temporary.replace(IMMERSIVE_CONFIG_PATH)
-        return JSONResponse(config, headers={'Cache-Control': 'no-store'})
+        return await head_immersive_config()
 
     return router
