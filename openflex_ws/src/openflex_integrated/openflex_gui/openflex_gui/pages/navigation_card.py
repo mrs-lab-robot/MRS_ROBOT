@@ -253,14 +253,25 @@ class NavigationCard(QFrame):
         self.btn_nav_stop = self.win._button("停止导航", "danger")
         self.btn_nav_stop.setEnabled(False)
         self.btn_nav_stop.clicked.connect(self._on_stop)
+        actions_row.addWidget(self.btn_nav_start)
+        actions_row.addWidget(self.btn_nav_stop)
+        actions_row.addStretch(1)
+        layout.addLayout(actions_row)
+
+        actions_row2 = QHBoxLayout()
+        actions_row2.setSpacing(8)
+        self.btn_nav_relocalize = self.win._button("设为初始位姿", "secondary")
+        self.btn_nav_relocalize.setToolTip(
+            "把当前选中的地点作为 RTAB-Map 的初始位姿；只用于定位，不会修改地点坐标")
+        self.btn_nav_relocalize.setEnabled(False)
+        self.btn_nav_relocalize.clicked.connect(self._on_relocalize)
         self.btn_nav_cancel = self.win._button("取消目标", "secondary")
         self.btn_nav_cancel.setEnabled(False)
         self.btn_nav_cancel.clicked.connect(self._on_cancel)
-        actions_row.addWidget(self.btn_nav_start)
-        actions_row.addWidget(self.btn_nav_stop)
-        actions_row.addWidget(self.btn_nav_cancel)
-        actions_row.addStretch(1)
-        layout.addLayout(actions_row)
+        actions_row2.addWidget(self.btn_nav_relocalize)
+        actions_row2.addWidget(self.btn_nav_cancel)
+        actions_row2.addStretch(1)
+        layout.addLayout(actions_row2)
 
         self.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Maximum)
 
@@ -367,7 +378,11 @@ class NavigationCard(QFrame):
             place = state.get("place")
             remaining = state.get("remaining_distance")
             if not ready:
-                self._set_status("pending", "导航启动中（Nav2 未就绪）")
+                detail = str(state.get("detail") or "")
+                if "定位" in detail:
+                    self._set_status("pending", "导航启动中（等待定位）")
+                else:
+                    self._set_status("pending", "导航启动中（Nav2 未就绪）")
             elif phase in ("accepted", "navigating"):
                 text = f"正在去{place}" if place else "正在导航"
                 try:
@@ -391,6 +406,8 @@ class NavigationCard(QFrame):
                 ready and bool(self.nav_place_combo.currentData()) and not moving)
             self.btn_nav_cancel.setEnabled(
                 ready and (bool(active) or moving))
+            self.btn_nav_relocalize.setEnabled(
+                bool(self.nav_place_combo.currentData()) and not moving)
         else:
             if stack_running or service_running:
                 self._set_status("pending", "导航启动中…")
@@ -398,6 +415,7 @@ class NavigationCard(QFrame):
                 self._set_status("idle", "导航未启动")
             self.btn_nav_go.setEnabled(False)
             self.btn_nav_cancel.setEnabled(False)
+            self.btn_nav_relocalize.setEnabled(False)
             self._active_request = None
         running = stack_running or service_running
         self.btn_nav_start.setEnabled(not running)
@@ -524,6 +542,29 @@ class NavigationCard(QFrame):
         )
         self._rviz_proc = self._start_process(command, "RViz")
 
+    def _on_relocalize(self):
+        place = self.nav_place_combo.currentData()
+        if not place:
+            self.win._log_err("没有可选择的地点")
+            return
+        status, result = _nav_request(
+            "POST", "/relocalize", {"place": place}, timeout=1.5)
+        if status == 200 and isinstance(result, dict) and result.get("status") == "accepted":
+            self.win._log_ok(
+                f"已发送初始位姿：{result.get('place') or place}，等待定位确认")
+            self._set_status("pending", "等待 RTAB-Map 重定位…")
+            self._refresh_status()
+            return
+        error = result.get("error") if isinstance(result, dict) else ""
+        if status is None:
+            self.win._log_err("导航服务未连接，无法设置初始位姿")
+        elif error == "unknown_place":
+            self.win._log_err(f"地点不存在：{place}")
+        elif error == "busy":
+            self.win._log_err("已有导航任务在运行，请先取消导航")
+        else:
+            self.win._log_err(f"设置初始位姿失败：{result}")
+
     def _on_go(self):
         place = self.nav_place_combo.currentData()
         if not place:
@@ -545,7 +586,8 @@ class NavigationCard(QFrame):
         elif error == "unknown_place":
             self.win._log_err(f"地点不存在：{place}")
         elif error == "not_ready":
-            self.win._log_err("定位或地图尚未就绪")
+            self.win._log_err(
+                f"定位或地图尚未就绪：{result.get('detail', '')}")
         elif error == "busy":
             self.win._log_err("已有导航任务在运行")
         else:
