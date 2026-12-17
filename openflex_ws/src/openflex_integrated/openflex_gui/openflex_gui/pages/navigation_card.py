@@ -14,6 +14,7 @@ import re
 import shlex
 import socket
 import subprocess
+import time
 import uuid
 from pathlib import Path
 
@@ -195,6 +196,7 @@ class NavigationCard(QFrame):
         self._relocalize_place: str | None = None
         self._relocalize_target: dict | None = None
         self._relocalize_settled = False
+        self._relocalize_requested_at = 0.0
         self._voice_missing_logged = False
         self._tour_active = False
         self._tour_stops: list[str] = []
@@ -409,6 +411,7 @@ class NavigationCard(QFrame):
             self._relocalize_place = None
             self._relocalize_target = None
             self._relocalize_settled = False
+            self._relocalize_requested_at = 0.0
         self._update_relocalize_button()
 
     def _on_place_changed(self, _index):
@@ -490,6 +493,13 @@ class NavigationCard(QFrame):
                     changed = True
                 if changed:
                     self._set_relocalize_locked(False)
+                elif (self._relocalize_locked and not self._relocalize_settled
+                      and self._relocalize_requested_at
+                      and time.monotonic() - self._relocalize_requested_at > 20.0):
+                    self.win._log_err(
+                        f"初始定位 20 秒内未完成（当前定位状态：{loc_state or '未知'}），"
+                        "请检查雷达和导航日志后重试")
+                    self._set_relocalize_locked(False)
 
             place_available = bool(self.nav_place_combo.currentData())
             self.btn_nav_go.setEnabled(
@@ -507,6 +517,8 @@ class NavigationCard(QFrame):
             self.btn_nav_go.setEnabled(False)
             self.btn_nav_cancel.setEnabled(False)
             self._active_request = None
+            if self._relocalize_locked:
+                self._set_relocalize_locked(False)
             self._update_relocalize_button()
             self.btn_nav_tour.setEnabled(bool(self.nav_place_combo.currentData()))
         running = stack_running or service_running
@@ -650,6 +662,7 @@ class NavigationCard(QFrame):
             self._relocalize_target = target if isinstance(target, dict) else None
             self._relocalize_settled = False
             self._set_relocalize_locked(True)
+            self._relocalize_requested_at = time.monotonic()
             self.win._log_ok(
                 f"已发送初始位姿：{result.get('place') or place}，等待定位确认")
             self._set_status("pending", "等待 RTAB-Map 重定位…")
