@@ -287,11 +287,19 @@ class NavigationCard(QFrame):
                         self.nav_map_combo.setCurrentIndex(index)
                         break
             else:
+                preferred = None
                 for index in range(self.nav_map_combo.count()):
                     data = self.nav_map_combo.itemData(index)
-                    if isinstance(data, dict) and data.get("map_id") == "map_cli_02":
-                        self.nav_map_combo.setCurrentIndex(index)
-                        break
+                    if isinstance(data, dict) and data.get("db"):
+                        preferred = index
+                if preferred is None:
+                    for index in range(self.nav_map_combo.count()):
+                        data = self.nav_map_combo.itemData(index)
+                        if isinstance(data, dict) and data.get("map_id") == "map_cli_02":
+                            preferred = index
+                            break
+                if preferred is not None:
+                    self.nav_map_combo.setCurrentIndex(preferred)
         else:
             self.nav_map_combo.addItem("未找到地图", None)
         self.nav_map_combo.blockSignals(False)
