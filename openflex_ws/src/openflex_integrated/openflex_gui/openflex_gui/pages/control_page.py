@@ -4,11 +4,12 @@ from __future__ import annotations
 import json
 import os
 import shlex
+import time
 from pathlib import Path
 
 import subprocess
 
-from PySide6.QtCore import QProcess, QTimer
+from PySide6.QtCore import QCoreApplication, QProcess, QTimer
 from PySide6.QtNetwork import QLocalSocket
 from PySide6.QtWidgets import QComboBox, QLayout
 
@@ -59,6 +60,74 @@ MOTION_BRIDGE_SOCKET = os.environ.get(
     "MRS_ACTION_SOCKET",
     str(OPENFLEX_ROOT / ".runtime" / "head-actions" / "socket" / "bridge.sock"),
 )
+def _motion_bridge_alive(socket_path: str) -> bool:
+    """检查动作 bridge 的 Unix socket 是否能正常响应 /status。"""
+    if not os.path.exists(socket_path):
+        return False
+    sock = QLocalSocket()
+    sock.connectToServer(socket_path)
+    if not sock.waitForConnected(250):
+        sock.abort()
+        return False
+    try:
+        sock.write(b"GET /status HTTP/1.0\r\nHost: localhost\r\n\r\n")
+        sock.flush()
+        if not sock.waitForReadyRead(500):
+            return False
+        data = bytes(sock.readAll())
+        first_line = data.split(b"\r\n", 1)[0]
+        return b"200" in first_line and b'"status"' in data
+    except Exception:  # noqa: BLE001
+        return False
+    finally:
+        sock.disconnectFromServer()
+
+
+def ensure_action_bridge(win) -> bool:
+    """回放前确保主仓动作 bridge 已启动；首次点击时自动拉起。"""
+    if _motion_bridge_alive(MOTION_BRIDGE_SOCKET):
+        return True
+    proc = getattr(win, '_motion_bridge_proc', None)
+    if proc is None or proc.state() == QProcess.NotRunning:
+        main_setup = OPENFLEX_ROOT / 'openflex_ws' / 'install' / 'setup.bash'
+        socket_dir = os.path.dirname(MOTION_BRIDGE_SOCKET)
+        command = (
+            'set +u; '
+            f'mkdir -p {shlex.quote(socket_dir)} && '
+            f'chmod 700 {shlex.quote(socket_dir)} 2>/dev/null || true; '
+            'source /opt/ros/humble/setup.bash && '
+            f'source {shlex.quote(str(main_setup))} && '
+            'exec ros2 run openflex_action_bridge action_bridge --ros-args '
+            f'-p socket_path:={shlex.quote(MOTION_BRIDGE_SOCKET)}'
+        )
+        proc = QProcess(win)
+        proc.setProcessChannelMode(QProcess.MergedChannels)
+        proc.setProcessEnvironment(win._ros_process_environment())
+        proc.readyReadStandardOutput.connect(
+            lambda p=proc: win._append_log(
+                bytes(p.readAllStandardOutput()).decode(errors='replace')))
+        proc.finished.connect(
+            lambda code, status: win._log_err(f'动作 bridge 退出（code={code}）')
+            if code != 0 else win._log('动作 bridge 已退出'))
+        proc.start('setsid', ['--wait', 'bash', '-c', command])
+        if not proc.waitForStarted(3000):
+            win._log_err('动作 bridge 启动失败（检查 openflex_action_bridge 是否已安装）')
+            proc.deleteLater()
+            return False
+        win._motion_bridge_proc = proc
+        win._log('动作 bridge 启动中...')
+    deadline = time.monotonic() + 6.0
+    while time.monotonic() < deadline:
+        if _motion_bridge_alive(MOTION_BRIDGE_SOCKET):
+            win._log_ok('动作 bridge 已就绪')
+            return True
+        QCoreApplication.processEvents()
+        time.sleep(0.1)
+    win._log_err(
+        f'动作 bridge 未就绪：{MOTION_BRIDGE_SOCKET}；请检查主仓动作包和整机控制')
+    return False
+
+
 def _motion_safe_key(name):
     """把动作名转成安全文件名。"""
     keep = []
@@ -917,9 +986,9 @@ def build(self) -> QWidget:
         if proc is not None and proc.state() != QProcess.NotRunning:
             self._log('上一个回放还没结束')
             return
-        if not os.path.exists(MOTION_BRIDGE_SOCKET):
-            self._log_err(f'动作服务 socket 不存在：{MOTION_BRIDGE_SOCKET}；请先启动主仓动作 bridge')
-            return
+        if not _motion_bridge_alive(MOTION_BRIDGE_SOCKET):
+            if not ensure_action_bridge(self):
+                return
         speed = self.motion_speed_combo.currentData() or 1.0
         proc = QProcess(self)
         proc.setProcessChannelMode(QProcess.MergedChannels)

@@ -1,13 +1,14 @@
 """整机控制页的导航卡片。
 
-提供地图选择、地点选择、启动/停止导航栈、提交/取消目标、打开 RViz 和状态刷新。
-语音与文字接口统一走导航服务的 Unix socket，不在 GUI 内直接调用 Nav2 action。
+提供地图选择、地点选择、启动/停止导航栈、提交/取消目标、打开 RViz、
+初始定位和多站点导览。语音与文字接口统一走导航服务的 Unix socket。
 """
 
 from __future__ import annotations
 
 import http.client
 import json
+import math
 import os
 import re
 import shlex
@@ -17,6 +18,7 @@ import uuid
 from pathlib import Path
 
 from PySide6.QtCore import QProcess, QTimer, Qt
+from PySide6.QtNetwork import QLocalSocket
 from PySide6.QtWidgets import (
     QApplication,
     QComboBox,
@@ -40,10 +42,20 @@ NAV_MAP_ROOTS = [
 ]
 NAV_SOCKET = os.environ.get(
     "MRS_NAV_SOCKET", str(OPENFLEX_ROOT / ".runtime" / "nav-service.sock"))
+VOICE_CONTROL_SOCKET = str(
+    OPENFLEX_ROOT / "MRS_ROBOT_voice" / ".runtime" / "voice-control.sock")
 NAV_RVIZ_CONFIG = (
     NAV_ROOT / "openflex_rtabmap_ws" / "install" / "openflex_rtabmap"
     / "share" / "openflex_rtabmap" / "rviz" / "navigation.rviz"
 )
+
+TOUR_ORDER = ["门口", "工作台", "工位", "起点"]
+TOUR_WELCOME = (
+    "欢迎参观 MRS 实验室，我是天智。接下来我会带大家依次参观门口、"
+    "工作台和师兄工位，最后回到起点。"
+)
+TOUR_END = "导览到此结束，感谢参观 MRS 实验室。"
+TOUR_STOPPED = "导览已停止。"
 
 
 class _UnixHTTPConnection(http.client.HTTPConnection):
@@ -123,6 +135,7 @@ def _read_places_yaml():
     candidates = [
         NAV_ROOT / "openflex_ws" / "src" / "openflex_integrated"
         / "openflex_nav_service" / "config" / "places.yaml",
+        NAV_ROOT / "maps" / "map_cli_03" / "places.yaml",
         NAV_ROOT / "maps" / "map_cli_02" / "places.yaml",
     ]
     for path in candidates:
@@ -148,6 +161,7 @@ def _read_places_yaml():
                 "name": name,
                 "aliases": item.get("aliases") or [],
                 "description": str(item.get("description") or ""),
+                "guide_text": str(item.get("guide_text") or ""),
             })
         if places:
             return places
@@ -176,6 +190,17 @@ class NavigationCard(QFrame):
         self._stopping = False
         self._active_request: str | None = None
         self._places_signature = None
+        self._places_map: dict[str, dict] = {}
+        self._relocalize_locked = False
+        self._relocalize_place: str | None = None
+        self._relocalize_target: dict | None = None
+        self._relocalize_settled = False
+        self._voice_missing_logged = False
+        self._tour_active = False
+        self._tour_stops: list[str] = []
+        self._tour_index = 0
+        self._tour_request_id: str | None = None
+        self._tour_waiting = False
         self._build_ui()
         self._refresh_maps()
         self._refresh_places()
@@ -198,7 +223,8 @@ class NavigationCard(QFrame):
         kicker.setObjectName("kicker")
         title = QLabel("导航")
         title.setObjectName("cardTitle")
-        copy = QLabel("选择地图和地点；启动导航栈后可前往、取消目标或打开 RViz。")
+        copy = QLabel(
+            "选择地图和地点；启动导航后可前往、取消目标、设为初始定位或开始导览。")
         copy.setObjectName("cardCopy")
         copy.setWordWrap(True)
         layout.addWidget(kicker)
@@ -238,6 +264,7 @@ class NavigationCard(QFrame):
         self.nav_place_combo = QComboBox()
         self.nav_place_combo.setMinimumWidth(140)
         self.nav_place_combo.setToolTip("选择命名地点后点击“前往”")
+        self.nav_place_combo.currentIndexChanged.connect(self._on_place_changed)
         self.btn_nav_go = self.win._button("前往", "primary")
         self.btn_nav_go.clicked.connect(self._on_go)
         self.btn_nav_go.setEnabled(False)
@@ -246,6 +273,7 @@ class NavigationCard(QFrame):
         place_row.addWidget(self.btn_nav_go)
         layout.addLayout(place_row)
 
+        # 四个操作按钮放在同一排。
         actions_row = QHBoxLayout()
         actions_row.setSpacing(8)
         self.btn_nav_start = self.win._button("启动导航", "primary")
@@ -253,25 +281,30 @@ class NavigationCard(QFrame):
         self.btn_nav_stop = self.win._button("停止导航", "danger")
         self.btn_nav_stop.setEnabled(False)
         self.btn_nav_stop.clicked.connect(self._on_stop)
-        actions_row.addWidget(self.btn_nav_start)
-        actions_row.addWidget(self.btn_nav_stop)
-        actions_row.addStretch(1)
-        layout.addLayout(actions_row)
-
-        actions_row2 = QHBoxLayout()
-        actions_row2.setSpacing(8)
-        self.btn_nav_relocalize = self.win._button("设为初始位姿", "secondary")
+        self.btn_nav_relocalize = self.win._button("设为初始定位", "primary")
         self.btn_nav_relocalize.setToolTip(
             "把当前选中的地点作为 RTAB-Map 的初始位姿；只用于定位，不会修改地点坐标")
-        self.btn_nav_relocalize.setEnabled(False)
         self.btn_nav_relocalize.clicked.connect(self._on_relocalize)
         self.btn_nav_cancel = self.win._button("取消目标", "secondary")
         self.btn_nav_cancel.setEnabled(False)
         self.btn_nav_cancel.clicked.connect(self._on_cancel)
-        actions_row2.addWidget(self.btn_nav_relocalize)
-        actions_row2.addWidget(self.btn_nav_cancel)
-        actions_row2.addStretch(1)
-        layout.addLayout(actions_row2)
+        actions_row.addWidget(self.btn_nav_start)
+        actions_row.addWidget(self.btn_nav_stop)
+        actions_row.addWidget(self.btn_nav_relocalize)
+        actions_row.addWidget(self.btn_nav_cancel)
+        actions_row.addStretch(1)
+        layout.addLayout(actions_row)
+
+        tour_row = QHBoxLayout()
+        tour_row.setSpacing(8)
+        self.btn_nav_tour = self.win._button("开始导览", "primary")
+        self.btn_nav_tour.setToolTip(
+            "依次前往门口、工作台、工位并返回起点，到达后语音讲解")
+        self.btn_nav_tour.clicked.connect(self._on_tour_toggle)
+        self.btn_nav_tour.setEnabled(False)
+        tour_row.addWidget(self.btn_nav_tour)
+        tour_row.addStretch(1)
+        layout.addLayout(tour_row)
 
         self.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Maximum)
 
@@ -306,7 +339,7 @@ class NavigationCard(QFrame):
                 if preferred is None:
                     for index in range(self.nav_map_combo.count()):
                         data = self.nav_map_combo.itemData(index)
-                        if isinstance(data, dict) and data.get("map_id") == "map_cli_02":
+                        if isinstance(data, dict) and data.get("map_id") == "map_cli_03":
                             preferred = index
                             break
                 if preferred is not None:
@@ -336,20 +369,24 @@ class NavigationCard(QFrame):
                 "name": name,
                 "aliases": item.get("aliases") or [],
                 "description": str(item.get("description") or ""),
+                "guide_text": str(item.get("guide_text") or ""),
             })
-        signature = tuple((place["key"], place["name"]) for place in cleaned)
+        signature = tuple(
+            (place["key"], place["name"], place["guide_text"])
+            for place in cleaned)
         if signature == self._places_signature:
             return
         self._places_signature = signature
+        self._places_map = {place["name"]: place for place in cleaned}
         current = self.nav_place_combo.currentData()
         self.nav_place_combo.blockSignals(True)
         self.nav_place_combo.clear()
         for place in cleaned:
             self.nav_place_combo.addItem(place["name"], place["name"])
-            if place.get("description"):
+            tip = place.get("description") or place.get("guide_text")
+            if tip:
                 self.nav_place_combo.setItemData(
-                    self.nav_place_combo.count() - 1,
-                    place["description"], Qt.ToolTipRole)
+                    self.nav_place_combo.count() - 1, tip, Qt.ToolTipRole)
         if cleaned and current:
             index = self.nav_place_combo.findData(current)
             if index >= 0:
@@ -357,6 +394,26 @@ class NavigationCard(QFrame):
         if not cleaned:
             self.nav_place_combo.addItem("暂无地点", None)
         self.nav_place_combo.blockSignals(False)
+        self.btn_nav_tour.setEnabled(bool(cleaned))
+        self._update_relocalize_button()
+
+    # ── 初始定位按钮状态 ────────────────────────────────────────
+    def _update_relocalize_button(self):
+        place_available = bool(self.nav_place_combo.currentData())
+        self.btn_nav_relocalize.setEnabled(
+            place_available and not self._relocalize_locked)
+
+    def _set_relocalize_locked(self, locked: bool):
+        self._relocalize_locked = bool(locked)
+        if not locked:
+            self._relocalize_place = None
+            self._relocalize_target = None
+            self._relocalize_settled = False
+        self._update_relocalize_button()
+
+    def _on_place_changed(self, _index):
+        if self._relocalize_locked and self._relocalize_place != self.nav_place_combo.currentData():
+            self._set_relocalize_locked(False)
 
     # ── 状态刷新 ────────────────────────────────────────────────
     @staticmethod
@@ -377,6 +434,7 @@ class NavigationCard(QFrame):
             phase = str(state.get("phase") or "idle")
             place = state.get("place")
             remaining = state.get("remaining_distance")
+            loc_state = str(state.get("localization_state") or "")
             if not ready:
                 detail = str(state.get("detail") or "")
                 if "定位" in detail:
@@ -399,15 +457,48 @@ class NavigationCard(QFrame):
                 self._set_status("error", "导航失败")
             else:
                 self._set_status("running", "导航就绪")
+
             active = state.get("active_request")
             self._active_request = active if isinstance(active, str) else None
             moving = phase in ("accepted", "navigating", "cancelling")
+
+            # 初始定位：定位稳定后一旦位置变化或定位丢失，重新变回可点击。
+            if self._relocalize_locked:
+                if loc_state in ("global", "tracking", "odom_tracking"):
+                    self._relocalize_settled = True
+                changed = False
+                if (self._relocalize_place
+                        and self.nav_place_combo.currentData() != self._relocalize_place):
+                    changed = True
+                pose = state.get("robot_pose")
+                target = self._relocalize_target
+                if (self._relocalize_settled
+                        and isinstance(pose, dict) and isinstance(target, dict)):
+                    try:
+                        distance = math.hypot(
+                            float(pose["x"]) - float(target["x"]),
+                            float(pose["y"]) - float(target["y"]))
+                        yaw_delta = abs(math.atan2(
+                            math.sin(float(pose["yaw"]) - float(target["yaw"])),
+                            math.cos(float(pose["yaw"]) - float(target["yaw"]))))
+                        if distance > 0.5 or yaw_delta > 0.5:
+                            changed = True
+                    except (KeyError, TypeError, ValueError):
+                        pass
+                if self._relocalize_settled and loc_state in (
+                        "lost", "searching", "uninitialized"):
+                    changed = True
+                if changed:
+                    self._set_relocalize_locked(False)
+
+            place_available = bool(self.nav_place_combo.currentData())
             self.btn_nav_go.setEnabled(
-                ready and bool(self.nav_place_combo.currentData()) and not moving)
+                ready and place_available and not moving and not self._tour_active)
             self.btn_nav_cancel.setEnabled(
-                ready and (bool(active) or moving))
-            self.btn_nav_relocalize.setEnabled(
-                bool(self.nav_place_combo.currentData()) and not moving)
+                ready and (bool(active) or moving or self._tour_active))
+            self._update_relocalize_button()
+            self.btn_nav_tour.setEnabled(place_available)
+            self._handle_tour_status(state)
         else:
             if stack_running or service_running:
                 self._set_status("pending", "导航启动中…")
@@ -415,8 +506,9 @@ class NavigationCard(QFrame):
                 self._set_status("idle", "导航未启动")
             self.btn_nav_go.setEnabled(False)
             self.btn_nav_cancel.setEnabled(False)
-            self.btn_nav_relocalize.setEnabled(False)
             self._active_request = None
+            self._update_relocalize_button()
+            self.btn_nav_tour.setEnabled(bool(self.nav_place_combo.currentData()))
         running = stack_running or service_running
         self.btn_nav_start.setEnabled(not running)
         self.btn_nav_stop.setEnabled(running)
@@ -506,6 +598,8 @@ class NavigationCard(QFrame):
         self._set_status("pending", "导航启动中…")
 
     def _on_stop(self):
+        if self._tour_active:
+            self._stop_tour(announce=False, cancel=False)
         procs = (
             (self._stack_proc, "导航栈"),
             (self._service_proc, "导航服务"),
@@ -542,6 +636,7 @@ class NavigationCard(QFrame):
         )
         self._rviz_proc = self._start_process(command, "RViz")
 
+    # ── 初始定位 ────────────────────────────────────────────────
     def _on_relocalize(self):
         place = self.nav_place_combo.currentData()
         if not place:
@@ -550,6 +645,11 @@ class NavigationCard(QFrame):
         status, result = _nav_request(
             "POST", "/relocalize", {"place": place}, timeout=1.5)
         if status == 200 and isinstance(result, dict) and result.get("status") == "accepted":
+            self._relocalize_place = place
+            target = result.get("target")
+            self._relocalize_target = target if isinstance(target, dict) else None
+            self._relocalize_settled = False
+            self._set_relocalize_locked(True)
             self.win._log_ok(
                 f"已发送初始位姿：{result.get('place') or place}，等待定位确认")
             self._set_status("pending", "等待 RTAB-Map 重定位…")
@@ -557,15 +657,19 @@ class NavigationCard(QFrame):
             return
         error = result.get("error") if isinstance(result, dict) else ""
         if status is None:
-            self.win._log_err("导航服务未连接，无法设置初始位姿")
+            self.win._log_err("导航服务未连接，请先启动导航")
         elif error == "unknown_place":
             self.win._log_err(f"地点不存在：{place}")
         elif error == "busy":
             self.win._log_err("已有导航任务在运行，请先取消导航")
         else:
-            self.win._log_err(f"设置初始位姿失败：{result}")
+            self.win._log_err(f"设置初始定位失败：{result}")
 
+    # ── 导航 / 取消 ─────────────────────────────────────────────
     def _on_go(self):
+        if self._tour_active:
+            self.win._log("导览进行中，请先停止导览")
+            return
         place = self.nav_place_combo.currentData()
         if not place:
             self.win._log_err("没有可前往的地点")
@@ -594,6 +698,9 @@ class NavigationCard(QFrame):
             self.win._log_err(f"导航请求失败：{result}")
 
     def _on_cancel(self):
+        if self._tour_active:
+            self._stop_tour(announce=True, cancel=True)
+            return
         payload = {"request_id": self._active_request} if self._active_request else {}
         status, result = _nav_request("POST", "/cancel", payload, timeout=1.2)
         if status is None:
@@ -608,6 +715,146 @@ class NavigationCard(QFrame):
             self._refresh_status()
         else:
             self.win._log_err(f"取消导航失败：{result}")
+
+    # ── 多站点导览 ──────────────────────────────────────────────
+    def _speak(self, text: str):
+        text = str(text).strip()
+        if not text:
+            return
+        self.win._log(f"导览讲解：{text}")
+        sock = QLocalSocket(self)
+        sock.connectToServer(VOICE_CONTROL_SOCKET)
+        if not sock.waitForConnected(250):
+            sock.abort()
+            if not self._voice_missing_logged:
+                self.win._log("提示：语音未启动，导览仅记录讲解文字")
+                self._voice_missing_logged = True
+            return
+        self._voice_missing_logged = False
+        payload = json.dumps({"cmd": "speak", "text": text}, ensure_ascii=False) + "\n"
+        sock.write(payload.encode("utf-8"))
+        sock.flush()
+        sock.waitForBytesWritten(300)
+        sock.disconnectFromServer()
+
+    def _guide_for(self, place: str) -> str:
+        data = self._places_map.get(place) or {}
+        return str(data.get("guide_text") or data.get("description")
+                   or f"这里是{place}。").strip()
+
+    def _on_tour_toggle(self):
+        if self._tour_active:
+            self._stop_tour(announce=True, cancel=True)
+            return
+        status, state = _nav_request("GET", "/status", timeout=0.35)
+        if status != 200 or not isinstance(state, dict):
+            self.win._log_err("导航服务未连接，请先启动导航")
+            return
+        if not state.get("ready"):
+            self.win._log_err("请先等待导航定位就绪，再开始导览")
+            return
+        phase = str(state.get("phase") or "idle")
+        if phase in ("accepted", "navigating", "cancelling"):
+            self.win._log_err("当前有导航任务，请先等待完成或取消")
+            return
+        stops = [name for name in TOUR_ORDER if name in self._places_map]
+        if not stops:
+            stops = list(self._places_map.keys())
+        if not stops:
+            self.win._log_err("没有可用于导览的地点")
+            return
+        self._tour_active = True
+        self._tour_stops = stops
+        self._tour_index = 0
+        self._tour_request_id = None
+        self._tour_waiting = False
+        self.btn_nav_tour.setText("停止导览")
+        self.win._log_ok("开始多站点导览：" + " → ".join(stops))
+        self._speak(TOUR_WELCOME)
+        QTimer.singleShot(1500, lambda: self._start_tour_stop(0))
+
+    def _start_tour_stop(self, index: int):
+        if not self._tour_active:
+            return
+        if index >= len(self._tour_stops):
+            self._finish_tour(success=True)
+            return
+        place = self._tour_stops[index]
+        request_id = uuid.uuid4().hex
+        status, result = _nav_request(
+            "POST", "/goto",
+            {"request_id": request_id, "place": place}, timeout=1.2)
+        if status == 200 and isinstance(result, dict) and result.get("status") == "accepted":
+            self._tour_index = index
+            self._tour_request_id = result.get("request_id") or request_id
+            self._tour_waiting = True
+            self.win._log(
+                f"导览第 {index + 1}/{len(self._tour_stops)} 站：前往{place}")
+            self._refresh_status()
+            return
+        detail = result.get("detail") if isinstance(result, dict) else str(result)
+        self.win._log_err(f"导览无法前往{place}：{detail}")
+        self._finish_tour(success=False)
+
+    def _handle_tour_status(self, state: dict):
+        if not self._tour_active or not self._tour_waiting:
+            return
+        active = state.get("active_request")
+        phase = str(state.get("phase") or "idle")
+        if active == self._tour_request_id:
+            if phase == "completed":
+                self._tour_waiting = False
+                place = self._tour_stops[self._tour_index]
+                self.win._log_ok(f"导览到达：{place}")
+                self._speak(self._guide_for(place))
+                QTimer.singleShot(2500, self._advance_tour)
+            elif phase == "failed":
+                self._tour_waiting = False
+                place = self._tour_stops[self._tour_index]
+                self.win._log_err(f"导览站点{place}导航失败")
+                self._finish_tour(success=False)
+            elif phase == "cancelled":
+                self._tour_waiting = False
+                self._finish_tour(success=False)
+        elif active is not None and active != self._tour_request_id:
+            self._tour_waiting = False
+            self.win._log("导览任务被其他导航目标替换，停止导览")
+            self._finish_tour(success=False)
+
+    def _advance_tour(self):
+        if not self._tour_active or self._tour_waiting:
+            return
+        self._start_tour_stop(self._tour_index + 1)
+
+    def _finish_tour(self, success: bool):
+        self._tour_active = False
+        self._tour_waiting = False
+        self._tour_request_id = None
+        self._tour_stops = []
+        self.btn_nav_tour.setText("开始导览")
+        if success:
+            self.win._log_ok("多站点导览结束")
+            self._speak(TOUR_END)
+        self._refresh_status()
+
+    def _stop_tour(self, announce: bool = True, cancel: bool = True):
+        if not self._tour_active:
+            return
+        request_id = self._tour_request_id
+        was_waiting = self._tour_waiting
+        self._tour_active = False
+        self._tour_waiting = False
+        self._tour_request_id = None
+        self._tour_stops = []
+        self.btn_nav_tour.setText("开始导览")
+        if cancel and (was_waiting or request_id):
+            payload = {"request_id": request_id} if request_id else {}
+            _nav_request("POST", "/cancel", payload, timeout=1.2)
+            self._active_request = None
+        self.win._log("导览已停止")
+        if announce:
+            self._speak(TOUR_STOPPED)
+        self._refresh_status()
 
     def shutdown(self):
         self._timer.stop()

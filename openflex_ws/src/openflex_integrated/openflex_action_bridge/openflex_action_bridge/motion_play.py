@@ -35,9 +35,9 @@ class UnixHTTPConnection(http.client.HTTPConnection):
 def post(socket_path: str, path: str, payload: dict, timeout: float) -> dict:
     connection = UnixHTTPConnection(socket_path, timeout)
     try:
-        body = json.dumps(payload, ensure_ascii=False)
+        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         connection.request("POST", path, body=body,
-                           headers={"Content-Type": "application/json"})
+                           headers={"Content-Type": "application/json; charset=utf-8"})
         response = connection.getresponse()
         data = response.read()
         if response.status != 200:
