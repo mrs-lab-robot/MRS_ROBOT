@@ -3896,6 +3896,35 @@ class MainWindow(SceneArenaMixin, SensorMixin, MotorMixin, DataCollectionMixin, 
 
     # ── 窗口关闭 ─────────────────────────────────────────────────
     def closeEvent(self, event):
+        navigation_card = getattr(self, 'navigation_card', None)
+        if navigation_card is not None:
+            try:
+                navigation_card.shutdown()
+            except Exception:
+                pass
+        bridge_proc = getattr(self, '_motion_bridge_proc', None)
+        if bridge_proc is not None and bridge_proc.state() != QProcess.NotRunning:
+            pid = bridge_proc.processId()
+            if pid:
+                try:
+                    from .pages.navigation_card import _signal_process_tree
+                    _signal_process_tree(int(pid), signal.SIGINT)
+                except Exception:
+                    try:
+                        os.killpg(os.getpgid(int(pid)), signal.SIGINT)
+                    except Exception:
+                        pass
+            else:
+                bridge_proc.terminate()
+            if not bridge_proc.waitForFinished(2000):
+                if pid:
+                    try:
+                        from .pages.navigation_card import _signal_process_tree
+                        _signal_process_tree(int(pid), signal.SIGKILL)
+                    except Exception:
+                        pass
+                else:
+                    bridge_proc.kill()
         self._tactile_orientation_bridge.stop()
         self._vr_reference_bridge.stop()
         if hasattr(self, 'task_center_refresh_timer'):

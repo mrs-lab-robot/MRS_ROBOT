@@ -12,13 +12,14 @@ import math
 import os
 import re
 import shlex
+import signal
 import socket
 import subprocess
 import time
 import uuid
 from pathlib import Path
 
-from PySide6.QtCore import QProcess, QTimer, Qt
+from PySide6.QtCore import QCoreApplication, QProcess, QTimer, Qt
 from PySide6.QtNetwork import QLocalSocket
 from PySide6.QtWidgets import (
     QApplication,
@@ -178,6 +179,110 @@ def _process_exists(pattern: str) -> bool:
     return bool(result.stdout.strip())
 
 
+def _process_children(pid: int) -> list[int]:
+    children: list[int] = []
+    task_dir = Path(f"/proc/{pid}/task")
+    try:
+        tasks = list(task_dir.iterdir())
+    except OSError:
+        return children
+    for task in tasks:
+        try:
+            text = (task / "children").read_text().strip()
+        except OSError:
+            continue
+        for token in text.split():
+            try:
+                children.append(int(token))
+            except ValueError:
+                pass
+    return children
+
+
+def _process_tree_pids(pid: int) -> list[int]:
+    seen: list[int] = []
+    stack = [int(pid)]
+    while stack:
+        current = stack.pop()
+        if current in seen:
+            continue
+        seen.append(current)
+        stack.extend(_process_children(current))
+    return seen
+
+
+def _signal_process_tree(pid: int, sig: int) -> None:
+    try:
+        root_pid = int(pid)
+    except (TypeError, ValueError):
+        return
+    for current in reversed(_process_tree_pids(root_pid)):
+        try:
+            os.kill(current, sig)
+        except (ProcessLookupError, PermissionError, OSError):
+            pass
+
+
+def _pid_alive(pid: int) -> bool:
+    try:
+        os.kill(int(pid), 0)
+        return True
+    except (OSError, ValueError):
+        return False
+
+
+def _find_pids(patterns) -> set[int]:
+    found: set[int] = set()
+    for pattern in patterns:
+        try:
+            result = subprocess.run(
+                ["pgrep", "-f", pattern], capture_output=True, text=True, timeout=1)
+        except (OSError, subprocess.SubprocessError):
+            continue
+        for token in result.stdout.split():
+            try:
+                found.add(int(token))
+            except ValueError:
+                pass
+    return found
+
+
+def _cleanup_stale_nav_socket() -> bool:
+    """Remove a leftover Unix socket when no process is listening on it."""
+    path = Path(NAV_SOCKET)
+    if not path.exists():
+        return False
+    alive = False
+    probe = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    try:
+        probe.settimeout(0.2)
+        probe.connect(str(path))
+        alive = True
+    except OSError:
+        alive = False
+    finally:
+        try:
+            probe.close()
+        except OSError:
+            pass
+    if alive:
+        return False
+    try:
+        path.unlink()
+        return True
+    except OSError:
+        return False
+
+
+STALE_NAV_PATTERNS = (
+    r"ros2 launch openflex_rtabmap navigation\.launch\.py",
+    r"ros2 run openflex_nav_service nav_service",
+    r"/openflex_rtabmap_ws/install/",
+    r"openflex_ws/install/openflex_nav_service/",
+    r"/livox_ros_driver2/lib/livox_ros_driver2/livox_ros_driver2_node",
+)
+
+
 class NavigationCard(QFrame):
     """整机控制页中的导航控制卡片。"""
 
@@ -189,6 +294,10 @@ class NavigationCard(QFrame):
         self._service_proc: QProcess | None = None
         self._rviz_proc: QProcess | None = None
         self._stopping = False
+        self._stop_trees: list[int] = []
+        self._shutting_down = False
+        self._last_verified = False
+        self._last_loc_error = ""
         self._active_request: str | None = None
         self._places_signature = None
         self._places_map: dict[str, dict] = {}
@@ -438,9 +547,36 @@ class NavigationCard(QFrame):
             place = state.get("place")
             remaining = state.get("remaining_distance")
             loc_state = str(state.get("localization_state") or "")
+            loc_ready = bool(state.get("localization_ready", loc_state in (
+                "global", "tracking", "odom_tracking")))
+            loc_verified = state.get("localization_verified")
+            if loc_verified is None:
+                loc_verified = loc_ready
+            loc_verified = bool(loc_verified)
+            loc_error = str(state.get("localization_error") or "")
+            loc_score = state.get("localization_score")
+            if loc_verified and not self._last_verified:
+                if isinstance(loc_score, (int, float)):
+                    self.win._log_ok(f"定位验证通过（扫描匹配 {float(loc_score):.2f}）")
+                else:
+                    self.win._log_ok("定位验证通过")
+            self._last_verified = loc_verified
+            if loc_error and loc_error != self._last_loc_error:
+                self.win._log_err(loc_error)
+            self._last_loc_error = loc_error
             if not ready:
                 detail = str(state.get("detail") or "")
-                if "定位" in detail:
+                if loc_error:
+                    self._set_status("error", "初始定位未通过验证，请重试")
+                elif not loc_ready:
+                    self._set_status("pending", "导航启动中（等待定位）")
+                elif not loc_verified:
+                    if isinstance(loc_score, (int, float)):
+                        self._set_status(
+                            "pending", f"正在验证初始定位（匹配 {float(loc_score) * 100:.0f}%）")
+                    else:
+                        self._set_status("pending", "正在验证初始定位…")
+                elif "定位" in detail:
                     self._set_status("pending", "导航启动中（等待定位）")
                 else:
                     self._set_status("pending", "导航启动中（Nav2 未就绪）")
@@ -465,11 +601,13 @@ class NavigationCard(QFrame):
             self._active_request = active if isinstance(active, str) else None
             moving = phase in ("accepted", "navigating", "cancelling")
 
-            # 初始定位：定位稳定后一旦位置变化或定位丢失，重新变回可点击。
+            # 初始定位：扫描匹配验证通过后才锁定为灰色；验证失败或超时恢复蓝色。
             if self._relocalize_locked:
-                if loc_state in ("global", "tracking", "odom_tracking"):
+                if loc_verified and loc_state in ("global", "tracking", "odom_tracking"):
                     self._relocalize_settled = True
                 changed = False
+                if loc_error:
+                    changed = True
                 if (self._relocalize_place
                         and self.nav_place_combo.currentData() != self._relocalize_place):
                     changed = True
@@ -519,6 +657,8 @@ class NavigationCard(QFrame):
             self._active_request = None
             if self._relocalize_locked:
                 self._set_relocalize_locked(False)
+            self._last_verified = False
+            self._last_loc_error = ""
             self._update_relocalize_button()
             self.btn_nav_tour.setEnabled(bool(self.nav_place_combo.currentData()))
         running = stack_running or service_running
@@ -562,16 +702,43 @@ class NavigationCard(QFrame):
             self.win._log_err(f"{label}退出（code={code}）")
         else:
             self.win._log(f"{label}已退出")
-        if self._stopping and not any(
+        if not any(
                 self._proc_running(proc)
                 for proc in (self._stack_proc, self._service_proc, self._rviz_proc)):
-            self._stopping = False
+            if self._stopping:
+                self._stopping = False
+            _cleanup_stale_nav_socket()
         self._refresh_status()
+
+    def _cleanup_stale_navigation(self):
+        """清理上一次 GUI 退出失败或崩溃留下的导航/雷达残留。"""
+        roots = _find_pids(STALE_NAV_PATTERNS)
+        # 不清理当前 GUI 自己拥有的进程（正常情况下此处为空）。
+        own = set()
+        for proc in (self._stack_proc, self._service_proc, self._rviz_proc):
+            if self._proc_running(proc):
+                own.add(int(proc.processId()))
+        roots -= own
+        if roots:
+            self.win._log(f"检测到残留导航进程 {sorted(roots)}，正在清理")
+            for pid in roots:
+                _signal_process_tree(pid, signal.SIGINT)
+            deadline = time.monotonic() + 2.5
+            while time.monotonic() < deadline and any(_pid_alive(pid) for pid in roots):
+                QCoreApplication.processEvents()
+                time.sleep(0.05)
+            for pid in roots:
+                if _pid_alive(pid):
+                    _signal_process_tree(pid, signal.SIGKILL)
+            time.sleep(0.2)
+        if _cleanup_stale_nav_socket():
+            self.win._log("已清理残留的导航服务 socket")
 
     def _on_start(self):
         if self._proc_running(self._stack_proc) or self._proc_running(self._service_proc):
             self.win._log("导航已在运行")
             return
+        self._cleanup_stale_navigation()
         item = self.nav_map_combo.currentData()
         if not isinstance(item, dict):
             self.win._log_err("没有可用地图：请检查导航仓 maps 目录")
@@ -619,15 +786,48 @@ class NavigationCard(QFrame):
         )
         if not any(self._proc_running(proc) for proc, _ in procs):
             self.win._log("导航未在运行")
+            _cleanup_stale_nav_socket()
             self._refresh_status()
             return
         self._stopping = True
+        self._stop_trees = []
         for proc, label in procs:
             if self._proc_running(proc):
-                self.win._stop_process(
-                    proc, self.dot_nav, self.btn_nav_start, self.btn_nav_stop, label)
+                pid = proc.processId()
+                if pid:
+                    self._stop_trees.extend(_process_tree_pids(int(pid)))
+                    _signal_process_tree(int(pid), signal.SIGINT)
+                else:
+                    proc.terminate()
+                self.win._log(f"正在停止 {label}...")
         self.win._log("正在停止导航…")
         self._set_status("pending", "正在停止导航…")
+        QTimer.singleShot(6000, self._force_stop_remaining)
+
+    def _force_stop_remaining(self):
+        remaining = [
+            (proc, label) for proc, label in (
+                (self._stack_proc, "导航栈"),
+                (self._service_proc, "导航服务"),
+                (self._rviz_proc, "RViz"),
+            ) if self._proc_running(proc)
+        ]
+        roots = [int(pid) for pid in self._stop_trees if _pid_alive(pid)]
+        if not remaining and not roots:
+            self._stop_trees = []
+            _cleanup_stale_nav_socket()
+            return
+        for proc, label in remaining:
+            pid = proc.processId()
+            if pid:
+                _signal_process_tree(int(pid), signal.SIGKILL)
+            else:
+                proc.kill()
+            self.win._log_err(f"{label}未响应，已强制结束")
+        for pid in roots:
+            _signal_process_tree(pid, signal.SIGKILL)
+        self._stop_trees = []
+        QTimer.singleShot(500, self._refresh_status)
 
     def _on_open_rviz(self):
         if not NAV_RVIZ_CONFIG.is_file():
@@ -664,8 +864,9 @@ class NavigationCard(QFrame):
             self._set_relocalize_locked(True)
             self._relocalize_requested_at = time.monotonic()
             self.win._log_ok(
-                f"已发送初始位姿：{result.get('place') or place}，等待定位确认")
-            self._set_status("pending", "等待 RTAB-Map 重定位…")
+                f"已发送初始位姿：{result.get('place') or place}，正在验证扫描匹配")
+            self._set_status("pending", "正在验证初始定位…")
+            self._last_loc_error = ""
             self._refresh_status()
             return
         error = result.get("error") if isinstance(result, dict) else ""
@@ -870,13 +1071,53 @@ class NavigationCard(QFrame):
         self._refresh_status()
 
     def shutdown(self):
+        """同步停止 GUI 启动的导航栈、服务与 RViz，窗口退出时调用。"""
+        if self._shutting_down:
+            return
+        self._shutting_down = True
         self._timer.stop()
+        self._tour_active = False
+        self._tour_waiting = False
         self._stopping = True
-        for proc, label in (
+        procs = (
             (self._stack_proc, "导航栈"),
             (self._service_proc, "导航服务"),
             (self._rviz_proc, "RViz"),
-        ):
+        )
+        active = [(proc, label) for proc, label in procs if self._proc_running(proc)]
+        trees: list[int] = []
+        for proc, label in active:
+            pid = proc.processId()
+            if pid:
+                tree = _process_tree_pids(int(pid))
+                trees.extend(tree)
+                _signal_process_tree(int(pid), signal.SIGINT)
+            else:
+                proc.terminate()
+        deadline = time.monotonic() + 3.0
+        while time.monotonic() < deadline and any(_pid_alive(pid) for pid in trees):
+            QCoreApplication.processEvents()
+            time.sleep(0.05)
+        for pid in list(trees):
+            if _pid_alive(pid):
+                _signal_process_tree(pid, signal.SIGKILL)
+        for proc, label in procs:
             if self._proc_running(proc):
-                self.win._stop_process(
-                    proc, self.dot_nav, self.btn_nav_start, self.btn_nav_stop, label)
+                pid = proc.processId()
+                if pid:
+                    _signal_process_tree(int(pid), signal.SIGKILL)
+                else:
+                    proc.kill()
+        for proc, label in procs:
+            if proc is not None and proc.state() != QProcess.NotRunning:
+                try:
+                    proc.waitForFinished(500)
+                except Exception:  # noqa: BLE001
+                    pass
+        self._stack_proc = None
+        self._service_proc = None
+        self._rviz_proc = None
+        self._stop_trees = []
+        _cleanup_stale_nav_socket()
+        self._stopping = False
+        self._shutting_down = False
