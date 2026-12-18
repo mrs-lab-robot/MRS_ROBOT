@@ -495,6 +495,18 @@ def generate_launch_description():
         description='Delay (s) before calling /lift_slide_driver/start_homing when auto_homing=true'
     )
 
+    cmd_vel_topic_arg = DeclareLaunchArgument(
+        'cmd_vel_topic',
+        default_value='/cmd_vel',
+        description='Velocity command topic for swerve_drive_controller (use /rtabmap/cmd_vel_final with navigation)'
+    )
+
+    enable_odom_tf_arg = DeclareLaunchArgument(
+        'enable_odom_tf',
+        default_value='true',
+        description='Whether swerve_drive_controller publishes odom->base_link (false when navigation EKF owns it)'
+    )
+
     robot_description_content = Command([
         'xacro ',
         PathJoinSubstitution([
@@ -578,6 +590,8 @@ def generate_launch_description():
                     'bl_pos_y':  _half_track,
                     'br_pos_x': f'-{_half_wheelbase}',
                     'br_pos_y': f'-{_half_track}',
+                    'cmd_vel_topic': LaunchConfiguration('cmd_vel_topic'),
+                    'enable_odom_tf': LaunchConfiguration('enable_odom_tf'),
                     'min_position_m': LaunchConfiguration('lift_min_height'),
                     'max_position_m': LaunchConfiguration('lift_max_height'),
                     'max_velocity_mps': LaunchConfiguration('lift_max_velocity_mps'),
@@ -891,6 +905,8 @@ def generate_launch_description():
         lift_feedback_poll_rate_hz_arg,
         control_mode_arg,
         enable_forward_effort_arg,
+        cmd_vel_topic_arg,
+        enable_odom_tf_arg,
         auto_homing_arg,
         auto_homing_enable_delay_arg,
         auto_homing_start_delay_arg,

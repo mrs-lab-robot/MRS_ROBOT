@@ -57,8 +57,18 @@ TOUR_WELCOME = (
     "工作台和师兄工位，最后回到起点。"
 )
 TOUR_END = "导览到此结束，感谢参观 MRS 实验室。"
+TOUR_END_PARTIAL = "导览到此结束，部分站点未能到达，感谢参观 MRS 实验室。"
+TOUR_END_FAILED = "导览未能完成，目标站点暂时无法到达。"
 TOUR_STOPPED = "导览已停止。"
 TOUR_SPEECH_TIMEOUT_MS = 40000
+TOUR_ARRIVAL_MIN_TOLERANCE = 0.35
+TOUR_ARRIVAL_EXTRA_TOLERANCE = 0.10
+TOUR_ARRIVAL_YAW_TOLERANCE = 0.70
+TOUR_ARRIVAL_RETRIES = 3
+TOUR_ARRIVAL_RETRY_MS = 600
+TOUR_ARRIVAL_SETTLE_MS = 800
+TOUR_ARRIVAL_TAIL_MS = 1000
+TOUR_FAILURE_SKIP_MS = 800
 
 
 class _UnixHTTPConnection(http.client.HTTPConnection):
@@ -165,6 +175,10 @@ def _read_places_yaml():
                 "aliases": item.get("aliases") or [],
                 "description": str(item.get("description") or ""),
                 "guide_text": str(item.get("guide_text") or ""),
+                "x": item.get("x"),
+                "y": item.get("y"),
+                "yaw": item.get("yaw", 0.0),
+                "tolerance": item.get("tolerance", 0.30),
             })
         if places:
             return places
@@ -311,10 +325,16 @@ class NavigationCard(QFrame):
         self._relocalize_requested_at = 0.0
         self._voice_missing_logged = False
         self._tour_active = False
+        self._tour_paused = False
+        self._tour_phase = "idle"
         self._tour_stops: list[str] = []
         self._tour_index = 0
         self._tour_request_id: str | None = None
         self._tour_waiting = False
+        self._tour_nav_paused = False
+        self._tour_target: dict | None = None
+        self._tour_skipped: list[str] = []
+        self._tour_deferred = None
         self._tour_generation = 0
         self._speak_sockets: list[QLocalSocket] = []
         self._build_ui()
@@ -418,7 +438,12 @@ class NavigationCard(QFrame):
             "依次前往门口、工作台、工位并返回起点，到达后语音讲解")
         self.btn_nav_tour.clicked.connect(self._on_tour_toggle)
         self.btn_nav_tour.setEnabled(False)
+        self.btn_nav_tour_pause = self.win._button("暂停导览", "secondary")
+        self.btn_nav_tour_pause.setToolTip("暂停或继续当前多站点导览")
+        self.btn_nav_tour_pause.clicked.connect(self._on_tour_pause_toggle)
+        self.btn_nav_tour_pause.setEnabled(False)
         tour_row.addWidget(self.btn_nav_tour)
+        tour_row.addWidget(self.btn_nav_tour_pause)
         tour_row.addStretch(1)
         layout.addLayout(tour_row)
 
@@ -486,9 +511,14 @@ class NavigationCard(QFrame):
                 "aliases": item.get("aliases") or [],
                 "description": str(item.get("description") or ""),
                 "guide_text": str(item.get("guide_text") or ""),
+                "x": item.get("x"),
+                "y": item.get("y"),
+                "yaw": item.get("yaw", 0.0),
+                "tolerance": item.get("tolerance", 0.30),
             })
         signature = tuple(
-            (place["key"], place["name"], place["guide_text"])
+            (place["key"], place["name"], place["guide_text"],
+             place["x"], place["y"], place["yaw"])
             for place in cleaned)
         if signature == self._places_signature:
             return
@@ -510,7 +540,7 @@ class NavigationCard(QFrame):
         if not cleaned:
             self.nav_place_combo.addItem("暂无地点", None)
         self.nav_place_combo.blockSignals(False)
-        self.btn_nav_tour.setEnabled(bool(cleaned))
+        self._sync_tour_buttons()
         self._update_relocalize_button()
 
     # ── 初始定位按钮状态 ────────────────────────────────────────
@@ -555,7 +585,7 @@ class NavigationCard(QFrame):
                 self._set_status("pending", "正在结束导航…")
                 self.btn_nav_go.setEnabled(False)
                 self.btn_nav_cancel.setEnabled(False)
-                self.btn_nav_tour.setEnabled(False)
+                self._sync_tour_buttons()
                 self._update_relocalize_button()
                 self.btn_nav_start.setEnabled(False)
                 self.btn_nav_stop.setEnabled(True)
@@ -573,7 +603,7 @@ class NavigationCard(QFrame):
             self.btn_nav_go.setEnabled(False)
             self.btn_nav_cancel.setEnabled(False)
             self._update_relocalize_button()
-            self.btn_nav_tour.setEnabled(bool(self.nav_place_combo.currentData()))
+            self._sync_tour_buttons()
             self.btn_nav_start.setEnabled(True)
             self.btn_nav_stop.setEnabled(False)
             self.btn_nav_rviz.setEnabled(NAV_RVIZ_CONFIG.is_file())
@@ -690,8 +720,11 @@ class NavigationCard(QFrame):
             self.btn_nav_cancel.setEnabled(
                 ready and (bool(active) or moving or self._tour_active))
             self._update_relocalize_button()
-            self.btn_nav_tour.setEnabled(place_available)
             self._handle_tour_status(state)
+            self._sync_tour_buttons()
+            tour_text = self._tour_status_text(state)
+            if tour_text:
+                self._set_status("pending" if self._tour_paused else "running", tour_text)
         else:
             if stack_running or service_running:
                 self._set_status("pending", "导航启动中…")
@@ -707,7 +740,7 @@ class NavigationCard(QFrame):
             self._last_verified = False
             self._last_loc_error = ""
             self._update_relocalize_button()
-            self.btn_nav_tour.setEnabled(bool(self.nav_place_combo.currentData()))
+            self._sync_tour_buttons()
         running = stack_running or service_running
         self.btn_nav_start.setEnabled(not running)
         self.btn_nav_stop.setEnabled(running)
@@ -1077,6 +1110,66 @@ class NavigationCard(QFrame):
         return str(data.get("guide_text") or data.get("description")
                    or f"这里是{place}。").strip()
 
+    def _tour_place(self):
+        if self._tour_active and 0 <= self._tour_index < len(self._tour_stops):
+            return self._tour_stops[self._tour_index]
+        return None
+
+    def _sync_tour_buttons(self):
+        place_available = bool(self.nav_place_combo.currentData())
+        self.btn_nav_tour.setText("停止导览" if self._tour_active else "开始导览")
+        self.btn_nav_tour.setEnabled(place_available and not self._stop_requested)
+        pause_button = getattr(self, "btn_nav_tour_pause", None)
+        if pause_button is not None:
+            pause_button.setEnabled(self._tour_active and not self._stop_requested)
+            pause_button.setText("继续导览" if self._tour_paused else "暂停导览")
+
+    def _tour_status_text(self, state: dict) -> str:
+        if not self._tour_active:
+            return ""
+        total = len(self._tour_stops)
+        index = min(self._tour_index + 1, total) if self._tour_index >= 0 else 0
+        place = self._tour_place() or ""
+        phase = self._tour_phase
+        if self._tour_paused:
+            if phase == "speaking" and place:
+                return f"导览已暂停（第 {index}/{total} 站：{place}讲解中）"
+            if place:
+                return f"导览已暂停（第 {index}/{total} 站：{place}）"
+            return "导览已暂停"
+        if phase == "welcome":
+            return "导览准备中（播报欢迎词）"
+        if phase == "confirming" and place:
+            return f"导览 {index}/{total}：正在确认到达{place}…"
+        if phase == "speaking" and place:
+            return f"导览 {index}/{total}：正在讲解{place}…"
+        if phase == "waiting_next":
+            return f"导览 {index}/{total}：准备前往下一站…"
+        if phase == "navigating" and place:
+            text = f"导览 {index}/{total}：正在去{place}"
+            remaining = state.get("remaining_distance")
+            try:
+                if remaining is not None:
+                    text += f" · 剩余 {float(remaining):.1f} m"
+            except (TypeError, ValueError):
+                pass
+            return text
+        return ""
+
+    def _tour_run_or_defer(self, generation: int, action):
+        if not self._tour_active or self._tour_generation != generation:
+            return
+        if self._tour_paused:
+            self._tour_deferred = action
+            return
+        action()
+
+    def _tour_later(self, delay_ms: int, generation: int, action):
+        QTimer.singleShot(
+            max(0, int(delay_ms)),
+            lambda: self._tour_run_or_defer(generation, action),
+        )
+
     def _on_tour_toggle(self):
         if self._tour_active:
             self._stop_tour(announce=True, cancel=True)
@@ -1089,7 +1182,7 @@ class NavigationCard(QFrame):
             self.win._log_err("请先等待导航定位就绪，再开始导览")
             return
         phase = str(state.get("phase") or "idle")
-        if phase in ("accepted", "navigating", "cancelling"):
+        if phase in ("accepted", "navigating", "pausing", "paused", "cancelling"):
             self.win._log_err("当前有导航任务，请先等待完成或取消")
             return
         stops = [name for name in TOUR_ORDER if name in self._places_map]
@@ -1099,45 +1192,153 @@ class NavigationCard(QFrame):
             self.win._log_err("没有可用于导览的地点")
             return
         self._tour_active = True
+        self._tour_paused = False
+        self._tour_phase = "welcome"
         self._tour_stops = stops
-        self._tour_index = 0
+        self._tour_index = -1
         self._tour_request_id = None
         self._tour_waiting = False
+        self._tour_nav_paused = False
+        self._tour_target = None
+        self._tour_skipped = []
+        self._tour_deferred = None
         self._tour_generation += 1
         generation = self._tour_generation
-        self.btn_nav_tour.setText("停止导览")
+        self._sync_tour_buttons()
+        self._set_status("pending", "导览准备中（播报欢迎词）")
         self.win._log_ok("开始多站点导览：" + " → ".join(stops))
         self._speak(
             TOUR_WELCOME,
-            lambda: QTimer.singleShot(
-                0,
-                lambda: self._start_tour_stop(0)
-                if self._tour_active and self._tour_generation == generation else None,
-            ),
+            lambda: self._tour_run_or_defer(
+                generation, lambda: self._start_tour_stop(0)),
         )
+
+    def _on_tour_pause_toggle(self):
+        if not self._tour_active:
+            return
+        if self._tour_paused:
+            self._resume_tour()
+        else:
+            self._pause_tour()
+
+    def _pause_tour(self):
+        if not self._tour_active or self._tour_paused:
+            return
+        self._tour_paused = True
+        self._sync_tour_buttons()
+        self.win._log("导览已暂停")
+        if self._tour_waiting and not self._tour_nav_paused:
+            payload = ({"request_id": self._tour_request_id}
+                       if self._tour_request_id else {})
+            status, result = _nav_request(
+                "POST", "/pause", payload, timeout=1.2)
+            if status == 200 and isinstance(result, dict) and result.get("status") in (
+                    "pausing", "paused"):
+                self._tour_nav_paused = True
+                self.win._log("已请求暂停当前站点导航")
+            elif isinstance(result, dict) and result.get("status") == "not_running":
+                self.win._log("当前导航任务已结束，暂停仅影响后续站点")
+            else:
+                self.win._log_err(f"暂停当前站点导航失败：{result}")
+        self._refresh_status()
+        if self._tour_active:
+            self._set_status("pending", self._tour_status_text({}) or "导览已暂停")
+
+    def _resume_tour(self):
+        if not self._tour_active or not self._tour_paused:
+            return
+        self._tour_paused = False
+        self._sync_tour_buttons()
+        self.win._log("继续导览")
+        if self._tour_nav_paused:
+            payload = ({"request_id": self._tour_request_id}
+                       if self._tour_request_id else {})
+            status, result = _nav_request(
+                "POST", "/resume", payload, timeout=1.2)
+            if status == 200 and isinstance(result, dict) and result.get("status") in (
+                    "resumed", "accepted", "navigating"):
+                self._tour_nav_paused = False
+                self.win._log_ok("已恢复前往当前站点")
+            elif isinstance(result, dict) and result.get("status") == "not_running":
+                self._tour_nav_paused = False
+                self.win._log_err("恢复时导航任务已结束")
+                self._tour_failed_stop(self._tour_place(), "恢复时导航任务已结束")
+                return
+            elif isinstance(result, dict) and result.get("error") == "busy":
+                self._tour_paused = True
+                self._sync_tour_buttons()
+                self.win._log("导航正在切换状态，请稍后再继续导览")
+                return
+            else:
+                self._tour_paused = True
+                self._sync_tour_buttons()
+                self.win._log_err(f"继续导览失败：{result}")
+                return
+        action = self._tour_deferred
+        self._tour_deferred = None
+        if action is not None:
+            QTimer.singleShot(0, action)
+        self._refresh_status()
 
     def _start_tour_stop(self, index: int):
         if not self._tour_active:
+            return
+        if self._tour_paused:
+            self._tour_deferred = lambda: self._start_tour_stop(index)
             return
         if index >= len(self._tour_stops):
             self._finish_tour(success=True)
             return
         place = self._tour_stops[index]
+        self._tour_index = index
+        self._tour_target = None
+        self._tour_request_id = None
+        self._tour_waiting = False
+        self._tour_nav_paused = False
+        self._tour_phase = "requesting"
         request_id = uuid.uuid4().hex
         status, result = _nav_request(
             "POST", "/goto",
             {"request_id": request_id, "place": place}, timeout=1.2)
         if status == 200 and isinstance(result, dict) and result.get("status") == "accepted":
-            self._tour_index = index
             self._tour_request_id = result.get("request_id") or request_id
+            target = result.get("target")
+            if not isinstance(target, dict):
+                data = self._places_map.get(place) or {}
+                if data.get("x") is not None and data.get("y") is not None:
+                    target = {
+                        "x": data.get("x"), "y": data.get("y"),
+                        "yaw": data.get("yaw", 0.0),
+                        "tolerance": data.get("tolerance", 0.30),
+                    }
+            self._tour_target = target if isinstance(target, dict) else None
             self._tour_waiting = True
+            self._tour_phase = "navigating"
             self.win._log(
                 f"导览第 {index + 1}/{len(self._tour_stops)} 站：前往{place}")
             self._refresh_status()
             return
         detail = result.get("detail") if isinstance(result, dict) else str(result)
-        self.win._log_err(f"导览无法前往{place}：{detail}")
-        self._finish_tour(success=False)
+        self._tour_failed_stop(place, f"无法提交导航：{detail}")
+
+    def _tour_failed_stop(self, place: str | None, reason: str):
+        if not self._tour_active:
+            return
+        self._tour_waiting = False
+        self._tour_nav_paused = False
+        self._tour_request_id = None
+        self._tour_target = None
+        if place and place not in self._tour_skipped:
+            self._tour_skipped.append(place)
+        self._tour_phase = "waiting_next"
+        self.win._log_err(f"导览站点{place or '-'}跳过：{reason}")
+        generation = self._tour_generation
+        index = self._tour_index
+        self._tour_later(
+            TOUR_FAILURE_SKIP_MS,
+            generation,
+            lambda: self._start_tour_stop(index + 1),
+        )
 
     def _handle_tour_status(self, state: dict):
         if not self._tour_active or not self._tour_waiting:
@@ -1147,59 +1348,180 @@ class NavigationCard(QFrame):
         if active == self._tour_request_id:
             if phase == "completed":
                 self._tour_waiting = False
-                place = self._tour_stops[self._tour_index]
-                self.win._log_ok(f"导览到达：{place}")
+                self._tour_nav_paused = False
+                self._tour_phase = "confirming"
+                place = self._tour_place()
+                self.win._log(
+                    f"导览第 {self._tour_index + 1} 站已到目标，正在确认到达：{place}")
                 generation = self._tour_generation
-                self._speak(
-                    self._guide_for(place),
-                    lambda: QTimer.singleShot(
-                        0,
-                        lambda: self._advance_tour()
-                        if (self._tour_active
-                              and self._tour_generation == generation) else None,
-                    ),
+                self._tour_run_or_defer(
+                    generation,
+                    lambda: self._confirm_tour_arrival(generation, 0),
                 )
             elif phase == "failed":
-                self._tour_waiting = False
-                place = self._tour_stops[self._tour_index]
-                self.win._log_err(f"导览站点{place}导航失败")
-                self._finish_tour(success=False)
+                place = self._tour_place()
+                self._tour_failed_stop(place, "导航失败")
             elif phase == "cancelled":
+                place = self._tour_place()
                 self._tour_waiting = False
+                self._tour_request_id = None
+                self.win._log_err(f"导览站点{place}导航被取消，停止导览")
                 self._finish_tour(success=False)
         elif active is not None and active != self._tour_request_id:
             self._tour_waiting = False
             self.win._log("导览任务被其他导航目标替换，停止导览")
             self._finish_tour(success=False)
 
-    def _advance_tour(self):
-        if not self._tour_active or self._tour_waiting:
+    def _confirm_tour_arrival(self, generation: int, attempt: int = 0):
+        if not self._tour_active or self._tour_generation != generation:
             return
-        self._start_tour_stop(self._tour_index + 1)
+        if self._tour_paused:
+            self._tour_deferred = lambda: self._confirm_tour_arrival(
+                generation, attempt)
+            return
+        place = self._tour_place()
+        target = self._tour_target
+        status, state = _nav_request("GET", "/status", timeout=0.5)
+        pose = (state.get("robot_pose")
+                if status == 200 and isinstance(state, dict) else None)
+        if not isinstance(target, dict) or target.get("x") is None or target.get("y") is None:
+            self._tour_arrived_confirmed(generation, place, "")
+            return
+        if not isinstance(pose, dict):
+            self._retry_tour_arrival(generation, attempt, "无法读取机器人位姿")
+            return
+        try:
+            distance = math.hypot(
+                float(pose["x"]) - float(target["x"]),
+                float(pose["y"]) - float(target["y"]),
+            )
+            yaw_delta = abs(math.atan2(
+                math.sin(float(pose.get("yaw", 0.0)) - float(target.get("yaw", 0.0))),
+                math.cos(float(pose.get("yaw", 0.0)) - float(target.get("yaw", 0.0))),
+            ))
+            tolerance = max(
+                TOUR_ARRIVAL_MIN_TOLERANCE,
+                float(target.get("tolerance", 0.30)) + TOUR_ARRIVAL_EXTRA_TOLERANCE,
+            )
+        except (KeyError, TypeError, ValueError):
+            self._retry_tour_arrival(generation, attempt, "位姿或目标坐标无效")
+            return
+        if distance <= tolerance and yaw_delta <= TOUR_ARRIVAL_YAW_TOLERANCE:
+            detail = (f"位置偏差 {distance:.2f} m，"
+                      f"朝向偏差 {math.degrees(yaw_delta):.0f}°")
+            self._tour_arrived_confirmed(generation, place, detail)
+            return
+        self._retry_tour_arrival(
+            generation, attempt,
+            f"位置偏差 {distance:.2f} m（允许 {tolerance:.2f} m），"
+            f"朝向偏差 {math.degrees(yaw_delta):.0f}°",
+        )
+
+    def _retry_tour_arrival(self, generation: int, attempt: int, reason: str):
+        if attempt < TOUR_ARRIVAL_RETRIES:
+            self.win._log(
+                f"到达确认重试 {attempt + 1}/{TOUR_ARRIVAL_RETRIES}：{reason}")
+            self._tour_later(
+                TOUR_ARRIVAL_RETRY_MS,
+                generation,
+                lambda: self._confirm_tour_arrival(generation, attempt + 1),
+            )
+            return
+        place = self._tour_place()
+        self._tour_failed_stop(place, f"到达确认失败：{reason}")
+
+    def _tour_arrived_confirmed(self, generation: int, place: str, detail: str):
+        if not self._tour_active or self._tour_generation != generation:
+            return
+        self._tour_phase = "speaking"
+        self._tour_nav_paused = False
+        text = f"导览到达确认：{place}"
+        if detail:
+            text += f"（{detail}）"
+        self.win._log_ok(text)
+        # Pause briefly at the station before starting narration; the speech
+        # callback then waits for real paplay drain plus the tail below.
+        self._tour_later(
+            TOUR_ARRIVAL_SETTLE_MS,
+            generation,
+            lambda: self._tour_start_guide(generation, place),
+        )
+
+    def _tour_start_guide(self, generation: int, place: str):
+        if not self._tour_active or self._tour_generation != generation:
+            return
+        if self._tour_paused:
+            self._tour_deferred = lambda: self._tour_start_guide(generation, place)
+            return
+        self._speak(
+            self._guide_for(place),
+            lambda: self._tour_run_or_defer(
+                generation,
+                lambda: self._tour_after_speech(generation),
+            ),
+        )
+
+    def _tour_after_speech(self, generation: int):
+        if not self._tour_active or self._tour_generation != generation:
+            return
+        if self._tour_paused:
+            self._tour_deferred = lambda: self._tour_after_speech(generation)
+            return
+        self._tour_phase = "waiting_next"
+        index = self._tour_index
+        self._tour_later(
+            TOUR_ARRIVAL_TAIL_MS,
+            generation,
+            lambda: self._start_tour_stop(index + 1),
+        )
 
     def _finish_tour(self, success: bool):
+        skipped = list(self._tour_skipped)
+        total = len(self._tour_stops)
         self._tour_active = False
+        self._tour_paused = False
+        self._tour_phase = "idle"
         self._tour_waiting = False
+        self._tour_nav_paused = False
         self._tour_request_id = None
         self._tour_stops = []
+        self._tour_target = None
+        self._tour_deferred = None
         self._tour_generation += 1
-        self.btn_nav_tour.setText("开始导览")
+        self._tour_skipped = []
+        self._sync_tour_buttons()
         if success:
-            self.win._log_ok("多站点导览结束")
-            self._speak(TOUR_END)
+            summary = "多站点导览结束"
+            if skipped:
+                summary += "（跳过：" + "、".join(skipped) + "）"
+            self.win._log_ok(summary)
+            if not skipped:
+                self._speak(TOUR_END)
+            elif total and len(skipped) >= total:
+                self._speak(TOUR_END_FAILED)
+            else:
+                self._speak(TOUR_END_PARTIAL)
+        else:
+            self.win._log("多站点导览未完成")
         self._refresh_status()
 
     def _stop_tour(self, announce: bool = True, cancel: bool = True):
         if not self._tour_active:
             return
         request_id = self._tour_request_id
-        was_waiting = self._tour_waiting
+        was_waiting = self._tour_waiting or self._tour_nav_paused
         self._tour_active = False
+        self._tour_paused = False
+        self._tour_phase = "idle"
         self._tour_waiting = False
+        self._tour_nav_paused = False
         self._tour_request_id = None
         self._tour_stops = []
+        self._tour_target = None
+        self._tour_deferred = None
+        self._tour_skipped = []
         self._tour_generation += 1
-        self.btn_nav_tour.setText("开始导览")
+        self._sync_tour_buttons()
         if cancel and (was_waiting or request_id):
             payload = {"request_id": request_id} if request_id else {}
             _nav_request("POST", "/cancel", payload, timeout=1.2)
@@ -1217,7 +1539,13 @@ class NavigationCard(QFrame):
         self._timer.stop()
         self._tour_generation += 1
         self._tour_active = False
+        self._tour_paused = False
+        self._tour_phase = "idle"
         self._tour_waiting = False
+        self._tour_nav_paused = False
+        self._tour_deferred = None
+        self._tour_stops = []
+        self._tour_skipped = []
         for sock in list(self._speak_sockets):
             try:
                 sock.abort()
