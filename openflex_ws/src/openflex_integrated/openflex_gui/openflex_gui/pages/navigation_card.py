@@ -58,6 +58,7 @@ TOUR_WELCOME = (
 )
 TOUR_END = "导览到此结束，感谢参观 MRS 实验室。"
 TOUR_STOPPED = "导览已停止。"
+TOUR_SPEECH_TIMEOUT_MS = 40000
 
 
 class _UnixHTTPConnection(http.client.HTTPConnection):
@@ -294,6 +295,8 @@ class NavigationCard(QFrame):
         self._service_proc: QProcess | None = None
         self._rviz_proc: QProcess | None = None
         self._stopping = False
+        self._stop_requested = False
+        self._nav_ended = False
         self._stop_trees: list[int] = []
         self._shutting_down = False
         self._last_verified = False
@@ -312,6 +315,8 @@ class NavigationCard(QFrame):
         self._tour_index = 0
         self._tour_request_id: str | None = None
         self._tour_waiting = False
+        self._tour_generation = 0
+        self._speak_sockets: list[QLocalSocket] = []
         self._build_ui()
         self._refresh_maps()
         self._refresh_places()
@@ -540,7 +545,41 @@ class NavigationCard(QFrame):
         status, state = _nav_request("GET", "/status", timeout=0.35)
         stack_running = self._proc_running(self._stack_proc)
         service_running = self._proc_running(self._service_proc) or status == 200
+        procs_busy = any(
+            self._proc_running(proc)
+            for proc in (self._stack_proc, self._service_proc, self._rviz_proc))
+        # 用户点击“停止导航”后，进程退出与旧服务应答有竞态；停止期间不能被
+        # 旧 /status 误导显示成“导航启动中”。
+        if self._stop_requested:
+            if procs_busy:
+                self._set_status("pending", "正在结束导航…")
+                self.btn_nav_go.setEnabled(False)
+                self.btn_nav_cancel.setEnabled(False)
+                self.btn_nav_tour.setEnabled(False)
+                self._update_relocalize_button()
+                self.btn_nav_start.setEnabled(False)
+                self.btn_nav_stop.setEnabled(True)
+                self.btn_nav_rviz.setEnabled(NAV_RVIZ_CONFIG.is_file())
+                return
+            self._stopping = False
+            self._stop_requested = False
+            self._nav_ended = True
+            self._active_request = None
+            self._last_verified = False
+            self._last_loc_error = ""
+            if self._relocalize_locked:
+                self._set_relocalize_locked(False)
+            self._set_status("idle", "导航已结束")
+            self.btn_nav_go.setEnabled(False)
+            self.btn_nav_cancel.setEnabled(False)
+            self._update_relocalize_button()
+            self.btn_nav_tour.setEnabled(bool(self.nav_place_combo.currentData()))
+            self.btn_nav_start.setEnabled(True)
+            self.btn_nav_stop.setEnabled(False)
+            self.btn_nav_rviz.setEnabled(NAV_RVIZ_CONFIG.is_file())
+            return
         if status == 200 and isinstance(state, dict):
+            self._nav_ended = False
             self._refresh_places(state.get("places"))
             ready = bool(state.get("ready"))
             phase = str(state.get("phase") or "idle")
@@ -588,6 +627,11 @@ class NavigationCard(QFrame):
                 except (TypeError, ValueError):
                     pass
                 self._set_status("running", text)
+            elif phase == "pausing":
+                self._set_status("pending", "正在暂停导航")
+            elif phase == "paused":
+                self._set_status(
+                    "pending", f"导航已暂停（{place}）" if place else "导航已暂停")
             elif phase == "cancelling":
                 self._set_status("pending", "正在取消导航")
             elif phase == "completed":
@@ -599,7 +643,8 @@ class NavigationCard(QFrame):
 
             active = state.get("active_request")
             self._active_request = active if isinstance(active, str) else None
-            moving = phase in ("accepted", "navigating", "cancelling")
+            moving = phase in (
+                "accepted", "navigating", "pausing", "paused", "cancelling")
 
             # 初始定位：扫描匹配验证通过后才锁定为灰色；验证失败或超时恢复蓝色。
             if self._relocalize_locked:
@@ -650,6 +695,8 @@ class NavigationCard(QFrame):
         else:
             if stack_running or service_running:
                 self._set_status("pending", "导航启动中…")
+            elif self._nav_ended:
+                self._set_status("idle", "导航已结束")
             else:
                 self._set_status("idle", "导航未启动")
             self.btn_nav_go.setEnabled(False)
@@ -769,6 +816,8 @@ class NavigationCard(QFrame):
         )
         service_cmd = f"set +u; exec bash {shlex.quote(str(service_script))}"
         self._stopping = False
+        self._stop_requested = False
+        self._nav_ended = False
         self._stack_proc = self._start_process(stack_cmd, "导航栈")
         if self._stack_proc is None:
             return
@@ -790,6 +839,8 @@ class NavigationCard(QFrame):
             self._refresh_status()
             return
         self._stopping = True
+        self._stop_requested = True
+        self._nav_ended = False
         self._stop_trees = []
         for proc, label in procs:
             if self._proc_running(proc):
@@ -800,8 +851,8 @@ class NavigationCard(QFrame):
                 else:
                     proc.terminate()
                 self.win._log(f"正在停止 {label}...")
-        self.win._log("正在停止导航…")
-        self._set_status("pending", "正在停止导航…")
+        self.win._log("正在结束导航…")
+        self._set_status("pending", "正在结束导航…")
         QTimer.singleShot(6000, self._force_stop_remaining)
 
     def _force_stop_remaining(self):
@@ -931,25 +982,95 @@ class NavigationCard(QFrame):
             self.win._log_err(f"取消导航失败：{result}")
 
     # ── 多站点导览 ──────────────────────────────────────────────
-    def _speak(self, text: str):
+    @staticmethod
+    def _estimated_speech_ms(text: str) -> int:
+        """Fallback dwell time when the voice service is not connected."""
+        return min(30000, max(1500, len(text) * 230 + 700))
+
+    def _speak(self, text: str, on_done=None):
+        """Ask the voice service to speak and notify when playback finishes.
+
+        The voice control socket now waits for ``speak_and_wait`` before
+        replying, so the callback only fires after the audio has drained.
+        When voice is unavailable, fall back to a reading-time estimate so a
+        tour does not rush through its stops.
+        """
         text = str(text).strip()
         if not text:
+            if on_done is not None:
+                QTimer.singleShot(0, on_done)
             return
         self.win._log(f"导览讲解：{text}")
+        fallback_ms = self._estimated_speech_ms(text)
+
+        def schedule_fallback():
+            if on_done is not None:
+                QTimer.singleShot(fallback_ms, on_done)
+
         sock = QLocalSocket(self)
         sock.connectToServer(VOICE_CONTROL_SOCKET)
         if not sock.waitForConnected(250):
             sock.abort()
+            sock.deleteLater()
             if not self._voice_missing_logged:
-                self.win._log("提示：语音未启动，导览仅记录讲解文字")
+                self.win._log("提示：语音未启动，导览按讲解文字长度估算停留时间")
                 self._voice_missing_logged = True
+            schedule_fallback()
             return
         self._voice_missing_logged = False
+        self._speak_sockets.append(sock)
+        state = {"done": False, "buffer": bytearray()}
+        timer = QTimer(self)
+        timer.setSingleShot(True)
+        timer.setInterval(TOUR_SPEECH_TIMEOUT_MS)
+
+        def cleanup():
+            timer.stop()
+            try:
+                sock.abort()
+            except Exception:  # noqa: BLE001
+                pass
+            try:
+                sock.deleteLater()
+            except Exception:  # noqa: BLE001
+                pass
+            if sock in self._speak_sockets:
+                self._speak_sockets.remove(sock)
+
+        def finish(ok: bool):
+            if state["done"]:
+                return
+            state["done"] = True
+            cleanup()
+            if ok:
+                if on_done is not None:
+                    QTimer.singleShot(0, on_done)
+                return
+            self.win._log_err("导览语音播报未确认结束，按预计时长继续")
+            schedule_fallback()
+
+        def read_response():
+            try:
+                state["buffer"].extend(bytes(sock.readAll()))
+            except Exception:  # noqa: BLE001
+                pass
+            if b"\n" not in state["buffer"]:
+                return
+            line = bytes(state["buffer"]).split(b"\n", 1)[0]
+            try:
+                payload = json.loads(line.decode("utf-8"))
+            except (UnicodeDecodeError, json.JSONDecodeError):
+                payload = {}
+            finish(bool(payload.get("ok")) and payload.get("result") == "spoken")
+
+        sock.readyRead.connect(read_response)
+        sock.disconnected.connect(lambda: (read_response(), finish(False)))
+        sock.errorOccurred.connect(lambda _error: finish(False))
+        timer.timeout.connect(lambda: finish(False))
+        timer.start()
         payload = json.dumps({"cmd": "speak", "text": text}, ensure_ascii=False) + "\n"
         sock.write(payload.encode("utf-8"))
         sock.flush()
-        sock.waitForBytesWritten(300)
-        sock.disconnectFromServer()
 
     def _guide_for(self, place: str) -> str:
         data = self._places_map.get(place) or {}
@@ -982,10 +1103,18 @@ class NavigationCard(QFrame):
         self._tour_index = 0
         self._tour_request_id = None
         self._tour_waiting = False
+        self._tour_generation += 1
+        generation = self._tour_generation
         self.btn_nav_tour.setText("停止导览")
         self.win._log_ok("开始多站点导览：" + " → ".join(stops))
-        self._speak(TOUR_WELCOME)
-        QTimer.singleShot(1500, lambda: self._start_tour_stop(0))
+        self._speak(
+            TOUR_WELCOME,
+            lambda: QTimer.singleShot(
+                0,
+                lambda: self._start_tour_stop(0)
+                if self._tour_active and self._tour_generation == generation else None,
+            ),
+        )
 
     def _start_tour_stop(self, index: int):
         if not self._tour_active:
@@ -1020,8 +1149,16 @@ class NavigationCard(QFrame):
                 self._tour_waiting = False
                 place = self._tour_stops[self._tour_index]
                 self.win._log_ok(f"导览到达：{place}")
-                self._speak(self._guide_for(place))
-                QTimer.singleShot(2500, self._advance_tour)
+                generation = self._tour_generation
+                self._speak(
+                    self._guide_for(place),
+                    lambda: QTimer.singleShot(
+                        0,
+                        lambda: self._advance_tour()
+                        if (self._tour_active
+                              and self._tour_generation == generation) else None,
+                    ),
+                )
             elif phase == "failed":
                 self._tour_waiting = False
                 place = self._tour_stops[self._tour_index]
@@ -1045,6 +1182,7 @@ class NavigationCard(QFrame):
         self._tour_waiting = False
         self._tour_request_id = None
         self._tour_stops = []
+        self._tour_generation += 1
         self.btn_nav_tour.setText("开始导览")
         if success:
             self.win._log_ok("多站点导览结束")
@@ -1060,6 +1198,7 @@ class NavigationCard(QFrame):
         self._tour_waiting = False
         self._tour_request_id = None
         self._tour_stops = []
+        self._tour_generation += 1
         self.btn_nav_tour.setText("开始导览")
         if cancel and (was_waiting or request_id):
             payload = {"request_id": request_id} if request_id else {}
@@ -1076,9 +1215,17 @@ class NavigationCard(QFrame):
             return
         self._shutting_down = True
         self._timer.stop()
+        self._tour_generation += 1
         self._tour_active = False
         self._tour_waiting = False
+        for sock in list(self._speak_sockets):
+            try:
+                sock.abort()
+            except Exception:  # noqa: BLE001
+                pass
+        self._speak_sockets.clear()
         self._stopping = True
+        self._stop_requested = True
         procs = (
             (self._stack_proc, "导航栈"),
             (self._service_proc, "导航服务"),
