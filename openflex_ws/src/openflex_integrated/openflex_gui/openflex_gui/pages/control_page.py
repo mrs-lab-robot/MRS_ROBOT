@@ -793,8 +793,62 @@ def build(self) -> QWidget:
             self.btn_voice_session.setText('待机')
             self.btn_voice_enable.setText('暂停')
             _set_voice_session_controls(False)
-        self._stop_process(self._proc_voice, self.dot_voice,
-                           self.btn_voice_start, self.btn_voice_stop, '语音控制')
+        if self._proc_voice is not None and self._proc_voice.state() != QProcess.NotRunning:
+            self._stop_process(self._proc_voice, self.dot_voice,
+                               self.btn_voice_start, self.btn_voice_stop, '语音控制')
+            return
+        # 外部启动的语音进程不归本次 GUI 的 QProcess 管理，按进程名停止。
+        try:
+            result = subprocess.run(
+                ['pgrep', '-f', '[m]rs_robot_voice.* run'],
+                capture_output=True, text=True, timeout=2,
+            )
+            pids = [int(token) for token in result.stdout.split() if token.isdigit()]
+        except (OSError, subprocess.SubprocessError):
+            pids = []
+        if not pids and not _voice_socket_alive():
+            self._log('语音控制未在运行')
+            return
+        if pids:
+            self._log('正在停止外部启动的语音控制...')
+            for pid in pids:
+                try:
+                    os.kill(pid, 15)  # SIGTERM
+                except (ProcessLookupError, PermissionError, OSError):
+                    pass
+            QTimer.singleShot(800, _refresh_voice_status)
+        else:
+            self._log_err('检测到残留语音 socket，但未找到语音进程；请检查语音日志')
+
+    def _refresh_voice_status():
+        proc_running = (
+            self._proc_voice is not None
+            and self._proc_voice.state() != QProcess.NotRunning
+        )
+        socket_alive = _voice_socket_alive()
+        external_running = (
+            False if (proc_running or socket_alive)
+            else _voice_process_running_externally()
+        )
+        if proc_running or socket_alive or external_running:
+            self.dot_voice.set_state('running')
+            self.voice_status_label.setText(
+                '运行中' if proc_running else '运行中（外部启动）')
+            self.btn_voice_start.setEnabled(False)
+            self.btn_voice_stop.setEnabled(True)
+            _set_voice_session_controls(socket_alive)
+        else:
+            self.dot_voice.set_state('idle')
+            self.voice_status_label.setText('设备待启动')
+            self.btn_voice_start.setEnabled(True)
+            self.btn_voice_stop.setEnabled(False)
+            _set_voice_session_controls(False)
+
+    self._voice_status_timer = QTimer(self)
+    self._voice_status_timer.setInterval(1000)
+    self._voice_status_timer.timeout.connect(_refresh_voice_status)
+    self._voice_status_timer.start()
+    QTimer.singleShot(0, _refresh_voice_status)
 
     voice_card = QFrame()
     voice_card.setObjectName('voiceCard')
@@ -814,6 +868,7 @@ def build(self) -> QWidget:
     voice_status_row = QHBoxLayout()
     voice_status = QLabel()
     voice_status.setObjectName('statusText')
+    self.voice_status_label = voice_status
     self.dot_voice.bind_status_label(voice_status, {
         'idle': '设备待启动',
         'running': '运行中',

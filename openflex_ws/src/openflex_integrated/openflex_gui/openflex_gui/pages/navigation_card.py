@@ -839,13 +839,21 @@ class NavigationCard(QFrame):
         if not db_path.is_file():
             self.win._log(
                 f"提示：地图数据库不存在 {db_path}；定位可能失败，请确认地图目录完整")
+        # 启动导航前检查整机控制：未启动时先以导航兼容模式启动整机；已启动
+        # 时直接复用（导航栈不再启动自己的底盘 controller_manager）。
+        ensure_bringup = getattr(self.win, "ensure_bringup_for_navigation", None)
+        if ensure_bringup is not None and not ensure_bringup():
+            self.win._log_err("整机控制未就绪，导航没有启动")
+            self._set_status("error", "整机控制未就绪")
+            return
         stack_cmd = (
             "set +u; "
             "source /opt/ros/humble/setup.bash && "
             f"source {shlex.quote(str(main_setup))} && "
             f"source {shlex.quote(str(rtabmap_setup))} && "
             "exec ros2 launch openflex_rtabmap navigation.launch.py "
-            f"map_id:={shlex.quote(map_id)} maps_root:={shlex.quote(maps_root)}"
+            f"map_id:={shlex.quote(map_id)} maps_root:={shlex.quote(maps_root)} "
+            "start_base:=false"
         )
         service_cmd = f"set +u; exec bash {shlex.quote(str(service_script))}"
         self._stopping = False
@@ -861,6 +869,12 @@ class NavigationCard(QFrame):
     def _on_stop(self):
         if self._tour_active:
             self._stop_tour(announce=False, cancel=False)
+        if getattr(self.win, "_bringup_auto_for_navigation", False):
+            self.win._bringup_auto_for_navigation = False
+            stop_bringup = getattr(self.win, "_on_stop_bringup", None)
+            if stop_bringup is not None:
+                self.win._log("整机控制由导航自动启动，正在一并停止…")
+                QTimer.singleShot(0, stop_bringup)
         procs = (
             (self._stack_proc, "导航栈"),
             (self._service_proc, "导航服务"),

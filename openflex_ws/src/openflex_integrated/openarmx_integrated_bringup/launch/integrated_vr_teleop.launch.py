@@ -245,6 +245,12 @@ def generate_launch_description():
         description='整机末端类型：auto=随 VR 模式切换，gripper=固定 8 值，o6=固定 7 值'
     )
 
+    declare_cmd_vel_topic = DeclareLaunchArgument(
+        'cmd_vel_topic',
+        default_value='/cmd_vel',
+        description='底盘速度指令话题；整机以导航兼容模式启动时使用 /rtabmap/cmd_vel_final'
+    )
+
     declare_left_axis_matrix = DeclareLaunchArgument(
         'left_axis_matrix',
         default_value=vr_defaults['left_axis_matrix'],
@@ -354,6 +360,7 @@ def generate_launch_description():
                 'enable_scurve': ParameterValue(LaunchConfiguration('enable_scurve'), value_type=bool),
                 'acceleration_time': ParameterValue(LaunchConfiguration('acceleration_time'), value_type=float),
                 'smoothness': ParameterValue(LaunchConfiguration('smoothness'), value_type=float),
+                'cmd_vel_topic': LaunchConfiguration('cmd_vel_topic'),
             },
         ],
         condition=IfCondition(LaunchConfiguration('enable_joystick_control'))
@@ -383,6 +390,7 @@ def generate_launch_description():
                 'angular_gain': ParameterValue(LaunchConfiguration('waist_angular_gain'), value_type=float),
                 'max_linear_vel': ParameterValue(LaunchConfiguration('waist_max_linear_vel'), value_type=float),
                 'lift_speed': ParameterValue(LaunchConfiguration('waist_lift_speed'), value_type=float),
+                'cmd_vel_topic': LaunchConfiguration('cmd_vel_topic'),
             },
         ],
         condition=IfCondition(LaunchConfiguration('enable_waist_control'))
@@ -456,6 +464,7 @@ def generate_launch_description():
         declare_enable_head_teleop,
         declare_arm_teleop_config_file,
         declare_robot_type,
+        declare_cmd_vel_topic,
         declare_left_axis_matrix,
         declare_right_axis_matrix,
         declare_left_orientation_matrix,

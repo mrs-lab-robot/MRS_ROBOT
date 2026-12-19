@@ -252,6 +252,8 @@ def _launch(context):
             "bl_pos_y": str(chassis["track_width"] / 2.0),
             "br_pos_x": str(-chassis["wheelbase"] / 2.0),
             "br_pos_y": str(-chassis["track_width"] / 2.0),
+            "cmd_vel_topic": LaunchConfiguration("cmd_vel_topic"),
+            "enable_odom_tf": LaunchConfiguration("enable_odom_tf"),
             "min_position_m": LaunchConfiguration("lift_min_height"),
             "max_position_m": LaunchConfiguration("lift_max_height"),
             "max_velocity_mps": LaunchConfiguration("lift_max_velocity_mps"),
@@ -377,6 +379,12 @@ def generate_launch_description():
         DeclareLaunchArgument("left_o6_can_id", default_value="0x28"),
         DeclareLaunchArgument("right_o6_can_id", default_value="0x27"),
         DeclareLaunchArgument("o6_update_rate", default_value="50.0"),
+        DeclareLaunchArgument(
+            "cmd_vel_topic", default_value="/cmd_vel",
+            description="Velocity command topic for swerve_drive_controller"),
+        DeclareLaunchArgument(
+            "enable_odom_tf", default_value="true",
+            description="Whether swerve_drive_controller publishes odom->base_link"),
     ]
     for name, default in lift.items():
         arguments.append(DeclareLaunchArgument(name, default_value=default))

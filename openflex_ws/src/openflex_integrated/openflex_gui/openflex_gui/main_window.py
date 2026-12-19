@@ -431,6 +431,10 @@ class MainWindow(SceneArenaMixin, SensorMixin, MotorMixin, DataCollectionMixin, 
 
         # 子进程管理
         self._proc_bringup: QProcess | None = None
+        # 'navigation': swerve listens /rtabmap/cmd_vel_final and EKF owns
+        # odom->base_link; 'vr': manual VR/joystick keeps /cmd_vel and odom TF.
+        self._bringup_mode: str | None = None
+        self._bringup_auto_for_navigation = False
         # A GUI restart loses the QProcess that launched bringup.  Keep the
         # detached process group so the new GUI can adopt it instead of
         # refusing to start a duplicate controller_manager.
@@ -2839,7 +2843,7 @@ class MainWindow(SceneArenaMixin, SensorMixin, MotorMixin, DataCollectionMixin, 
             self._begin_combined_preflight(bringup_owned=False)
             return
 
-        self._on_start_bringup()
+        self._start_bringup_process('vr')
         if self._external_bringup_alive():
             self._begin_combined_preflight(bringup_owned=False)
             return
@@ -2970,17 +2974,57 @@ class MainWindow(SceneArenaMixin, SensorMixin, MotorMixin, DataCollectionMixin, 
 
     # ── 3. 整机控制 ──────────────────────────────────────────────
     def _on_start_bringup(self):
+        # 单独点击“启动整机控制”只启动整机，不自动启动导航。
+        self._start_bringup_process('navigation')
+
+    def _bringup_is_running(self) -> bool:
+        owned = (
+            self._proc_bringup is not None
+            and self._proc_bringup.state() != QProcess.NotRunning
+        )
+        return owned or self._external_bringup_alive()
+
+    def ensure_bringup_for_navigation(self) -> bool:
+        """Ensure integrated bringup exists in navigation-compatible mode.
+
+        Clicking “启动导航” starts bringup too when nothing is running.  If
+        bringup was already started from this GUI it uses the navigation
+        contract (``/rtabmap/cmd_vel_final`` + EKF odom TF).
+        """
+        if self._bringup_is_running():
+            if self._bringup_mode is None:
+                info = self._find_external_bringup()
+                if info:
+                    self._adopt_external_bringup(info)
+            if self._bringup_mode == 'navigation':
+                self._log('检测到整机控制已启动（导航兼容模式），开始启动导航')
+                return True
+            self._log_err(
+                '检测到整机控制已启动，但不是导航兼容模式；'
+                '请先点击“停止整机”，再点击“启动导航”自动启动整机与导航')
+            return False
+        self._log('检测到整机控制未启动，将先启动整机控制（导航兼容模式）')
+        started = self._start_bringup_process('navigation')
+        owned = (
+            started and self._proc_bringup is not None
+            and self._proc_bringup.state() != QProcess.NotRunning
+        )
+        if owned:
+            self._bringup_auto_for_navigation = True
+        return started
+
+    def _start_bringup_process(self, mode: str = 'navigation') -> bool:
         if self._deployment_blocks_action('启动整机控制'):
-            return
+            return False
         if self._proc_bringup and self._proc_bringup.state() != QProcess.NotRunning:
             self._log('整机控制已在运行中')
-            return
+            return True
         if self._external_bringup_alive():
             self._log('整机控制已在运行中（已接管外部进程）')
             self.dot_bringup.set_state('running')
             self.btn_bringup_start.setEnabled(False)
             self.btn_bringup_stop.setEnabled(True)
-            return
+            return True
         if self._external_bringup_pgid:
             self._external_bringup_closed()
         control_issue = self._real_control_process_issue(starting=True)
@@ -2990,15 +3034,20 @@ class MainWindow(SceneArenaMixin, SensorMixin, MotorMixin, DataCollectionMixin, 
                 info = self._find_external_bringup()
             if info:
                 self._adopt_external_bringup(info)
-                return
+                if mode == 'navigation' and self._bringup_mode != 'navigation':
+                    self._log_err(
+                        '检测到已运行的整机控制不是导航兼容模式；'
+                        '请先停止整机控制后再启动导航')
+                    return False
+                return True
             self._log_err(control_issue)
             self.dot_bringup.set_state('error')
-            return
+            return False
 
         if self._motor_maintenance_active():
             self._log_err('整机控制启动已取消：电机管理仍有直接硬件连接，请先断开')
             self.dot_bringup.set_state('error')
-            return
+            return False
 
         unavailable_can = [
             iface for iface in ROBOT_CAN_CONFIG
@@ -3010,14 +3059,20 @@ class MainWindow(SceneArenaMixin, SensorMixin, MotorMixin, DataCollectionMixin, 
                 f'未就绪通道: {", ".join(unavailable_can)}'
             )
             self.dot_bringup.set_state('error')
-            return
+            return False
 
+        mode = 'navigation' if mode == 'navigation' else 'vr'
         self._log('=' * 50)
-        self._log('启动整机控制...')
+        self._log('启动整机控制...' if mode == 'vr' else
+                  '启动整机控制（导航兼容模式）...')
 
         bringup_launch = (
             'integrated_robot_o6_bringup.launch.py'
             if self._o6_mode else 'integrated_robot_bringup.launch.py'
+        )
+        nav_args = (
+            ' cmd_vel_topic:=/rtabmap/cmd_vel_final enable_odom_tf:=false'
+            if mode == 'navigation' else ''
         )
         cmd = (
             f'{self._local_ros_environment_source()} && '
@@ -3031,17 +3086,23 @@ class MainWindow(SceneArenaMixin, SensorMixin, MotorMixin, DataCollectionMixin, 
             'lift_node_id:=16 '
             'head_can:=can2 '
             'use_rviz:=true'
+            + nav_args
         )
 
+        self._bringup_mode = mode
         self._proc_bringup = self._launch_process(
             cmd, self.dot_bringup, self.btn_bringup_start, self.btn_bringup_stop, '整机控制'
         )
         if self._proc_bringup.state() != QProcess.NotRunning:
             self._update_motor_page_lock()
             self._start_battery_monitor()
+            return True
+        self._bringup_mode = None
+        return False
 
     def _on_stop_bringup(self):
         self._auto_start_vr_pending = False
+        self._bringup_auto_for_navigation = False
         self._stop_o6_hand_pipeline()
         # 先失能底盘（controller_manager 还在），再杀 bringup 进程
         self._log('正在失能底盘...')
@@ -3173,11 +3234,16 @@ class MainWindow(SceneArenaMixin, SensorMixin, MotorMixin, DataCollectionMixin, 
 
         vr_chassis = 'true' if self.chk_vr_chassis.isChecked() else 'false'
         robot_type = 'o6' if self._o6_mode else 'gripper'
+        vr_cmd_vel_arg = (
+            ' cmd_vel_topic:=/rtabmap/cmd_vel_final'
+            if self._bringup_mode == 'navigation' else ''
+        )
         cmd = (
             f'{self._local_ros_environment_source()} && '
             'export PYTHONPATH="/usr/lib/python3/dist-packages:$PYTHONPATH" && '
             'ros2 launch openarmx_integrated_bringup integrated_vr_teleop.launch.py '
             f'vr_chassis:={vr_chassis} robot_type:={robot_type}'
+            + vr_cmd_vel_arg
         )
 
         self._proc_vr = self._launch_process(
@@ -3803,8 +3869,11 @@ class MainWindow(SceneArenaMixin, SensorMixin, MotorMixin, DataCollectionMixin, 
         )
         if label == '语音控制':
             self._voice_stop_requested = False
+            self._proc_voice = None
         if label == '整机控制':
             self._auto_start_vr_pending = False
+            self._bringup_mode = None
+            self._bringup_auto_for_navigation = False
             if self._combined_bringup_owned:
                 self._combined_bringup_owned = False
                 if self._combined_vr_owned:
@@ -4475,8 +4544,15 @@ class MainWindow(SceneArenaMixin, SensorMixin, MotorMixin, DataCollectionMixin, 
     def _adopt_external_bringup(self, info: dict):
         self._external_bringup_pid = info['pid']
         self._external_bringup_pgid = info['pgid']
+        line = str(info.get('line') or '')
+        nav_compatible = (
+            'cmd_vel_topic:=/rtabmap/cmd_vel_final' in line
+            and 'enable_odom_tf:=false' in line
+        )
+        self._bringup_mode = 'navigation' if nav_compatible else 'vr'
         self._log_ok(
-            f'已接管已在运行的整机控制（PID {info["pid"]}）；'
+            f'已接管已在运行的整机控制（PID {info["pid"]}，'
+            f'{"导航兼容模式" if nav_compatible else "常规/VR 模式"}）；'
             '点击“停止整机”会结束该进程'
         )
         self.dot_bringup.set_state('running')
@@ -4497,6 +4573,8 @@ class MainWindow(SceneArenaMixin, SensorMixin, MotorMixin, DataCollectionMixin, 
         pid = self._external_bringup_pid
         self._external_bringup_pid = None
         self._external_bringup_pgid = None
+        self._bringup_mode = None
+        self._bringup_auto_for_navigation = False
         self._external_bringup_watch.stop()
         if pid is not None:
             self._log(f'整机控制进程已退出（PID {pid}）')
