@@ -43,6 +43,20 @@ colcon build --symlink-install
 
 需要使用非默认 ROS 安装时，可将 `ROS_SETUP` 设为实际 setup 文件路径。上述启动器行为可由源码确认；本仓库尚无干净克隆后的端到端运行验收记录，实际结果取决于安装的 ROS 包、Python 依赖及工作空间构建状态。
 
+## 相关独立仓库与当前真机版本
+
+真机现场还使用两个独立仓库，它们不随本仓库克隆，也不随主仓提交：
+
+- `MRS_ROBOT_NAV/`：导航栈、RTAB-Map/Nav2 配置、地图导出与 `openflex_nav_service`；
+- `MRS_ROBOT_voice/`：天智语音应用，负责唤醒、识别、LLM 工具调用、任务编排与播报。
+
+当前真机基线提交、已完成功能、验证范围和待验证事项见
+[真机与语音集成版本](docs/real-robot-version.md)。导航定位说明见
+[MRS_ROBOT_NAV 定位文档](https://github.com/mrs-lab-robot/MRS_ROBOT_NAV/blob/main/docs/localization.md)，
+语音任务编排与导航接入见
+[MRS_ROBOT_voice 任务编排](https://github.com/mrs-lab-robot/MRS_ROBOT_voice/blob/main/docs/task-orchestrator.md)
+和 [语音导航接入](https://github.com/mrs-lab-robot/MRS_ROBOT_voice/blob/main/docs/navigation-integration.md)。
+
 ## 配置与许可
 
 机器 profile 默认保存在用户配置目录，可通过 `MRS_ROBOT_SIMULATION_CONFIG_DIR` 改为其他读写目录；模板复制、字段、变量展开、回连地址和通信端口见[配置指南](docs/configuration.md)。使用仿真时还需单独准备 `MRS_ROBOT_sim` 和 Isaac Sim。
