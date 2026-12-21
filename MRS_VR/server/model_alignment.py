@@ -15,7 +15,7 @@ LOGGER = logging.getLogger(__name__)
 SIDES = ("left", "right")
 REGISTRATION_KEYS = ("videoCalibrationId", "leftHeadFromRectifiedEyeGL",
                      "rightHeadFromRectifiedEyeGL")
-SLOTS = ("N17", "N18", "N19")
+MAX_UNDO = 100
 DISTANCE = .062
 TOLERANCE = .0001
 MAX_TRANSLATION = .050
@@ -148,7 +148,7 @@ class AlignmentSession:
         self.message = ""
 
     def _snapshot(self):
-        return copy.deepcopy((self.poses, self.locked, self.bypass))
+        return copy.deepcopy((self.poses, self.locked))
 
     def _validate(self, poses, locked, nominal):
         if not isinstance(poses, dict) or set(poses) != set(SIDES):
@@ -167,17 +167,12 @@ class AlignmentSession:
     def _replace(self, poses, locked=None, bypass=None):
         locked = self.locked if locked is None else locked
         self._validate(poses, locked, self.nominal)
-        self.history.append(self._snapshot())
-        self.history = self.history[-100:]
-        self.poses, self.locked = copy.deepcopy(poses), locked
+        if poses != self.poses or locked != self.locked:
+            self.history.append(self._snapshot())
+            self.history = self.history[-MAX_UNDO:]
+            self.poses, self.locked = copy.deepcopy(poses), locked
         if bypass is not None:
             self.bypass = bypass
-
-    def _slot(self, data):
-        slot = data.get("slot")
-        if slot not in SLOTS:
-            raise ValueError("Unknown saved slot")
-        return self.directory / (slot + ".json")
 
     @staticmethod
     def _write_json(path, data):
@@ -204,7 +199,7 @@ class AlignmentSession:
 
     @staticmethod
     def _display_snapshot(data, registration):
-        return {"slot": data["slot"], "nominal": data["nominal"],
+        return {"nominal": data["nominal"],
                 "matrices": data["poses"], "locked": data["locked"],
                 "registration": {key: registration[key] for key in REGISTRATION_KEYS}}
 
@@ -217,11 +212,25 @@ class AlignmentSession:
         try:
             identity, registration = calibration or calibration_identity()
             data = self._read_saved(path, identity)
-            if data.get("slot") not in SLOTS:
-                raise ValueError("Invalid default display slot")
             self.applied = self._display_snapshot(data, registration)
+            return data
         except (ValueError, TypeError, KeyError, AttributeError, OSError, OverflowError) as exc:
             LOGGER.warning("Default model alignment ignored: %s", exc)
+
+    def _saved_history(self, saved):
+        entries = saved.get("history", [])
+        history = []
+        if isinstance(entries, list):
+            for entry in entries[-MAX_UNDO:]:
+                if not isinstance(entry, list) or len(entry) != 2 or type(entry[1]) is not bool:
+                    continue
+                poses, locked = entry
+                try:
+                    self._validate(poses, locked, self.nominal)
+                except (ValueError, TypeError, OverflowError):
+                    continue
+                history.append((poses, locked))
+        return history
 
     def _matches_nominal(self, nominal):
         return all(abs(a - b) <= 1e-6 for side in SIDES
@@ -247,15 +256,17 @@ class AlignmentSession:
             check_nominal(nominal)
             self.nominal = copy.deepcopy(nominal)
             self.identity = identity
-            self.restore_applied((identity, registration))
-            if self.applied and self._matches_nominal(self.applied["nominal"]):
-                self.poses = copy.deepcopy(self.applied["matrices"])
-                self.locked = self.applied["locked"]
+            saved = self.restore_applied((identity, registration))
+            self.history = []
+            if saved and self._matches_nominal(saved["nominal"]):
+                self.poses = copy.deepcopy(saved["poses"])
+                self.locked = saved["locked"]
+                self.history = self._saved_history(saved)
             else:
                 self.applied = None
                 self.poses = copy.deepcopy(nominal)
                 self.locked = True
-            self.bypass, self.history = False, []
+            self.bypass = False
             self.active = True
             return
         if not self.active:
@@ -286,13 +297,14 @@ class AlignmentSession:
         elif action == "lock":
             self._replace(self.poses, not self.locked)
         elif action == "bypass":
-            self._replace(self.poses, bypass=not self.bypass)
+            self.bypass = not self.bypass
         elif action == "reset":
             self._replace(self.nominal, True, False)
         elif action == "undo":
             if not self.history:
                 raise ValueError("Nothing to undo")
-            self.poses, self.locked, self.bypass = self.history.pop()
+            self.poses, self.locked = self.history.pop()
+            self.bypass = False
         elif action == "restore_distance":
             center = midpoint(self.poses)
             delta = sub(unpack(self.poses["right"])[1], unpack(self.poses["left"])[1])
@@ -310,28 +322,14 @@ class AlignmentSession:
                                       add(center, rotate(r, sub(unpack(self.nominal[side])[1], origin))))
                            for side in SIDES}, True, False)
         elif action == "save":
-            path = self._slot(data)
-            snapshot = {"schema": 1, "profile": "N11", "identity": identity, "slot": data["slot"],
-                        "nominal": self.nominal, "poses": self.poses, "locked": self.locked}
+            snapshot = {"schema": 1, "profile": "N11", "identity": identity,
+                        "nominal": self.nominal, "poses": self.poses, "locked": self.locked,
+                        "history": self.history}
             applied = self._display_snapshot(snapshot, registration)
-            self._write_json(path, snapshot)
-            try:
-                self._write_json(self.directory / "applied.json", snapshot)
-            except OSError as exc:
-                raise ValueError(f'Saved {data["slot"]}; default update failed: {exc}') from exc
+            self._write_json(self.directory / "applied.json", snapshot)
             self.applied = applied
             self.bypass = False
-            self.message = "Saved " + data["slot"] + " as default"
-        elif action == "load":
-            saved = self._read_saved(self._slot(data), identity)
-            if not self._matches_nominal(saved["nominal"]):
-                raise ValueError("Saved profile does not match model geometry")
-            self._replace(saved["poses"], saved["locked"], False)
-            self.message = "Loaded " + data["slot"]
-        elif action == "clear_default":
-            (self.directory / "applied.json").unlink(missing_ok=True)
-            self.applied = None
-            self.message = "Default display: N11"
+            self.message = "Saved and applied"
         else:
             raise ValueError("Unknown alignment action")
 
@@ -342,7 +340,10 @@ class AlignmentSession:
                  "applied": self.applied}
         if self.active:
             shown = self.nominal if self.bypass else self.poses
-            reply.update(matrices=shown, distanceMm=distance(self.poses) * 1000,
+            saved_poses = self.applied["matrices"] if self.applied else self.nominal
+            saved_locked = self.applied["locked"] if self.applied else True
+            dirty = self.poses != saved_poses or self.locked != saved_locked
+            reply.update(matrices=shown, dirty=dirty, distanceMm=distance(self.poses) * 1000,
                          offsets={side: {"mm": scale(sub(unpack(self.poses[side])[1], unpack(self.nominal[side])[1]), 1000),
                                          "deg": euler(relative_rotation(self.poses[side], self.nominal[side]))}
                                   for side in SIDES})

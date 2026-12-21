@@ -6,7 +6,6 @@ type AlignmentRegistration = {
 	rightHeadFromRectifiedEyeGL: number[] | null;
 };
 export type AppliedAlignment = {
-	slot: "N17" | "N18" | "N19";
 	nominal: ArmMatrices;
 	matrices: ArmMatrices;
 	registration: AlignmentRegistration;
@@ -21,6 +20,7 @@ export type AlignmentState = {
 	locked: boolean;
 	bypass: boolean;
 	canUndo: boolean;
+	dirty?: boolean;
 	matrices?: ArmMatrices;
 	applied?: AppliedAlignment | null;
 	distanceMm?: number;
@@ -32,7 +32,6 @@ export const alignment = {
 	pending: false,
 	open: false,
 	mode: "A" as AlignmentMode,
-	slot: "N17",
 	error: "",
 	send: null as ((command: Record<string, unknown>, resumeOnExit: boolean) => boolean) | null,
 	get blocked() { return this.pending || this.state?.active === true; },

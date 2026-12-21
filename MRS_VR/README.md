@@ -67,13 +67,12 @@ ROS_DOMAIN_ID 应与本体、桌面 GUI 一致，由部署环境设置。
   会改变间距的平移需主动解锁。Restore 62 mm 保留当前中点、连线方向和两臂朝向，
   仅恢复距离并锁定；Restore layout 恢复 N11 两基座相对位姿，以当前中点和左臂
   旋转补偿作为共同参考；Reset N11 恢复全部原始显示。Undo 撤销最近一次编辑。
-- Compare N11 临时显示原始 N11，Show edited 恢复编辑效果。
-  N17/N18/N19 是三个可覆盖的本机快照槽；Save 和 Load 在本体
-  `.runtime/head-calibration/model-alignment/` 中保存/加载 JSON，
-  与 N11 标定内容及原始模型几何绑定。每次成功 Save 同时写入默认显示快照
-  `applied.json`，退出 ALIGN 后及重新连接时继续应用。Load 只加载编辑预览，
-  Clear default 取消默认显示补偿并保留各槽。合适的 N11 视频映射与模型几何
-  是应用快照的前提。
+- A/B/C/D 共用一套编辑结果与撤回记录，Compare N11 仅切换预览。
+  打开 ALIGN 时载入上次保存的显示补偿。Save 原子更新本体
+  `.runtime/head-calibration/model-alignment/applied.json` 并立即应用，退出、
+  重连及重启后继续使用。Undo 回退最近一次编辑；回退后的结果需再次 Save。
+  Reset N11 后点击 Save 可将原始 N11 显示设为当前结果。已有已应用快照
+  仍可读取。应用前提为匹配的 N11 视频映射、眼变换与模型几何。
 - 实验限制：每臂基座距 N11 最多 50 mm、转角最多 20°；
   非安全认证的显示编辑器。操作前停止本体其他运动来源，确保静止与安全间隙。
   编辑时客户端暂停遥操作，WSS 服务端释放并阻断该连接的遥操作数据；

@@ -179,15 +179,9 @@ export class PanelSystem extends createSystem({
 						GlobalRefs.teleopPanelRoot?.immersiveRegistrationVideoReady)
 						alignment.command({action: "step", mode: alignment.mode, axis, step});
 				});
-			for (const action of ["lock", "bypass", "undo", "reset", "restore_distance", "restore_layout", "clear_default"] as const)
+			for (const action of ["lock", "bypass", "undo", "reset", "restore_distance", "restore_layout", "save"] as const)
 				onClick(`alignment-${action}`, () => {
 					if (alignment.state?.active) alignment.command({action});
-				});
-			for (const slot of ["N17", "N18", "N19"])
-				onClick(`alignment-slot-${slot}`, () => { alignment.slot = slot; });
-			for (const action of ["save", "load"])
-				onClick(`alignment-${action}`, () => {
-					if (alignment.state?.active) alignment.command({action, slot: alignment.slot});
 				});
 			onClick("teleop-toggle", () => {
 				if (alignment.blocked) return;
@@ -485,7 +479,7 @@ export class PanelSystem extends createSystem({
 		if (this.confirmation && this.confirmation.revision !== collection.revision) this.confirmation = null;
 		const display = JSON.stringify([state.connectionStatus, state.connectionError, state.videoStatus,
 			collection, state.collectionPending, state.collectionError, state.cameraConfig,
-			state.robotFeedback, state.poseMode, state.teleopSettings, state.headDisplay.mode, workspace?.mode, workspace?.videoDistance, Boolean(this.drag), state.teleopEngaged, state.teleopPaused, state.teleopResumePending, state.workspaceHidden, this.confirmation, this.exposureState, this.exposureDraft, this.exposureDragging, this.exposureSettingsOpen, this.exposureModalOpen, this.exposurePending, this.exposureMessage, alignment.state, alignment.applied?.slot, alignment.open, alignment.pending, alignment.mode, alignment.slot, alignment.error, workspace?.immersiveRegistrationVideoReady]);
+			state.robotFeedback, state.poseMode, state.teleopSettings, state.headDisplay.mode, workspace?.mode, workspace?.videoDistance, Boolean(this.drag), state.teleopEngaged, state.teleopPaused, state.teleopResumePending, state.workspaceHidden, this.confirmation, this.exposureState, this.exposureDraft, this.exposureDragging, this.exposureSettingsOpen, this.exposureModalOpen, this.exposurePending, this.exposureMessage, alignment.state, alignment.open, alignment.pending, alignment.mode, alignment.error, workspace?.immersiveRegistrationVideoReady]);
 		if (display === this.lastDisplay) return;
 		this.lastDisplay = display;
 		const properties = (id: string, value: Record<string, unknown>) => {
@@ -504,10 +498,10 @@ export class PanelSystem extends createSystem({
 		const editing = a?.active === true && !alignment.pending;
 		const live = state.robotFeedback.status === "live" && workspace?.immersiveRegistrationVideoReady === true;
 		properties("alignment-open", {display: !state.workspaceHidden && state.headDisplay.mode === "immersive" ? "flex" : "none"});
-		const alignmentDockLabel = alignment.applied?.slot ? `ALIGN ${alignment.applied.slot}` : "ALIGN";
-		text("alignment-dock-text", alignment.open ? "CLOSE" : state.teleopResumePending ? "回中" : alignmentDockLabel);
-		text("alignment-default-label", `Default display: ${alignment.applied?.slot ?? "N11"}`);
-		text("alignment-status", alignment.pending ? "Waiting for robot..." : alignment.error || (a?.active ? live ? "STATIC ONLY | motion paused" : "Waiting for live video/joints" : "N11 required"));
+		text("alignment-dock-text", alignment.open ? "CLOSE" : state.teleopResumePending ? "回中" : "ALIGN");
+		text("alignment-status", alignment.pending ? "Waiting for robot..." : alignment.error ||
+			(!a?.active ? "N11 required" : !live ? "Waiting for live video/joints" :
+				a?.dirty ? "Unsaved changes | motion paused" : "STATIC ONLY | motion paused"));
 		text("alignment-spacing", a?.distanceMm === undefined ? "--" : `Base spacing: ${a.distanceMm.toFixed(2)} mm`);
 		text("alignment-lock-text", a?.locked === false ? "62 mm FREE" : "62 mm LOCK");
 		text("alignment-bypass-text", a?.bypass ? "Show edited" : "Compare N11");
@@ -518,7 +512,6 @@ export class PanelSystem extends createSystem({
 		text("alignment-left", offsets("left"));
 		text("alignment-right", offsets("right"));
 		for (const mode of ["A", "B", "C", "D"]) properties(`alignment-mode-${mode}`, {backgroundColor: alignment.mode === mode ? 0x50665d : 0x44535f});
-		for (const slot of ["N17", "N18", "N19"]) properties(`alignment-slot-${slot}`, {backgroundColor: alignment.slot === slot ? 0x50665d : 0x44535f});
 		for (const axis of alignmentAxes) {
 			const allowed = alignment.mode !== "B" || ["x", "ry", "rz"].includes(axis);
 			properties(`alignment-row-${axis}`, {display: allowed ? "flex" : "none"});
@@ -529,9 +522,8 @@ export class PanelSystem extends createSystem({
 			text(`alignment-label-${axis}`, label);
 			for (const suffix of ["minus", "plus"]) properties(`alignment-${axis}-${suffix}`, {opacity: editing && live && !a?.bypass ? 1 : .4, pointerEvents: editing && live && !a?.bypass ? "auto" : "none"});
 		}
-		for (const action of ["lock", "bypass", "undo", "reset", "restore_distance", "restore_layout", "save", "load", "clear_default"]) {
-			const available = editing && (action !== "undo" || a?.canUndo) &&
-				(action !== "clear_default" || Boolean(alignment.applied));
+		for (const action of ["lock", "bypass", "undo", "reset", "restore_distance", "restore_layout", "save"]) {
+			const available = editing && (action !== "undo" || a?.canUndo);
 			properties(`alignment-${action}`, {opacity: available ? 1 : .4, pointerEvents: available ? "auto" : "none"});
 		}
         const exposure = this.exposureState;
