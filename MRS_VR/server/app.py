@@ -83,7 +83,11 @@ def create_app(*, udp_host="127.0.0.1", udp_port=5100, frame_timeout=0.4,
         alignment = AlignmentSession()
         last_xr_frame = time.monotonic()
         try:
-            await websocket.send_json({"type": "config", "data": {"input_mode": "controller"}})
+            alignment.restore_applied()
+            config = {"input_mode": "controller"}
+            if alignment.applied:
+                config["alignment_applied"] = alignment.applied
+            await websocket.send_json({"type": "config", "data": config})
             while True:
                 remaining = last_xr_frame + frame_timeout - time.monotonic()
                 if remaining <= 0:

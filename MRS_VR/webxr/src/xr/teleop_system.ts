@@ -6,7 +6,7 @@ import {
 	type TeleopTelemetry,
 	useAppStore,
 } from "../lib/store";
-import { alignment, type AlignmentState } from "./model_alignment";
+import { alignment, type AlignmentState, type AppliedAlignment } from "./model_alignment";
 import { setCameraViewsConfig } from "./camera_views";
 import {
 	buildControllerDevice as buildOpenFlexDevice,
@@ -34,14 +34,18 @@ export class TeleopSystem extends createSystem({}) {
 	private unsubscribeStore: (() => void) | null = null;
 	private xrSession: XRSession | null = null;
 	private alignmentTimeout: number | null = null;
+	private alignmentResumeSession: XRSession | null = null;
 
 	init() {
-		alignment.send = command => {
+		alignment.send = (command, resumeOnExit) => {
 			if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
 				alignment.error = "Not connected";
 				return false;
 			}
-			// Stop client motion before sending begin; server also gates all motion.
+			const session = this.xrManager.getSession();
+			this.alignmentResumeSession = command.action === "end" && resumeOnExit &&
+				!document.hidden && session?.visibilityState === "visible" ? session : null;
+			// Keep motion paused until a requested exit is acknowledged.
 			useAppStore.getState().setTeleopPaused(true);
 			this.sendRelease();
 			alignment.pending = true;
@@ -88,6 +92,7 @@ export class TeleopSystem extends createSystem({}) {
 		};
 
 		this.ws.onclose = () => {
+			this.alignmentResumeSession = null;
 			if (this.alignmentTimeout !== null) window.clearTimeout(this.alignmentTimeout);
 			this.alignmentTimeout = null;
 			if (alignment.blocked) useAppStore.getState().setTeleopPaused(true);
@@ -110,12 +115,22 @@ export class TeleopSystem extends createSystem({}) {
 				if (message.type === "model_alignment") {
 					if (this.alignmentTimeout !== null) window.clearTimeout(this.alignmentTimeout);
 					this.alignmentTimeout = null;
+					const resumeSession = this.alignmentResumeSession;
+					this.alignmentResumeSession = null;
 					alignment.receive(message.data as AlignmentState);
+					const session = this.xrManager.getSession();
+					const state = useAppStore.getState();
+					const resume = !alignment.state?.active && !alignment.state?.error &&
+						resumeSession !== null && resumeSession === session &&
+						session?.visibilityState === "visible" && !document.hidden &&
+						!state.workspaceHidden && state.headDisplay.mode === "immersive";
 					if (!alignment.state?.active) {
 						this.lastConfig = "";
 						this.sendConfig();
 					}
-					useAppStore.getState().setTeleopPaused(true);
+					// Unpausing enters the existing two-controller neutral gate.
+					state.setTeleopPaused(!resume);
+					if (!session && alignment.state?.active) alignment.command({action: "end"});
 				} else if (message.type === "deny") {
 					this.denied = true;
 					useAppStore.getState().setConnectionError("另一个头显正在控制本体，请退出后重进");
@@ -130,6 +145,7 @@ export class TeleopSystem extends createSystem({}) {
 						useAppStore.getState().setConnectionError("");
 					}
 				} else if (message.type === "config") {
+					alignment.applied = (message.data?.alignment_applied as AppliedAlignment | undefined) ?? null;
 					this.updateStatus(true);
 					this.setLifecycle("connected");
 					this.sendConfig();
@@ -165,6 +181,7 @@ export class TeleopSystem extends createSystem({}) {
 	}
 
 	public release() {
+		this.alignmentResumeSession = null;
 		if (this.alignmentTimeout !== null) window.clearTimeout(this.alignmentTimeout);
 		this.alignmentTimeout = null;
 		alignment.send = null;
@@ -190,6 +207,7 @@ export class TeleopSystem extends createSystem({}) {
 
 	private onVisibilityChange = () => {
 		if (document.hidden || this.xrManager.getSession()?.visibilityState !== "visible") {
+			this.alignmentResumeSession = null;
 			this.sendRelease();
 			useAppStore.getState().setGripValues(0, 0);
 			useAppStore.getState().setTeleopEngaged(false);

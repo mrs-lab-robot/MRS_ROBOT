@@ -6,7 +6,7 @@ import armBases from "../../../config/immersive-arm-bases.json";
 import { getHeadDisplayConfig, getHeadImmersiveConfig } from "./head_display_config";
 import { readStereoRegistration, eyeWorldPosition, registeredModelWorld, headAxisCorrection, type StereoRegistration } from "./stereo_registration";
 import { JointHistory } from "./joint_history";
-import { alignment, type ArmMatrices } from "./model_alignment";
+import { alignmentDisplayMatrices, type ArmMatrices } from "./model_alignment";
 
 export class ImmersiveRobot {
 	readonly root = new Group();
@@ -123,10 +123,11 @@ export class ImmersiveRobot {
 	}
 
 	private renderAlignment(anchor: Group) {
-		if (!this.nominalBases) return;
+		const geometry = this.alignmentGeometry();
+		if (!geometry) return;
 		const reference = anchor.getObjectByName("head_base_link");
 		if (!reference) return;
-		const matrices = alignment.state?.active && !alignment.state.bypass ? alignment.state.matrices : undefined;
+		const matrices = alignmentDisplayMatrices(geometry, getHeadImmersiveConfig().registration);
 		const previous = this.renderedAlignment.get(anchor);
 		if (previous === matrices) return;
 		if (matrices) this.renderedAlignment.set(anchor, matrices);
