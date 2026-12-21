@@ -1,5 +1,6 @@
-import { Euler, Group, LineSegments, Matrix4, Mesh, Quaternion, Vector3, type Object3D } from "three";
+import { Euler, Group, LineSegments, Matrix4, Mesh, Quaternion, Vector3, type Object3D, type Scene } from "three";
 import { ImmersiveArmAppearance } from "./immersive_arm_appearance";
+import { ImmersiveArmSilhouette } from "./immersive_arm_silhouette";
 import { selectMovingArmMeshes } from "./immersive_arm_visibility";
 import { ArticulatedRobot } from "./robot_feedback";
 import armBases from "../../../config/immersive-arm-bases.json";
@@ -13,6 +14,7 @@ export class ImmersiveRobot {
 	private model: Object3D;
 	private articulation: ArticulatedRobot;
 	private appearance = new ImmersiveArmAppearance();
+	private silhouette: ImmersiveArmSilhouette;
 	private wrists = new Map<"left" | "right", Object3D>();
 	private headTransform = new Matrix4();
 	private placement = new Matrix4();
@@ -39,7 +41,7 @@ export class ImmersiveRobot {
 	private gripperRotation = new Quaternion().setFromEuler(new Euler(Math.PI, 0, -Math.PI / 2));
 	private inverseGripperRotation = this.gripperRotation.clone().invert();
 
-	constructor(robot: Object3D, gripper: Object3D) {
+	constructor(robot: Object3D, gripper: Object3D, scene: Scene) {
 		this.root.name = "openflex-immersive-robot";
 		this.model = robot.clone(true);
 		// URDF +Z is up and +X is forward; WebXR +Y is up and -Z is forward.
@@ -115,6 +117,7 @@ export class ImmersiveRobot {
 		}
 		this.root.traverse((object) => { object.pointerEvents = "none"; });
 		this.root.visible = false;
+		this.silhouette = new ImmersiveArmSilhouette(scene, this.root, this.appearance.surface);
 	}
 
 	alignmentGeometry(): ArmMatrices | null {
@@ -183,6 +186,7 @@ export class ImmersiveRobot {
 
 	dispose() {
 		this.root.removeFromParent();
+		this.silhouette.dispose();
 		this.appearance.dispose();
 	}
 
