@@ -148,9 +148,14 @@ export class PanelSystem extends createSystem({
 
                 });
             }
+			const closeAlignment = () => {
+				if (alignment.pending) return;
+				if (alignment.state?.active) alignment.command({action: "end"});
+				else alignment.open = false;
+			};
 			onClick("alignment-open", () => {
 				if (alignment.open) {
-					GlobalRefs.teleopPanelRoot?.placeAlignmentPanel();
+					closeAlignment();
 					return;
 				}
 				this.closeExposure();
@@ -164,11 +169,7 @@ export class PanelSystem extends createSystem({
 				}
 				alignment.command({action: "begin", nominal, registration: config.registration});
 			});
-			onClick("alignment-close", () => {
-				if (alignment.pending) return;
-				if (alignment.state?.active) alignment.command({action: "end"});
-				else alignment.open = false;
-			});
+			onClick("alignment-close", closeAlignment);
 			for (const mode of ["A", "B", "C", "D"] as const)
 				onClick(`alignment-mode-${mode}`, () => { alignment.mode = mode; });
 			for (const axis of alignmentAxes) for (const [suffix, step] of [["minus", -1], ["plus", 1]] as const)
@@ -503,6 +504,7 @@ export class PanelSystem extends createSystem({
 		const editing = a?.active === true && !alignment.pending;
 		const live = state.robotFeedback.status === "live" && workspace?.immersiveRegistrationVideoReady === true;
 		properties("alignment-open", {display: !state.workspaceHidden && state.headDisplay.mode === "immersive" ? "flex" : "none"});
+		text("alignment-dock-text", alignment.open ? "CLOSE" : "ALIGN");
 		text("alignment-status", alignment.pending ? "Waiting for robot..." : alignment.error || (a?.active ? live ? "STATIC ONLY | motion paused" : "Waiting for live video/joints" : "N11 required"));
 		text("alignment-spacing", a?.distanceMm === undefined ? "--" : `Base spacing: ${a.distanceMm.toFixed(2)} mm`);
 		text("alignment-lock-text", a?.locked === false ? "62 mm FREE" : "62 mm LOCK");

@@ -22,7 +22,7 @@
       <Text font-size="27" color="#d9e3e7" text="曝光" />
     </Button>
     <Button id="alignment-open" display="none" height="70" width="118" background-color="#35434e" border-radius="24" align-items="center" justify-content="center">
-      <Text font-size="25" color="#d9e3e7" text="ALIGN" />
+      <Text id="alignment-dock-text" font-size="25" color="#d9e3e7" text="ALIGN" />
     </Button>
     <Button id="workspace-visibility-button" height="70" width="118" background-color="#35434e" border-radius="24" align-items="center" justify-content="center">
       <Text id="workspace-visibility-text" font-size="27" color="#d9e3e7" text="隐藏" />

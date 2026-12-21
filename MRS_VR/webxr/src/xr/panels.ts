@@ -349,7 +349,11 @@ if (name !== "console" && name !== "dock") {
 		const head = this.world.player.head, panel = this.alignmentPanel.object3D!;
 		head.getWorldPosition(this.position);
 		head.getWorldQuaternion(this.orientation);
-		panel.position.copy(this.position).add(this.target.set(0.62, 0, -1.35).applyQuaternion(this.orientation));
+		// Place at eye level even when the viewer looks down to select the dock.
+		this.angles.setFromQuaternion(this.orientation, "YXZ");
+		this.angles.set(0, this.angles.y, 0, "YXZ");
+		this.orientation.setFromEuler(this.angles);
+		panel.position.copy(this.position).add(this.target.set(0, 0.12, -1.4).applyQuaternion(this.orientation));
 		panel.quaternion.copy(this.orientation);
 		if (panel.parent) {
 			panel.parent.worldToLocal(panel.position);
