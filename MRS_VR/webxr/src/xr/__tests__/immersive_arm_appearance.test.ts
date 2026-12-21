@@ -1,85 +1,45 @@
 import { BoxGeometry, Group, Mesh, MeshBasicMaterial, Vector3 } from "three";
 import { describe, expect, it } from "vitest";
-import { ImmersiveArmAppearance } from "../immersive_arm_appearance";
+import { ImmersiveArmAppearance, IMMERSIVE_ARM_OPACITY } from "../immersive_arm_appearance";
 
-describe("simplified immersive arm appearance", () => {
-	it("replaces detailed visuals with joint-aligned links and moving gripper blocks on the clone", () => {
-		const source = new Group();
-		source.rotation.set(0.25, -0.4, 0.12);
-		const geometry = new BoxGeometry(0.03, 0.02, 0.06);
-		const material = new MeshBasicMaterial();
-		const addFrame = (parent: Group, name: string) => {
-			const node = new Group();
-			node.name = name;
-			const detail = new Mesh(geometry, material);
-			detail.name = `${name}_visual_0`;
-			detail.position.z = 0.03;
-			node.add(detail);
-			parent.add(node);
-			return node;
-		};
+describe("immersive-only arm appearance", () => {
+	it("changes only the cloned mesh material and render order", () => {
+		const geometry = new BoxGeometry(0.04, 0.06, 0.12);
+		const original = new MeshBasicMaterial({ color: 0x111111 });
+		const source = new Mesh(geometry, original);
+		source.position.set(0.03, -0.02, 0.21);
+		source.quaternion.setFromAxisAngle(new Vector3(0, 0, 1), 0.3);
+		source.scale.set(0.7, 0.9, 1.1);
 
-		for (const side of ["left", "right"]) {
-			const prefix = `openarmx_${side}_`;
-			let previous = addFrame(source, prefix + "link0");
-			previous.position.x = side === "left" ? -0.031 : 0.031;
-			for (let number = 1; number <= 7; number++) {
-				const link = addFrame(previous, prefix + "link" + number);
-				link.position.set(0.01, number % 2 ? 0.07 : -0.06, 0.11);
-				link.rotation.set(0.11, 0.2, -0.15);
-				previous = link;
-			}
-			const hand = addFrame(previous, prefix + "hand");
-			for (const side of ["left", "right"]) {
-				const finger = addFrame(hand, prefix + side + "_finger");
-				finger.position.y = side === "left" ? 0.05 : -0.05;
-			}
-		}
-
-		const clone = source.clone(true);
-		const tracked: Group[] = [];
-		clone.traverse(node => { if (node instanceof Group) tracked.push(node); });
-		const before = tracked.map(node => node.getWorldPosition(new Vector3()));
+		const clone = source.clone();
 		const appearance = new ImmersiveArmAppearance();
 		appearance.apply(clone);
-		tracked.forEach((node, i) => expect(node.getWorldPosition(new Vector3()).distanceTo(before[i])).toBeLessThan(1e-9));
 
-		for (const side of ["left", "right"]) {
-			const prefix = `openarmx_${side}_`;
-			for (let number = 1; number <= 7; number++) {
-				const link = clone.getObjectByName(prefix + "link" + number)!;
-				const next = clone.getObjectByName(prefix + (number < 7 ? "link" + (number + 1) : "hand"))!;
-				expect(link.getObjectByName(link.name + "-joint-marker")?.position.length()).toBe(0);
-				const connector = link.getObjectByName(link.name + "-link-connector");
-				if (next.position.length() > 0) {
-					expect(connector?.localToWorld(new Vector3(0, -0.5, 0)).distanceTo(link.getWorldPosition(new Vector3()))).toBeLessThan(1e-9);
-					expect(connector?.localToWorld(new Vector3(0, 0.5, 0)).distanceTo(next.getWorldPosition(new Vector3()))).toBeLessThan(1e-9);
-				}
-			}
-			const hand = clone.getObjectByName(prefix + "hand")!;
-			const palm = hand.getObjectByName(hand.name + "-gripper-block")!;
-			expect(palm.scale.y).toBeCloseTo(0.02);
-			const finger = clone.getObjectByName(prefix + "left_finger")!;
-			const jaw = finger.getObjectByName(finger.name + "-gripper-block")!;
-			expect(jaw.parent).toBe(finger);
-			expect(jaw.scale.z).toBeCloseTo(0.06);
-			expect(jaw.position.z).toBeCloseTo(0.03);
-			const before = jaw.getWorldPosition(new Vector3());
-			finger.position.y += 0.01;
-			expect(jaw.getWorldPosition(new Vector3()).distanceTo(before)).toBeCloseTo(0.01);
-		}
+		expect(source.material).toBe(original);
+		expect(source.material.opacity).toBe(1);
+		expect(source.renderOrder).toBe(0);
+		expect(clone.geometry).toBe(geometry);
+		expect(clone.position.equals(source.position)).toBe(true);
+		expect(clone.quaternion.equals(source.quaternion)).toBe(true);
+		expect(clone.scale.equals(source.scale)).toBe(true);
+		expect(clone.visible).toBe(source.visible);
+		expect(clone.children.length).toBe(0);
+		expect(clone.material).not.toBe(original);
+		expect(clone.material.transparent).toBe(true);
+		expect(clone.material.opacity).toBe(IMMERSIVE_ARM_OPACITY);
+		expect(clone.material.depthTest).toBe(true);
+		expect(clone.material.depthWrite).toBe(false);
 
-		const eye = clone.clone(true);
-		expect(eye.getObjectByName("openarmx_right_link7-joint-marker")).toBeInstanceOf(Mesh);
-		source.traverse(node => {
-			if (node instanceof Mesh) {
-				expect(node.visible).toBe(true);
-				expect(node.material).toBe(material);
-				expect(clone.getObjectByName(node.name)?.visible).toBe(false);
-			}
-		});
+		const parent = new Group();
+		parent.add(clone);
+		const eye = parent.clone(true);
+		const eyeMesh = eye.children[0] as Mesh;
+		expect(eyeMesh.geometry).toBe(geometry);
+		expect(eyeMesh.material).toBe(clone.material);
+		expect(eyeMesh.quaternion.equals(source.quaternion)).toBe(true);
+		expect(eyeMesh.children.length).toBe(0);
 		appearance.dispose();
 		geometry.dispose();
-		material.dispose();
+		original.dispose();
 	});
 });
