@@ -6,6 +6,7 @@ import {
 	type TeleopTelemetry,
 	useAppStore,
 } from "../lib/store";
+import { alignment, type AlignmentState } from "./model_alignment";
 import { setCameraViewsConfig } from "./camera_views";
 import {
 	buildControllerDevice as buildOpenFlexDevice,
@@ -32,8 +33,27 @@ export class TeleopSystem extends createSystem({}) {
 	private denied = false;
 	private unsubscribeStore: (() => void) | null = null;
 	private xrSession: XRSession | null = null;
+	private alignmentTimeout: number | null = null;
 
 	init() {
+		alignment.send = command => {
+			if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
+				alignment.error = "Not connected";
+				return false;
+			}
+			// Stop client motion before sending begin; server also gates all motion.
+			useAppStore.getState().setTeleopPaused(true);
+			this.sendRelease();
+			alignment.pending = true;
+			alignment.error = "";
+			this.ws.send(JSON.stringify({ type: "model_alignment", data: command }));
+			this.alignmentTimeout = window.setTimeout(() => {
+				// No ACK: fail closed and reset the server's session via reconnect.
+				alignment.error = "No alignment ACK; reconnecting";
+				this.ws?.close();
+			}, 5000);
+			return true;
+		};
 		document.addEventListener("visibilitychange", this.onVisibilityChange);
 		this.xrManager.addEventListener("sessionstart", this.onSessionChange);
 		this.xrManager.addEventListener("sessionend", this.onSessionChange);
@@ -68,6 +88,10 @@ export class TeleopSystem extends createSystem({}) {
 		};
 
 		this.ws.onclose = () => {
+			if (this.alignmentTimeout !== null) window.clearTimeout(this.alignmentTimeout);
+			this.alignmentTimeout = null;
+			if (alignment.blocked) useAppStore.getState().setTeleopPaused(true);
+			alignment.disconnected();
 			this.updateStatus(false);
 			this.setLifecycle(this.denied ? "error" : this.stopped ? "disconnected" : "reconnecting");
 			useAppStore.getState().setTeleopEngaged(false);
@@ -83,7 +107,16 @@ export class TeleopSystem extends createSystem({}) {
 		this.ws.onmessage = (event) => {
 			try {
 				const message = JSON.parse(event.data);
-				if (message.type === "deny") {
+				if (message.type === "model_alignment") {
+					if (this.alignmentTimeout !== null) window.clearTimeout(this.alignmentTimeout);
+					this.alignmentTimeout = null;
+					alignment.receive(message.data as AlignmentState);
+					if (!alignment.state?.active) {
+						this.lastConfig = "";
+						this.sendConfig();
+					}
+					useAppStore.getState().setTeleopPaused(true);
+				} else if (message.type === "deny") {
 					this.denied = true;
 					useAppStore.getState().setConnectionError("另一个头显正在控制本体，请退出后重进");
 					this.setLifecycle("error");
@@ -132,6 +165,10 @@ export class TeleopSystem extends createSystem({}) {
 	}
 
 	public release() {
+		if (this.alignmentTimeout !== null) window.clearTimeout(this.alignmentTimeout);
+		this.alignmentTimeout = null;
+		alignment.send = null;
+		alignment.disconnected();
 		this.stopped = true;
 		this.sendRelease();
 		this.ws?.close();
@@ -165,6 +202,8 @@ export class TeleopSystem extends createSystem({}) {
 		this.xrSession?.addEventListener("visibilitychange", this.onVisibilityChange);
 		if (this.xrSession && !this.ws && !this.stopped) this.connectWS();
 		this.onVisibilityChange();
+		if (!this.xrSession && alignment.state?.active && !alignment.pending)
+			alignment.command({action: "end"});
 	};
 
 	private scheduleReconnect() {
@@ -286,7 +325,7 @@ export class TeleopSystem extends createSystem({}) {
 		const leftGrip = state?.devices.find((device) => device.handedness === "left")?.gamepad?.buttons[1]?.value ?? 0;
 		const rightGrip = state?.devices.find((device) => device.handedness === "right")?.gamepad?.buttons[1]?.value ?? 0;
 		appState.setGripValues(leftGrip, rightGrip);
-		if (appState.teleopPaused || appState.workspaceHidden) {
+		if (alignment.blocked || appState.teleopPaused || appState.workspaceHidden) {
 			appState.setTeleopEngaged(false);
 			return;
 		}

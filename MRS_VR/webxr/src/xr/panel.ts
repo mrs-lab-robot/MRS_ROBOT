@@ -6,6 +6,8 @@ import { type Object3D, Vector3 } from "three";
 import { useAppStore } from "../lib/store";
 import { collectionPhaseLabel, collectionTime, requestCollection, type CollectionAction } from "./collection";
 import { GlobalRefs } from "./global_refs";
+import { getHeadImmersiveConfig } from "./head_display_config";
+import { alignment, type AlignmentAxis } from "./model_alignment";
 import { headWindowDimensions } from "./head_window";
 import type { Slider } from "@pmndrs/uikit-horizon";
 
@@ -19,6 +21,7 @@ type ExposureField = "target_luma" | "fixed_exposure_ms" | "min_exposure_ms" | "
 type ExposureSettings = Pick<ExposureState, ExposureField | "mode">;
 type ExposureDisplayMode = "panel" | "immersive";
 const exposureProfileStorageKey = "mrs-vr-mode-exposure";
+const alignmentAxes = ["x", "y", "z", "rx", "ry", "rz"] as const;
 const exposureSliders = [
  ["target", "target_luma", "", "auto"], ["fixed", "fixed_exposure_ms", "ms", "fixed"],
  ["minimum", "min_exposure_ms", "ms", "auto"], ["maximum", "max_exposure_ms", "ms", "auto"],
@@ -95,6 +98,7 @@ export class PanelSystem extends createSystem({
 			};
 			onClick("recenter-button", () => { if (useAppStore.getState().headDisplay.mode === "panel") this.recenter(); });
 			onClick("head-display-button", () => {
+				if (alignment.blocked || alignment.open) return;
 				const state = useAppStore.getState();
 				state.setHeadDisplay({ mode: state.headDisplay.mode === "panel" ? "immersive" : "panel" });
 			});
@@ -144,7 +148,48 @@ export class PanelSystem extends createSystem({
 
                 });
             }
+			onClick("alignment-open", () => {
+				if (alignment.open) {
+					GlobalRefs.teleopPanelRoot?.placeAlignmentPanel();
+					return;
+				}
+				this.closeExposure();
+				alignment.open = true;
+				GlobalRefs.teleopPanelRoot?.placeAlignmentPanel();
+				const nominal = GlobalRefs.immersiveRobot?.alignmentGeometry();
+				const config = getHeadImmersiveConfig();
+				if (!nominal || !config.calibration?.videoReady) {
+					alignment.error = "Select N11, restart video, refresh";
+					return;
+				}
+				alignment.command({action: "begin", nominal, registration: config.registration});
+			});
+			onClick("alignment-close", () => {
+				if (alignment.pending) return;
+				if (alignment.state?.active) alignment.command({action: "end"});
+				else alignment.open = false;
+			});
+			for (const mode of ["A", "B", "C", "D"] as const)
+				onClick(`alignment-mode-${mode}`, () => { alignment.mode = mode; });
+			for (const axis of alignmentAxes) for (const [suffix, step] of [["minus", -1], ["plus", 1]] as const)
+				onClick(`alignment-${axis}-${suffix}`, () => {
+					if (alignment.state?.active && !alignment.state.bypass &&
+						useAppStore.getState().robotFeedback.status === "live" &&
+						GlobalRefs.teleopPanelRoot?.immersiveRegistrationVideoReady)
+						alignment.command({action: "step", mode: alignment.mode, axis, step});
+				});
+			for (const action of ["lock", "bypass", "undo", "reset", "restore_distance", "restore_layout"] as const)
+				onClick(`alignment-${action}`, () => {
+					if (alignment.state?.active) alignment.command({action});
+				});
+			for (const slot of ["N17", "N18", "N19"])
+				onClick(`alignment-slot-${slot}`, () => { alignment.slot = slot; });
+			for (const action of ["save", "load"])
+				onClick(`alignment-${action}`, () => {
+					if (alignment.state?.active) alignment.command({action, slot: alignment.slot});
+				});
 			onClick("teleop-toggle", () => {
+				if (alignment.blocked) return;
 				const state = useAppStore.getState();
 				state.setTeleopPaused(!state.teleopPaused);
 			});
@@ -168,7 +213,7 @@ export class PanelSystem extends createSystem({
 				if (workspace && useAppStore.getState().headDisplay.mode === "panel") workspace.setVideoDistance(workspace.videoDistance + headWindowDimensions().distanceStep);
 			});
 			const content = document.getElementById("panel-content");
-			if (name === "dock" || name === "console" || name === "exposure") {
+			if (name === "dock" || name === "console" || name === "exposure" || name === "alignment") {
 				content?.addEventListener("pointerdown", (event) => {
 					if (getPointerById(event.pointerId)?.getPointerCapture())
 						GlobalRefs.teleopPanelRoot?.interactionPointers.add(`${entity.index}:${event.pointerId}`);
@@ -439,7 +484,7 @@ export class PanelSystem extends createSystem({
 		if (this.confirmation && this.confirmation.revision !== collection.revision) this.confirmation = null;
 		const display = JSON.stringify([state.connectionStatus, state.connectionError, state.videoStatus,
 			collection, state.collectionPending, state.collectionError, state.cameraConfig,
-			state.robotFeedback, state.poseMode, state.teleopSettings, state.headDisplay.mode, workspace?.mode, workspace?.videoDistance, Boolean(this.drag), state.teleopEngaged, state.teleopPaused, state.teleopResumePending, state.workspaceHidden, this.confirmation, this.exposureState, this.exposureDraft, this.exposureDragging, this.exposureSettingsOpen, this.exposureModalOpen, this.exposurePending, this.exposureMessage]);
+			state.robotFeedback, state.poseMode, state.teleopSettings, state.headDisplay.mode, workspace?.mode, workspace?.videoDistance, Boolean(this.drag), state.teleopEngaged, state.teleopPaused, state.teleopResumePending, state.workspaceHidden, this.confirmation, this.exposureState, this.exposureDraft, this.exposureDragging, this.exposureSettingsOpen, this.exposureModalOpen, this.exposurePending, this.exposureMessage, alignment.state, alignment.open, alignment.pending, alignment.mode, alignment.slot, alignment.error, workspace?.immersiveRegistrationVideoReady]);
 		if (display === this.lastDisplay) return;
 		this.lastDisplay = display;
 		const properties = (id: string, value: Record<string, unknown>) => {
@@ -454,6 +499,36 @@ export class PanelSystem extends createSystem({
 		};
 		const text = (id: string, value: string) => properties(id, { text: value });
 		const connected = state.connectionStatus === "connected";
+		const a = alignment.state;
+		const editing = a?.active === true && !alignment.pending;
+		const live = state.robotFeedback.status === "live" && workspace?.immersiveRegistrationVideoReady === true;
+		properties("alignment-open", {display: !state.workspaceHidden && state.headDisplay.mode === "immersive" ? "flex" : "none"});
+		text("alignment-status", alignment.pending ? "Waiting for robot..." : alignment.error || (a?.active ? live ? "STATIC ONLY | motion paused" : "Waiting for live video/joints" : "N11 required"));
+		text("alignment-spacing", a?.distanceMm === undefined ? "--" : `Base spacing: ${a.distanceMm.toFixed(2)} mm`);
+		text("alignment-lock-text", a?.locked === false ? "62 mm FREE" : "62 mm LOCK");
+		text("alignment-bypass-text", a?.bypass ? "Show edited" : "Compare N11");
+		const offsets = (side: "left" | "right") => {
+			const o = a?.offsets?.[side];
+			return o ? `${side === "left" ? "L" : "R"} mm ${o.mm.map(n=>n.toFixed(1)).join(" / ")} | deg ${o.deg.map(n=>n.toFixed(1)).join(" / ")}` : "--";
+		};
+		text("alignment-left", offsets("left"));
+		text("alignment-right", offsets("right"));
+		for (const mode of ["A", "B", "C", "D"]) properties(`alignment-mode-${mode}`, {backgroundColor: alignment.mode === mode ? 0x50665d : 0x44535f});
+		for (const slot of ["N17", "N18", "N19"]) properties(`alignment-slot-${slot}`, {backgroundColor: alignment.slot === slot ? 0x50665d : 0x44535f});
+		for (const axis of alignmentAxes) {
+			const allowed = alignment.mode !== "B" || ["x", "ry", "rz"].includes(axis);
+			properties(`alignment-row-${axis}`, {display: allowed ? "flex" : "none"});
+			const label = alignment.mode === "B" && axis === "x" ? "Outward (mm)" :
+				alignment.mode === "B" && axis === "rz" ? "Outward (deg)" :
+				alignment.mode === "B" && axis === "ry" ? "Mirror Rot Y (deg)" :
+				({x:"X right (mm)", y:"Y forward (mm)", z:"Z up (mm)", rx:"Rot X (deg)", ry:"Rot Y (deg)", rz:"Rot Z (deg)"} as Record<AlignmentAxis,string>)[axis];
+			text(`alignment-label-${axis}`, label);
+			for (const suffix of ["minus", "plus"]) properties(`alignment-${axis}-${suffix}`, {opacity: editing && live && !a?.bypass ? 1 : .4, pointerEvents: editing && live && !a?.bypass ? "auto" : "none"});
+		}
+		for (const action of ["lock", "bypass", "undo", "reset", "restore_distance", "restore_layout", "save", "load"]) {
+			const available = editing && (action !== "undo" || a?.canUndo);
+			properties(`alignment-${action}`, {opacity: available ? 1 : .4, pointerEvents: available ? "auto" : "none"});
+		}
         const exposure = this.exposureState;
         const editable = Boolean(exposure?.enabled) && !this.exposurePending;
         const settings = exposure ? {...exposure,...this.exposureDraft} : null;
@@ -488,7 +563,7 @@ export class PanelSystem extends createSystem({
 		text("workspace-visibility-text", state.workspaceHidden ? "显示 · 已暂停" : "隐藏");
 		const dock = this.documents.get(workspace?.dockPanel.index ?? -1);
 		if (dock && state.workspaceHidden !== this.lastWorkspaceHidden) {
-			dock.rootElement?.setProperties({ width: state.workspaceHidden ? 260 : 900 });
+			dock.rootElement?.setProperties({ width: state.workspaceHidden ? 260 : 1000 });
 			dock.getElementById("panel-content")?.setProperties({ justifyContent: state.workspaceHidden ? "center" : "flex-start" });
 			this.lastWorkspaceHidden = state.workspaceHidden;
 		}

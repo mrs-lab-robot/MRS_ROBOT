@@ -6,6 +6,7 @@ import armBases from "../../../config/immersive-arm-bases.json";
 import { getHeadDisplayConfig, getHeadImmersiveConfig } from "./head_display_config";
 import { readStereoRegistration, eyeWorldPosition, registeredModelWorld, headAxisCorrection, type StereoRegistration } from "./stereo_registration";
 import { JointHistory } from "./joint_history";
+import { alignment, type ArmMatrices } from "./model_alignment";
 
 export class ImmersiveRobot {
 	readonly root = new Group();
@@ -25,6 +26,9 @@ export class ImmersiveRobot {
 	private stereoHead: Object3D | undefined;
 	private stereoModels = new Map<"left" | "right", { anchor: Group; articulation: ArticulatedRobot; head: Object3D }>();
 	private history = new JointHistory();
+	private nominalBases: ArmMatrices | null = null;
+	private baseLocals = new Map<"left" | "right", Matrix4>();
+	private renderedAlignment = new WeakMap<Group, ArmMatrices>();
 	private maxJointGapUs = 100_000;
 	private feedbackFresh = false;
 	private currentComplete = false;
@@ -42,6 +46,17 @@ export class ImmersiveRobot {
 		this.model.rotation.set(-Math.PI / 2, 0, Math.PI / 2);
 		this.root.add(this.model);
 		this.applyIKArmBaseLayout();
+		const baseFrame = this.model.getObjectByName("head_base_link");
+		if (baseFrame) {
+			const left = this.model.getObjectByName("openarmx_left_link0")!;
+			const right = this.model.getObjectByName("openarmx_right_link0")!;
+			this.nominalBases = {
+				left: baseFrame.matrixWorld.clone().invert().multiply(left.matrixWorld).transpose().toArray(),
+				right: baseFrame.matrixWorld.clone().invert().multiply(right.matrixWorld).transpose().toArray(),
+			};
+			this.baseLocals.set("left", left.matrix.clone());
+			this.baseLocals.set("right", right.matrix.clone());
+		}
 		this.articulation = new ArticulatedRobot(this.model);
 		this.head = this.model.getObjectByName("head_yaw_link")!;
 		this.root.updateWorldMatrix(true, true);
@@ -100,6 +115,34 @@ export class ImmersiveRobot {
 		}
 		this.root.traverse((object) => { object.pointerEvents = "none"; });
 		this.root.visible = false;
+	}
+
+	alignmentGeometry(): ArmMatrices | null {
+		return this.staticComparison && this.stereo && getHeadImmersiveConfig().calibration?.profile === "N11"
+			? this.nominalBases : null;
+	}
+
+	private renderAlignment(anchor: Group) {
+		if (!this.nominalBases) return;
+		const reference = anchor.getObjectByName("head_base_link");
+		if (!reference) return;
+		const matrices = alignment.state?.active && !alignment.state.bypass ? alignment.state.matrices : undefined;
+		const previous = this.renderedAlignment.get(anchor);
+		if (previous === matrices) return;
+		if (matrices) this.renderedAlignment.set(anchor, matrices);
+		else this.renderedAlignment.delete(anchor);
+		// Both per-eye clones share the same two server-calculated base transforms.
+		// Never touch the nominal robot, IK, wrist windows, or actual joint feedback.
+		for (const side of ["left", "right"] as const) {
+			const node = anchor.getObjectByName(`openarmx_${side}_link0`);
+			const nominal = this.baseLocals.get(side);
+			if (!node?.parent || !nominal) continue;
+			const matrix = matrices?.[side];
+			const local = matrix ? node.parent.matrixWorld.clone().invert()
+				.multiply(reference.matrixWorld)
+				.multiply(new Matrix4().fromArray(matrix).transpose()) : nominal;
+			local.decompose(node.position, node.quaternion, node.scale);
+		}
 	}
 
 	private applyIKArmBaseLayout() {
@@ -205,6 +248,7 @@ export class ImmersiveRobot {
 			// Evaluate arm and camera FK from the same joint sample.
 			eye.articulation.apply(sampled);
 			eye.anchor.updateWorldMatrix(true, true);
+			this.renderAlignment(eye.anchor);
 			const modelFromHead = eye.anchor.matrixWorld.clone().invert().multiply(eye.head.matrixWorld);
 			if (this.staticComparison) modelFromHead.multiply(headAxisCorrection(
 				sampled.openarmx_head_yaw_joint, this.axisTiltDeg, this.axisDisplacementMm));

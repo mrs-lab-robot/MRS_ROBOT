@@ -18,6 +18,7 @@ from fastapi.staticfiles import StaticFiles
 from video.router import create_video_router
 
 from .protocol import LegacyUdpTranslator
+from .model_alignment import AlignmentSession
 from .feedback import JointFeedback, create_feedback_router
 from .collection import create_collection_router
 from .exposure import create_exposure_router
@@ -79,6 +80,7 @@ def create_app(*, udp_host="127.0.0.1", udp_port=5100, frame_timeout=0.4,
             return
 
         translator = LegacyUdpTranslator()
+        alignment = AlignmentSession()
         last_xr_frame = time.monotonic()
         try:
             await websocket.send_json({"type": "config", "data": {"input_mode": "controller"}})
@@ -100,6 +102,19 @@ def create_app(*, udp_host="127.0.0.1", udp_port=5100, frame_timeout=0.4,
                     continue
                 if isinstance(message, dict) and message.get("type") == "xr_state":
                     last_xr_frame = time.monotonic()
+                if isinstance(message, dict) and message.get("type") == "model_alignment":
+                    # Single XR owner; no motion datagrams during static alignment.
+                    forward(translator.release())
+                    error = None
+                    try:
+                        alignment.command(message.get("data"))
+                    except (ValueError, TypeError, KeyError, AttributeError, OSError) as exc:
+                        error = str(exc)
+                    await websocket.send_json({"type": "model_alignment", "data": alignment.reply(error)})
+                    continue
+                if alignment.active:
+                    forward(translator.release())
+                    continue
                 forward(translator.process(message))
                 if isinstance(message, dict) and message.get("type") == "vr_config":
                     await websocket.send_json({"type": "vr_config_status", "data": {

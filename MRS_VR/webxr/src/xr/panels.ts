@@ -43,6 +43,7 @@ import { FisheyeBackground } from "./fisheye_background";
 import { headWindowDimensions, sidePanelHeight } from "./head_window";
 import { getHeadDisplayConfig, getHeadImmersiveConfig } from "./head_display_config";
 import { ImmersiveBackground } from "./immersive_background";
+import { alignment } from "./model_alignment";
 import { shouldShowWristWindow } from "./wrist_visibility";
 
 const DOCK_SCALE = 4;
@@ -88,6 +89,7 @@ export class WorkspacePanel {
 	public statusPanel: Entity;
 	public dockPanel: Entity;
 	public exposurePanel: Entity;
+	public alignmentPanel: Entity;
 	private exposureOpen = false;
 	private dockNeedsLayout = true;
 	public cameraFrames = new Map<string, Entity>();
@@ -158,6 +160,13 @@ export class WorkspacePanel {
 		this.exposurePanel.object3D!.visible = false;
 		this.exposurePanel.object3D!.pointerEvents = "none";
 		this.exposurePanel.object3D!.intersectChildren = false;
+		this.alignmentPanel = world.createTransformEntity().addComponent(Interactable).addComponent(PanelUI, {
+			config: "./ui/model-alignment.json", maxWidth: 0.67, maxHeight: 0.85,
+		});
+		this.alignmentPanel.object3D!.name = "openflex-panel-alignment";
+		this.alignmentPanel.object3D!.visible = false;
+		this.alignmentPanel.object3D!.pointerEvents = "none";
+		this.alignmentPanel.object3D!.intersectChildren = false;
 		this.statusCanvas.width = 1750;
 		this.statusCanvas.height = 200;
 		this.statusTexture = new CanvasTexture(this.statusCanvas);
@@ -336,6 +345,18 @@ if (name !== "console" && name !== "dock") {
 		this.exposureOpen = open;
 	}
 
+	placeAlignmentPanel() {
+		const head = this.world.player.head, panel = this.alignmentPanel.object3D!;
+		head.getWorldPosition(this.position);
+		head.getWorldQuaternion(this.orientation);
+		panel.position.copy(this.position).add(this.target.set(0.62, 0, -1.35).applyQuaternion(this.orientation));
+		panel.quaternion.copy(this.orientation);
+		if (panel.parent) {
+			panel.parent.worldToLocal(panel.position);
+			panel.quaternion.premultiply(panel.parent.getWorldQuaternion(this.parentOrientation).invert());
+		}
+	}
+
 	private facePanels() {
 		this.world.player.head.getWorldPosition(this.target);
 		const console = this.panelEntity.object3D!;
@@ -495,7 +516,11 @@ if (name !== "console" && name !== "dock") {
 			object.pointerEvents = interactive ? "auto" : "none";
 			object.intersectChildren = interactive;
 		}
-		const exposureVisible = this.exposureOpen && immersive && !hidden;
+		const alignmentVisible = alignment.open && immersive && !hidden;
+		this.alignmentPanel.object3D!.visible = alignmentVisible;
+		this.alignmentPanel.object3D!.pointerEvents = alignmentVisible ? "auto" : "none";
+		this.alignmentPanel.object3D!.intersectChildren = alignmentVisible;
+		const exposureVisible = this.exposureOpen && immersive && !hidden && !alignment.open;
 		this.exposurePanel.object3D!.visible = exposureVisible;
 		this.exposurePanel.object3D!.pointerEvents = exposureVisible ? "auto" : "none";
 		this.exposurePanel.object3D!.intersectChildren = exposureVisible;

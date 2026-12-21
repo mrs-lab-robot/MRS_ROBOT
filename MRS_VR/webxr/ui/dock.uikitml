@@ -1,4 +1,4 @@
-<Container width="900" height="90" overflow="hidden">
+<Container width="1000" height="90" overflow="hidden">
   <Container id="panel-content" width="100%" height="100%" background-color="#34414b" background-opacity="0.86" border-radius="36" padding="10" flex-direction="row" gap="10" align-items="center">
     <Button id="video-farther-button" height="70" width="72" background-color="#34414b" border-radius="24" align-items="center" justify-content="center">
       <Text font-size="34" color="#d9e3e7" text="−" />
@@ -20,6 +20,9 @@
     </Button>
     <Button id="exposure-open-immersive" display="none" height="70" width="118" background-color="#35434e" border-radius="24" align-items="center" justify-content="center">
       <Text font-size="27" color="#d9e3e7" text="曝光" />
+    </Button>
+    <Button id="alignment-open" display="none" height="70" width="118" background-color="#35434e" border-radius="24" align-items="center" justify-content="center">
+      <Text font-size="25" color="#d9e3e7" text="ALIGN" />
     </Button>
     <Button id="workspace-visibility-button" height="70" width="118" background-color="#35434e" border-radius="24" align-items="center" justify-content="center">
       <Text id="workspace-visibility-text" font-size="27" color="#d9e3e7" text="隐藏" />
