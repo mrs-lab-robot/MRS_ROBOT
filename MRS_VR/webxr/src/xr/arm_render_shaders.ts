@@ -54,6 +54,10 @@ uniform float seamOpacity;
 uniform float creaseWidth;
 uniform float creaseOpacity;
 uniform float majorCreaseSupport;
+uniform int requiredSupportPairs;
+uniform bool useRawEdges;
+uniform sampler2D leftRawEdges;
+uniform sampler2D rightRawEdges;
 uniform bool suppressGripperCreases;
 uniform float shading;
 uniform float haloWidth;
@@ -121,18 +125,24 @@ float majorCreaseAt(vec2 uv, bool right, vec2 stepUV, vec2 supportUV, vec2 texel
 	// Starting from the original 35-degree structural-angle criterion.
 	float edge = 1.0 - smoothstep(0.72, 0.819152, dot(n0, n1));
 	if (edge < 0.02) return 0.0;
+	if (requiredSupportPairs == 0) return edge;
 	vec2 spread = sign(stepUV) * supportUV;
 	vec2 along = abs(stepUV.x) > 0.0 ? vec2(0.0, supportUV.y) : vec2(supportUV.x, 0.0);
+	int validPairs = 0;
 	for (int i = -1; i <= 1; ++i) {
 		vec2 tangent = float(i) * along;
 		vec4 a = readPart(uv - spread + tangent, right, texel);
 		vec4 b = readPart(uv + stepUV + spread + tangent, right, texel);
-		if (idOf(a) != part || idOf(b) != part) return 0.0;
+		if (idOf(a) != part || idOf(b) != part) {
+			if (requiredSupportPairs == 3) return 0.0;
+			continue;
+		}
 		vec3 na = normalOf(a);
 		vec3 nb = normalOf(b);
-		if (dot(n0, na) < 0.88 || dot(n1, nb) < 0.88 || dot(na, nb) > 0.819152) return 0.0;
+		if (dot(n0, na) >= 0.88 && dot(n1, nb) >= 0.88 && dot(na, nb) <= 0.819152) validPairs++;
+		else if (requiredSupportPairs == 3) return 0.0;
 	}
-	return edge;
+	return validPairs >= requiredSupportPairs ? edge : 0.0;
 }
 float majorCreaseLine(vec2 uv, bool right, vec2 offset, vec2 supportUV, vec2 texel, vec4 p) {
 	float e = majorCreaseAt(uv, right, vec2(offset.x, 0.0), supportUV, texel, p);
@@ -219,6 +229,10 @@ void main() {
 					crease = majorCreaseSupport > 0.0
 						? majorCreaseLine(maskUV, right, offset, max(pixel * majorCreaseSupport, texel), texel, p) * strength
 						: lineAt(maskUV, right, offset, texel, p, true) * strength;
+					if (useRawEdges) {
+						float raw = right ? texture2D(rightRawEdges, maskUV).r : texture2D(leftRawEdges, maskUV).r;
+						crease = max(crease, raw);
+					}
 				}
 				if (bandWidth > 0.0) {
 					a += bandOpacity * lineAt(maskUV, right, max(pixel * bandWidth, texel), texel, p, false);
@@ -234,5 +248,72 @@ void main() {
 		gl_FragColor = vec4(rgb / alpha, alpha);
 	}
 	#include <colorspace_fragment>
+}
+`;
+
+// One instanced screen-space quad per original 35-degree mesh edge. Its
+// coverage is combined with the visible crease mask, not drawn over the scene.
+export const rawEdgeVertex = `
+attribute vec3 segmentStart;
+attribute vec3 segmentEnd;
+uniform vec2 targetSize;
+uniform float lineWidth;
+varying vec2 lineCoord;
+varying float lineLength;
+varying vec2 inverseDepth;
+void main() {
+	vec3 a = (modelViewMatrix * vec4(segmentStart, 1.0)).xyz;
+	vec3 b = (modelViewMatrix * vec4(segmentEnd, 1.0)).xyz;
+	// Clip in camera space before dividing by w (perspective XR projection).
+	float nearDepth = projectionMatrix[3][2] / (projectionMatrix[2][2] - 1.0);
+	float da = -a.z;
+	float db = -b.z;
+	if (max(da, db) <= nearDepth) {
+		gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+		lineCoord = vec2(0.0); lineLength = 0.0; inverseDepth = vec2(1.0);
+		return;
+	}
+	if (da < nearDepth) a = mix(a, b, (nearDepth - da) / (db - da));
+	if (db < nearDepth) b = mix(b, a, (nearDepth - db) / (-a.z - db));
+	vec4 ca = projectionMatrix * vec4(a, 1.0);
+	vec4 cb = projectionMatrix * vec4(b, 1.0);
+	vec2 pa = ca.xy / ca.w * targetSize * 0.5;
+	vec2 pb = cb.xy / cb.w * targetSize * 0.5;
+	vec2 delta = pb - pa;
+	float len = length(delta);
+	vec2 axis = len > 0.00001 ? delta / len : vec2(1.0, 0.0);
+	vec2 normal = vec2(-axis.y, axis.x);
+	float extent = lineWidth * 0.5 + 0.5;
+	float along = position.x * len + (2.0 * position.x - 1.0) * extent;
+	float across = position.y * extent;
+	vec2 px = pa + along * axis + across * normal;
+	gl_Position = vec4(px * 2.0 / targetSize, 0.0, 1.0);
+	lineCoord = vec2(along, across);
+	lineLength = len;
+	inverseDepth = vec2(1.0 / -a.z, 1.0 / -b.z);
+}
+`;
+export const rawEdgeFragment = `
+uniform highp sampler2D surfaceDepth;
+uniform vec2 targetSize;
+uniform vec2 depthCoefficients;
+uniform float lineWidth;
+uniform float maxBehind;
+varying vec2 lineCoord;
+varying float lineLength;
+varying vec2 inverseDepth;
+void main() {
+	float along = clamp(lineCoord.x, 0.0, lineLength);
+	float d = length(vec2(lineCoord.x - along, lineCoord.y));
+	float a = clamp(lineWidth * 0.5 + 0.5 - d, 0.0, 1.0);
+	if (a <= 0.0) discard;
+	if (maxBehind >= 0.0) {
+		float t = along / max(lineLength, 0.00001);
+		float edgeDepth = 1.0 / mix(inverseDepth.x, inverseDepth.y, t);
+		float z = texture2D(surfaceDepth, gl_FragCoord.xy / targetSize).r;
+		float frontDepth = depthCoefficients.y / (2.0 * z - 1.0 + depthCoefficients.x);
+		if (edgeDepth > frontDepth + maxBehind) discard;
+	}
+	gl_FragColor = vec4(a);
 }
 `;

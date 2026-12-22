@@ -15,6 +15,9 @@ export interface ArmRenderStyle {
 	crease_width_px: number;
 	crease_opacity: number;
 	major_crease_support_px?: number;
+	required_support_pairs?: number;
+	// Undefined disables geometry edges; -1 allows all depths, otherwise mm.
+	raw_edge_max_depth_mm?: number;
 	suppress_gripper_creases?: boolean;
 	shading: number;
 	halo_color?: string;

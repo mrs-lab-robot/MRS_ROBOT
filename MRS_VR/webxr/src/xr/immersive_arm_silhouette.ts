@@ -1,10 +1,12 @@
 import {
-	ArrayCamera, Camera, Color, Mesh, MeshBasicMaterial, PlaneGeometry, Scene,
-	ShaderMaterial, Vector2, WebGLRenderTarget, type Object3D, type WebGLRenderer,
+	ArrayCamera, Camera, Color, CustomBlending, DepthTexture, DoubleSide, EdgesGeometry,
+	Float32BufferAttribute, InstancedBufferAttribute, InstancedBufferGeometry, MaxEquation,
+	Mesh, MeshBasicMaterial, OneFactor, PlaneGeometry, Scene, ShaderMaterial,
+	UnsignedIntType, Vector2, WebGLRenderTarget, type BufferGeometry, type Object3D, type WebGLRenderer,
 } from "three";
 
 import { armPartId, DEFAULT_ARM_RENDER_STYLE, readArmRenderStyle, type ArmRenderStyle } from "./arm_render_style";
-import { detailMaskVertex, detailMaskFragment, overlayVertex, overlayFragment } from "./arm_render_shaders";
+import { detailMaskVertex, detailMaskFragment, overlayVertex, overlayFragment, rawEdgeVertex, rawEdgeFragment } from "./arm_render_shaders";
 
 const MASK_LIMIT = 720;
 const DETAIL_MASK_LIMIT = 1024;
@@ -22,7 +24,27 @@ export class ImmersiveArmSilhouette {
 	});
 	private readonly targets = [0, 1].map(() => new WebGLRenderTarget(1, 1, {
 		depthBuffer: true, stencilBuffer: false,
+		depthTexture: new DepthTexture(1, 1, UnsignedIntType),
 	}));
+	private readonly edgeScene = new Scene();
+	private readonly edgeTargets = [0, 1].map(() => new WebGLRenderTarget(1, 1, {
+		depthBuffer: false, stencilBuffer: false,
+	}));
+	private readonly edgeMaterial = new ShaderMaterial({
+		vertexShader: rawEdgeVertex, fragmentShader: rawEdgeFragment,
+		toneMapped: false, transparent: true, side: DoubleSide,
+		depthTest: false, depthWrite: false, blending: CustomBlending,
+		blendEquation: MaxEquation, blendSrc: OneFactor, blendDst: OneFactor,
+		blendEquationAlpha: MaxEquation, blendSrcAlpha: OneFactor, blendDstAlpha: OneFactor,
+		uniforms: {
+			surfaceDepth: { value: this.targets[0].depthTexture },
+			targetSize: { value: new Vector2() },
+			depthCoefficients: { value: new Vector2() },
+			lineWidth: { value: 1.2 },
+			maxBehind: { value: -1 },
+		},
+	});
+	private readonly edgeGeometries = new Map<BufferGeometry, InstancedBufferGeometry>();
 	private readonly material = new ShaderMaterial({
 		vertexShader: overlayVertex, fragmentShader: overlayFragment, transparent: true, toneMapped: false,
 		depthTest: false, depthWrite: false,
@@ -52,6 +74,10 @@ export class ImmersiveArmSilhouette {
 			creaseWidth: { value: 0 },
 			creaseOpacity: { value: 0 },
 			majorCreaseSupport: { value: 0 },
+			requiredSupportPairs: { value: 3 },
+			useRawEdges: { value: false },
+			leftRawEdges: { value: this.targets[0].texture },
+			rightRawEdges: { value: this.targets[1].texture },
 			suppressGripperCreases: { value: false },
 			shading: { value: 0 },
 			haloWidth: { value: 0 },
@@ -61,7 +87,7 @@ export class ImmersiveArmSilhouette {
 		},
 	});
 	private readonly overlay = new Mesh(new PlaneGeometry(2, 2), this.material);
-	private readonly pairs: { source: Mesh; mask: Mesh }[] = [];
+	private readonly pairs: { source: Mesh; mask: Mesh; edge?: Mesh }[] = [];
 	private readonly previousRender: Scene["onBeforeRender"];
 	private readonly beforeRender: Scene["onBeforeRender"];
 	private readonly clearColor = new Color();
@@ -130,6 +156,10 @@ export class ImmersiveArmSilhouette {
 		u.creaseWidth.value = style.crease_width_px;
 		u.creaseOpacity.value = style.crease_opacity;
 		u.majorCreaseSupport.value = style.major_crease_support_px ?? 0;
+		u.requiredSupportPairs.value = style.required_support_pairs ?? 3;
+		u.useRawEdges.value = style.raw_edge_max_depth_mm !== undefined;
+		u.leftRawEdges.value = u.useRawEdges.value ? this.edgeTargets[0].texture : this.targets[0].texture;
+		u.rightRawEdges.value = u.useRawEdges.value ? this.edgeTargets[1].texture : this.targets[1].texture;
 		u.suppressGripperCreases.value = style.suppress_gripper_creases ?? false;
 		u.shading.value = style.shading;
 		u.haloWidth.value = style.halo_width_px ?? 0;
@@ -182,9 +212,9 @@ export class ImmersiveArmSilhouette {
 			renderer.autoClear = false;
 			renderer.setClearColor(0, 0);
 			this.drawMask(renderer, left, this.targets[0], this.material.uniforms.leftStep.value,
-				this.material.uniforms.leftPixel.value, this.material.uniforms.leftTexel.value);
+				this.material.uniforms.leftPixel.value, this.material.uniforms.leftTexel.value, this.edgeTargets[0]);
 			this.drawMask(renderer, right, this.targets[1], this.material.uniforms.rightStep.value,
-				this.material.uniforms.rightPixel.value, this.material.uniforms.rightTexel.value);
+				this.material.uniforms.rightPixel.value, this.material.uniforms.rightTexel.value, this.edgeTargets[1]);
 			this.overlay.visible = true;
 			this.armSurface.visible = false;
 		} catch (error) {
@@ -201,6 +231,7 @@ export class ImmersiveArmSilhouette {
 	private drawMask(
 		renderer: WebGLRenderer, eye: Camera & { viewport?: { z: number; w: number } },
 		target: WebGLRenderTarget, stepUV: Vector2, pixelUV: Vector2, texelUV: Vector2,
+		edgeTarget: WebGLRenderTarget,
 	) {
 		const { z: width, w: height } = eye.viewport!;
 		const legacy = this.style.id === "R00";
@@ -233,6 +264,69 @@ export class ImmersiveArmSilhouette {
 		if (!legacy) renderer.state?.buffers.depth.setMask(true);
 		renderer.clear(true, true, false);
 		renderer.render(this.maskScene, this.maskCamera);
+		if (this.style.raw_edge_max_depth_mm !== undefined) {
+			this.drawRawEdges(renderer, target, edgeTarget, maskWidth, maskHeight, eye);
+		}
+	}
+
+	/** Generate the A-style mesh edge list lazily, sharing it between eye clones.
+	 * Instanced quads make the requested width independent of WebGL lineWidth.
+	 */
+	private edgeGeometry(source: BufferGeometry): InstancedBufferGeometry {
+		const cached = this.edgeGeometries.get(source);
+		if (cached) return cached;
+		const edges = new EdgesGeometry(source, 35);
+		const points = edges.getAttribute("position");
+		const count = points.count / 2;
+		const starts = new Float32Array(count * 3);
+		const ends = new Float32Array(count * 3);
+		for (let i = 0; i < count; i++) {
+			const a = i * 2, b = a + 1;
+			starts.set([points.getX(a), points.getY(a), points.getZ(a)], i * 3);
+			ends.set([points.getX(b), points.getY(b), points.getZ(b)], i * 3);
+		}
+		edges.dispose();
+		const geometry = new InstancedBufferGeometry();
+		geometry.setAttribute("position", new Float32BufferAttribute([
+			0,-1,0, 1,-1,0, 1,1,0, 0,-1,0, 1,1,0, 0,1,0,
+		], 3));
+		geometry.setAttribute("segmentStart", new InstancedBufferAttribute(starts, 3));
+		geometry.setAttribute("segmentEnd", new InstancedBufferAttribute(ends, 3));
+		geometry.instanceCount = count;
+		this.edgeGeometries.set(source, geometry);
+		return geometry;
+	}
+
+	private drawRawEdges(
+		renderer: WebGLRenderer, surfaceTarget: WebGLRenderTarget, target: WebGLRenderTarget,
+		width: number, height: number, eye: Camera,
+	) {
+		if (target.width !== width || target.height !== height) target.setSize(width, height);
+		for (const pair of this.pairs) {
+			if (!pair.edge && pair.mask.visible) {
+				const edge = new Mesh(this.edgeGeometry(pair.source.geometry), this.edgeMaterial);
+				edge.matrixAutoUpdate = false;
+				edge.frustumCulled = false;
+				this.edgeScene.add(edge);
+				pair.edge = edge;
+			}
+			if (!pair.edge) continue;
+			pair.edge.visible = pair.mask.visible;
+			if (pair.edge.visible) {
+				pair.edge.matrix.copy(pair.mask.matrix);
+				pair.edge.matrixWorldNeedsUpdate = true;
+			}
+		}
+		const u = this.edgeMaterial.uniforms;
+		u.surfaceDepth.value = surfaceTarget.depthTexture;
+		u.targetSize.value.set(width, height);
+		u.depthCoefficients.value.set(eye.projectionMatrix.elements[10], eye.projectionMatrix.elements[14]);
+		u.lineWidth.value = this.style.crease_width_px * width / 860;
+		const behind = this.style.raw_edge_max_depth_mm!;
+		u.maxBehind.value = behind < 0 ? -1 : behind / 1000;
+		renderer.setRenderTarget(target);
+		renderer.clear(true, false, false);
+		renderer.render(this.edgeScene, this.maskCamera);
 	}
 
 	dispose() {
@@ -244,6 +338,10 @@ export class ImmersiveArmSilhouette {
 		this.material.dispose();
 		this.maskMaterial.dispose();
 		this.detailMaskMaterial.dispose();
-		for (const target of this.targets) target.dispose();
+		this.edgeMaterial.dispose();
+		for (const geometry of this.edgeGeometries.values()) geometry.dispose();
+		this.edgeGeometries.clear();
+		this.edgeScene.clear();
+		for (const target of [...this.targets, ...this.edgeTargets]) target.dispose();
 	}
 }
