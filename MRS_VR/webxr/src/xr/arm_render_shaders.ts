@@ -1,0 +1,194 @@
+// This pass writes data, not display colors: R = URDF link ID / 255,
+// G/B = camera-space surface normal (octahedral), A = coverage.
+// A depth buffer keeps only the frontmost surface of the actual articulated arm.
+export const detailMaskVertex = `
+varying vec3 viewPosition;
+void main() {
+	vec4 p = modelViewMatrix * vec4(position, 1.0);
+	viewPosition = p.xyz;
+	gl_Position = projectionMatrix * p;
+}
+`;
+export const detailMaskFragment = `
+uniform float partId;
+varying vec3 viewPosition;
+void main() {
+	vec3 n = normalize(cross(dFdx(viewPosition), dFdy(viewPosition)));
+	if (n.z < 0.0) n = -n;
+	vec2 oct = n.xy / max(abs(n.x) + abs(n.y) + abs(n.z), 0.00001);
+	gl_FragColor = vec4(partId / 255.0, oct * 0.5 + 0.5, 1.0);
+}
+`;
+
+export const overlayVertex = `
+varying vec2 maskUV;
+void main() {
+	maskUV = uv;
+	gl_Position = vec4(position.xy, 0.0, 1.0);
+}
+`;
+
+export const overlayFragment = `
+uniform sampler2D leftMask;
+uniform sampler2D rightMask;
+uniform vec2 leftStep;
+uniform vec2 rightStep;
+uniform vec2 leftPixel;
+uniform vec2 rightPixel;
+uniform vec2 leftTexel;
+uniform vec2 rightTexel;
+uniform float rightEye;
+uniform bool legacy;
+uniform vec3 ink;
+uniform vec3 fillColor;
+uniform vec3 rightInk;
+uniform vec3 rightFillColor;
+uniform vec3 haloInk;
+uniform float contourOpacity;
+uniform float fillOpacity;
+uniform float outerWidth;
+uniform float seamWidth;
+uniform float seamOpacity;
+uniform float creaseWidth;
+uniform float creaseOpacity;
+uniform float shading;
+uniform float haloWidth;
+uniform float haloOpacity;
+uniform float bandWidth;
+uniform float bandOpacity;
+varying vec2 maskUV;
+
+vec4 readMask(vec2 uv, bool right) {
+	return right ? texture2D(rightMask, uv) : texture2D(leftMask, uv);
+}
+
+// Never interpolate link IDs or encoded normals across boundaries.
+vec4 readPart(vec2 uv, bool right, vec2 texel) {
+	vec2 center = (floor(uv / texel) + 0.5) * texel;
+	return readMask(clamp(center, texel * 0.5, 1.0 - texel * 0.5), right);
+}
+float idOf(vec4 p) { return floor(p.r * 255.0 + 0.5); }
+vec3 normalOf(vec4 p) {
+	vec2 f = p.gb * 2.0 - 1.0;
+	return normalize(vec3(f, max(0.0, 1.0 - abs(f.x) - abs(f.y))));
+}
+float coverage(float a) { return smoothstep(0.12, 0.75, a); }
+float unionAround(vec2 uv, bool right, vec2 stepUV, vec2 texel, inout float owner) {
+	float expanded = 0.0;
+	for (int i = 0; i < 8; ++i) {
+		float angle = float(i) * 0.78539816339;
+		vec2 at = uv + vec2(cos(angle), sin(angle)) * stepUV;
+		float a = coverage(readMask(at, right).a);
+		if (a > expanded) {
+			expanded = a;
+			float id = idOf(readPart(at, right, texel));
+			if (id > 0.0) owner = id;
+		}
+	}
+	return expanded;
+}
+
+// Compare only the front visible surfaces. A link boundary is not a crease,
+// and background samples are not internal lines.
+float seamAt(vec4 center, vec4 adjacent) {
+	return idOf(adjacent) > 0.0 && idOf(adjacent) != idOf(center) ? 1.0 : 0.0;
+}
+float creaseAt(vec4 center, vec4 adjacent) {
+	if (idOf(adjacent) != idOf(center)) return 0.0;
+	return 1.0 - smoothstep(0.60, 0.74, dot(normalOf(center), normalOf(adjacent)));
+}
+float lineAt(vec2 uv, bool right, vec2 offset, vec2 texel, vec4 p, bool crease) {
+	vec4 east = readPart(uv + vec2(offset.x, 0.0), right, texel);
+	vec4 west = readPart(uv - vec2(offset.x, 0.0), right, texel);
+	vec4 north = readPart(uv + vec2(0.0, offset.y), right, texel);
+	vec4 south = readPart(uv - vec2(0.0, offset.y), right, texel);
+	if (crease) return max(max(creaseAt(p, east), creaseAt(p, west)), max(creaseAt(p, north), creaseAt(p, south)));
+	return max(max(seamAt(p, east), seamAt(p, west)), max(seamAt(p, north), seamAt(p, south)));
+}
+void over(inout vec3 rgb, inout float a, vec3 color, float opacity) {
+	rgb = color * opacity + rgb * (1.0 - opacity);
+	a = opacity + a * (1.0 - opacity);
+}
+
+void main() {
+#ifdef VIEW_ID
+	bool right = int(VIEW_ID) == 1;
+#else
+	bool right = rightEye > 0.5;
+#endif
+	vec2 stepUV = right ? rightStep : leftStep;
+	// R00 retains the previous exact white-union mask and compositing path.
+	if (legacy) {
+		vec2 diagonal = stepUV * 0.70710678;
+		float body = readMask(maskUV, right).r;
+		float expanded = max(readMask(maskUV + vec2(stepUV.x, 0.0), right).r,
+		                     readMask(maskUV - vec2(stepUV.x, 0.0), right).r);
+		expanded = max(expanded, readMask(maskUV + vec2(0.0, stepUV.y), right).r);
+		expanded = max(expanded, readMask(maskUV - vec2(0.0, stepUV.y), right).r);
+		expanded = max(expanded, readMask(maskUV + diagonal, right).r);
+		expanded = max(expanded, readMask(maskUV - diagonal, right).r);
+		expanded = max(expanded, readMask(maskUV + vec2(diagonal.x, -diagonal.y), right).r);
+		expanded = max(expanded, readMask(maskUV + vec2(-diagonal.x, diagonal.y), right).r);
+		float inside = coverage(body);
+		float contour = max(coverage(expanded) - inside, 0.0) * contourOpacity;
+		float fill = inside * fillOpacity * (1.0 - contour);
+		float alpha = contour + fill;
+		if (alpha < 0.01) discard;
+		gl_FragColor = vec4((ink * contour + fillColor * fill) / alpha, alpha);
+	} else {
+		vec2 pixel = right ? rightPixel : leftPixel;
+		vec2 texel = right ? rightTexel : leftTexel;
+		float inside = coverage(readMask(maskUV, right).a);
+		vec4 p = readPart(maskUV, right, texel);
+		float part = idOf(p);
+		float owner = part;
+		vec3 rgb = vec3(0.0);
+		float alpha = 0.0;
+		// Outside (and subpixel edge) only: draw the full-arm silhouette.
+		float outer = 0.0;
+		float halo = 0.0;
+		if (inside < 0.999) {
+			outer = max(unionAround(maskUV, right, pixel * outerWidth, texel, owner) - inside, 0.0);
+			if (haloWidth > 0.0) {
+				float haloOwner = owner;
+				halo = max(unionAround(maskUV, right, pixel * (outerWidth + haloWidth), texel, haloOwner) - inside, 0.0);
+			}
+		}
+		if (inside <= 0.0 && outer <= 0.0 && halo <= 0.0) discard;
+		vec3 lineColor = (part > 0.0 ? part : owner) >= 17.0 ? rightInk : ink;
+		vec3 surfaceColor = (part > 0.0 ? part : owner) >= 17.0 ? rightFillColor : fillColor;
+		if (inside > 0.0) {
+			float a = fillOpacity;
+			float seam = 0.0;
+			float crease = 0.0;
+			float light = 0.7;
+			if (part > 0.0) {
+				light = clamp(0.45 + 0.55 * dot(normalOf(p), vec3(-0.35, 0.63, 0.69)), 0.0, 1.0);
+				// One mask texel is the minimum useful sampling distance;
+				// attenuate thin lines rather than letting their samples vanish.
+				if (seamWidth > 0.0) {
+					vec2 requested = pixel * seamWidth * 0.5;
+					float strength = min(1.0, max(requested.x / texel.x, requested.y / texel.y));
+					seam = lineAt(maskUV, right, max(requested, texel), texel, p, false) * strength;
+				}
+				if (creaseWidth > 0.0 && seam < 0.01) {
+					vec2 requested = pixel * creaseWidth * 0.5;
+					float strength = min(1.0, max(requested.x / texel.x, requested.y / texel.y));
+					crease = lineAt(maskUV, right, max(requested, texel), texel, p, true) * strength;
+				}
+				if (bandWidth > 0.0) {
+					a += bandOpacity * lineAt(maskUV, right, max(pixel * bandWidth, texel), texel, p, false);
+				}
+			}
+			over(rgb, alpha, surfaceColor * (1.0 - shading * 0.50 + shading * 0.70 * light), inside * a);
+			over(rgb, alpha, lineColor, inside * crease * creaseOpacity);
+			over(rgb, alpha, lineColor, inside * seam * seamOpacity);
+		}
+		over(rgb, alpha, haloInk, halo * haloOpacity);
+		over(rgb, alpha, lineColor, outer * contourOpacity);
+		if (alpha < 0.01) discard;
+		gl_FragColor = vec4(rgb / alpha, alpha);
+	}
+	#include <colorspace_fragment>
+}
+`;

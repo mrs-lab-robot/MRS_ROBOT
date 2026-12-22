@@ -3,70 +3,28 @@ import {
 	ShaderMaterial, Vector2, WebGLRenderTarget, type Object3D, type WebGLRenderer,
 } from "three";
 
+import { armPartId, DEFAULT_ARM_RENDER_STYLE, readArmRenderStyle, type ArmRenderStyle } from "./arm_render_style";
+import { detailMaskVertex, detailMaskFragment, overlayVertex, overlayFragment } from "./arm_render_shaders";
+
 const MASK_LIMIT = 720;
-const CONTOUR_WIDTH = 4;
-const CONTOUR_OPACITY = 0.92;
-const FILL_OPACITY = 0.10;
-
-const vertexShader = `
-varying vec2 maskUV;
-void main() {
-	maskUV = uv;
-	gl_Position = vec4(position.xy, 0.0, 1.0);
-}`;
-
-const fragmentShader = `
-uniform sampler2D leftMask;
-uniform sampler2D rightMask;
-uniform vec2 leftStep;
-uniform vec2 rightStep;
-uniform float rightEye;
-uniform vec3 ink;
-uniform vec3 fillColor;
-uniform float contourOpacity;
-uniform float fillOpacity;
-varying vec2 maskUV;
-
-float sampleMask(vec2 uv, bool right) {
-	return right ? texture2D(rightMask, uv).r : texture2D(leftMask, uv).r;
-}
-
-void main() {
-#ifdef VIEW_ID
-	bool right = int(VIEW_ID) == 1;
-#else
-	bool right = rightEye > 0.5;
-#endif
-	vec2 stepUV = right ? rightStep : leftStep;
-	vec2 diagonal = stepUV * 0.70710678;
-	float body = sampleMask(maskUV, right);
-	float expanded = max(sampleMask(maskUV + vec2(stepUV.x, 0.0), right),
-	                     sampleMask(maskUV - vec2(stepUV.x, 0.0), right));
-	expanded = max(expanded, sampleMask(maskUV + vec2(0.0, stepUV.y), right));
-	expanded = max(expanded, sampleMask(maskUV - vec2(0.0, stepUV.y), right));
-	expanded = max(expanded, sampleMask(maskUV + diagonal, right));
-	expanded = max(expanded, sampleMask(maskUV - diagonal, right));
-	expanded = max(expanded, sampleMask(maskUV + vec2(diagonal.x, -diagonal.y), right));
-	expanded = max(expanded, sampleMask(maskUV + vec2(-diagonal.x, diagonal.y), right));
-	float inside = smoothstep(0.12, 0.75, body);
-	float contour = max(smoothstep(0.12, 0.75, expanded) - inside, 0.0) * contourOpacity;
-	float fill = inside * fillOpacity * (1.0 - contour);
-	float alpha = contour + fill;
-	if (alpha < 0.01) discard;
-	gl_FragColor = vec4((ink * contour + fillColor * fill) / alpha, alpha);
-	#include <colorspace_fragment>
-}`;
+const DETAIL_MASK_LIMIT = 1024;
+const STYLE_POLL_MS = 1500;
 
 /** Contour of the combined arm silhouette, evaluated separately for each eye. */
 export class ImmersiveArmSilhouette {
 	private readonly maskScene = new Scene();
 	private readonly maskCamera = new Camera();
 	private readonly maskMaterial = new MeshBasicMaterial({ color: 0xffffff, toneMapped: false, depthTest: false, depthWrite: false });
+	private readonly detailMaskMaterial = new ShaderMaterial({
+		vertexShader: detailMaskVertex, fragmentShader: detailMaskFragment,
+		toneMapped: false, depthTest: true, depthWrite: true,
+		uniforms: { partId: { value: 1 } },
+	});
 	private readonly targets = [0, 1].map(() => new WebGLRenderTarget(1, 1, {
-		depthBuffer: false, stencilBuffer: false,
+		depthBuffer: true, stencilBuffer: false,
 	}));
 	private readonly material = new ShaderMaterial({
-		vertexShader, fragmentShader, transparent: true, toneMapped: false,
+		vertexShader: overlayVertex, fragmentShader: overlayFragment, transparent: true, toneMapped: false,
 		depthTest: false, depthWrite: false,
 		uniforms: {
 			leftMask: { value: this.targets[0].texture },
@@ -74,10 +32,28 @@ export class ImmersiveArmSilhouette {
 			leftStep: { value: new Vector2() },
 			rightStep: { value: new Vector2() },
 			rightEye: { value: 0 },
+			leftPixel: { value: new Vector2() },
+			rightPixel: { value: new Vector2() },
+			leftTexel: { value: new Vector2() },
+			rightTexel: { value: new Vector2() },
+			legacy: { value: true },
 			ink: { value: new Color(0x293031) },
 			fillColor: { value: new Color(0xd3d5d3) },
-			contourOpacity: { value: CONTOUR_OPACITY },
-			fillOpacity: { value: FILL_OPACITY },
+			rightInk: { value: new Color(0x293031) },
+			rightFillColor: { value: new Color(0xd3d5d3) },
+			haloInk: { value: new Color(0x252d32) },
+			contourOpacity: { value: 0.92 },
+			fillOpacity: { value: 0.10 },
+			outerWidth: { value: 4 },
+			seamWidth: { value: 0 },
+			seamOpacity: { value: 0 },
+			creaseWidth: { value: 0 },
+			creaseOpacity: { value: 0 },
+			shading: { value: 0 },
+			haloWidth: { value: 0 },
+			haloOpacity: { value: 0 },
+			bandWidth: { value: 0 },
+			bandOpacity: { value: 0 },
 		},
 	});
 	private readonly overlay = new Mesh(new PlaneGeometry(2, 2), this.material);
@@ -87,6 +63,10 @@ export class ImmersiveArmSilhouette {
 	private readonly clearColor = new Color();
 	private rightCamera: Camera | undefined;
 	private failed = false;
+	private style = DEFAULT_ARM_RENDER_STYLE;
+	private lastPoll = -Infinity;
+	private pollPending = false;
+	private disposed = false;
 
 	constructor(
 		private readonly scene: Scene,
@@ -96,8 +76,15 @@ export class ImmersiveArmSilhouette {
 		this.maskCamera.matrixAutoUpdate = false;
 		root.traverse(node => {
 			if (!(node instanceof Mesh) || node.material !== armSurface) return;
-			const mask = new Mesh(node.geometry, this.maskMaterial);
+			const mask: Mesh = new Mesh(node.geometry, this.maskMaterial);
 			mask.matrixAutoUpdate = false;
+			const id = armPartId(node);
+			mask.onBeforeRender = () => {
+				if (mask.material === this.detailMaskMaterial) {
+					this.detailMaskMaterial.uniforms.partId.value = id;
+					this.detailMaskMaterial.uniformsNeedUpdate = true;
+				}
+			};
 			this.maskScene.add(mask);
 			this.pairs.push({ source: node, mask });
 		});
@@ -120,10 +107,55 @@ export class ImmersiveArmSilhouette {
 		scene.onBeforeRender = this.beforeRender;
 	}
 
+	private applyStyle(style: ArmRenderStyle) {
+		this.style = style;
+		const u = this.material.uniforms;
+		u.legacy.value = style.id === "R00";
+		u.ink.value.set(style.outline_color);
+		u.fillColor.value.set(style.fill_color);
+		u.rightInk.value.set(style.right_outline_color ?? style.outline_color);
+		u.rightFillColor.value.set(style.right_fill_color ?? style.fill_color);
+		u.haloInk.value.set(style.halo_color ?? style.outline_color);
+		u.contourOpacity.value = style.outer_opacity;
+		u.fillOpacity.value = style.fill_opacity;
+		u.outerWidth.value = style.outer_width_px;
+		u.seamWidth.value = style.joint_width_px;
+		u.seamOpacity.value = style.joint_opacity;
+		u.creaseWidth.value = style.crease_width_px;
+		u.creaseOpacity.value = style.crease_opacity;
+		u.shading.value = style.shading;
+		u.haloWidth.value = style.halo_width_px ?? 0;
+		u.haloOpacity.value = style.halo_opacity ?? 0;
+		u.bandWidth.value = style.joint_band_width_px ?? 0;
+		u.bandOpacity.value = style.joint_band_extra_opacity ?? 0;
+		this.armSurface.color.set(style.fill_color);
+		this.armSurface.opacity = style.fill_opacity;
+		this.failed = false;
+		console.info("[MRS_VR] Arm render style:", style.id, style.name);
+	}
+
+	private pollStyle() {
+		if (this.disposed || typeof window === "undefined" || this.pollPending) return;
+		const now = performance.now();
+		if (now - this.lastPoll < STYLE_POLL_MS) return;
+		this.lastPoll = now;
+		this.pollPending = true;
+		void fetch("/ui/arm-render-style.json", { cache: "no-store" })
+			.then(response => response.ok ? response.json() : null)
+			.then(data => {
+				const style = readArmRenderStyle(data);
+				if (!this.disposed && style && style.id !== this.style.id) this.applyStyle(style);
+			})
+			.catch(() => { /* Keep the last valid display style if disconnected. */ })
+			.finally(() => { this.pollPending = false; });
+	}
+
 	private prepare(renderer: WebGLRenderer, camera: Camera) {
 		this.overlay.visible = false;
 		this.armSurface.visible = true;
-		if (this.failed || !renderer.xr.isPresenting || !this.root.visible || !(camera instanceof ArrayCamera) || camera.cameras.length !== 2) return;
+		if (!renderer.xr.isPresenting || !this.root.visible || !(camera instanceof ArrayCamera) || camera.cameras.length !== 2) return;
+		this.pollStyle();
+		if (this.failed) return;
 		const [left, right] = camera.cameras;
 		if (!left.viewport?.z || !left.viewport?.w || !right.viewport?.z || !right.viewport?.w) return;
 		this.rightCamera = right;
@@ -141,8 +173,10 @@ export class ImmersiveArmSilhouette {
 			renderer.xr.enabled = false;
 			renderer.autoClear = false;
 			renderer.setClearColor(0, 0);
-			this.drawMask(renderer, left, this.targets[0], this.material.uniforms.leftStep.value);
-			this.drawMask(renderer, right, this.targets[1], this.material.uniforms.rightStep.value);
+			this.drawMask(renderer, left, this.targets[0], this.material.uniforms.leftStep.value,
+				this.material.uniforms.leftPixel.value, this.material.uniforms.leftTexel.value);
+			this.drawMask(renderer, right, this.targets[1], this.material.uniforms.rightStep.value,
+				this.material.uniforms.rightPixel.value, this.material.uniforms.rightTexel.value);
 			this.overlay.visible = true;
 			this.armSurface.visible = false;
 		} catch (error) {
@@ -158,20 +192,26 @@ export class ImmersiveArmSilhouette {
 
 	private drawMask(
 		renderer: WebGLRenderer, eye: Camera & { viewport?: { z: number; w: number } },
-		target: WebGLRenderTarget, stepUV: Vector2,
+		target: WebGLRenderTarget, stepUV: Vector2, pixelUV: Vector2, texelUV: Vector2,
 	) {
 		const { z: width, w: height } = eye.viewport!;
-		const scale = Math.min(1, MASK_LIMIT / Math.max(width, height));
+		const legacy = this.style.id === "R00";
+		const limit = legacy ? MASK_LIMIT : DETAIL_MASK_LIMIT;
+		const scale = Math.min(1, limit / Math.max(width, height));
 		const maskWidth = Math.max(1, Math.round(width * scale));
 		const maskHeight = Math.max(1, Math.round(height * scale));
 		if (target.width !== maskWidth || target.height !== maskHeight) target.setSize(maskWidth, maskHeight);
-		stepUV.set(CONTOUR_WIDTH / width, CONTOUR_WIDTH / height);
+		stepUV.set(this.style.outer_width_px / width, this.style.outer_width_px / height);
+		// Candidate stroke widths are normalized to the 860px-wide design preview.
+		pixelUV.set(1 / 860, width / (860 * height));
+		texelUV.set(1 / maskWidth, 1 / maskHeight);
 
 		for (const { source, mask } of this.pairs) {
 			let node: Object3D | null = source;
 			while (node && node.visible && node !== this.root) node = node.parent;
 			mask.visible = node === this.root && source.layers.test(eye.layers);
 			if (mask.visible) {
+				mask.material = legacy ? this.maskMaterial : this.detailMaskMaterial;
 				mask.matrix.copy(source.matrixWorld);
 				mask.matrixWorldNeedsUpdate = true;
 			}
@@ -181,17 +221,21 @@ export class ImmersiveArmSilhouette {
 		this.maskCamera.projectionMatrix.copy(eye.projectionMatrix);
 		this.maskCamera.projectionMatrixInverse.copy(eye.projectionMatrixInverse);
 		renderer.setRenderTarget(target);
-		renderer.clear(true, false, false);
+		// gl.clear respects the current depth write mask (the prior draw may be transparent).
+		if (!legacy) renderer.state?.buffers.depth.setMask(true);
+		renderer.clear(true, true, false);
 		renderer.render(this.maskScene, this.maskCamera);
 	}
 
 	dispose() {
+		this.disposed = true;
 		this.armSurface.visible = true;
 		if (this.scene.onBeforeRender === this.beforeRender) this.scene.onBeforeRender = this.previousRender;
 		this.overlay.removeFromParent();
 		this.overlay.geometry.dispose();
 		this.material.dispose();
 		this.maskMaterial.dispose();
+		this.detailMaskMaterial.dispose();
 		for (const target of this.targets) target.dispose();
 	}
 }
