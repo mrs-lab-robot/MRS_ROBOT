@@ -53,6 +53,8 @@ uniform float seamWidth;
 uniform float seamOpacity;
 uniform float creaseWidth;
 uniform float creaseOpacity;
+uniform float majorCreaseSupport;
+uniform bool suppressGripperCreases;
 uniform float shading;
 uniform float haloWidth;
 uniform float haloOpacity;
@@ -106,6 +108,38 @@ float lineAt(vec2 uv, bool right, vec2 offset, vec2 texel, vec4 p, bool crease) 
 	vec4 south = readPart(uv - vec2(0.0, offset.y), right, texel);
 	if (crease) return max(max(creaseAt(p, east), creaseAt(p, west)), max(creaseAt(p, north), creaseAt(p, south)));
 	return max(max(seamAt(p, east), seamAt(p, west)), max(seamAt(p, north), seamAt(p, south)));
+}
+// R12: preserve strong, spatially supported visible shell edges, not every
+// triangle edge. Require broad, consistent surface normals on both sides
+// and along the tangent; small grooves, fasteners and isolated facets fail.
+float majorCreaseAt(vec2 uv, bool right, vec2 stepUV, vec2 supportUV, vec2 texel, vec4 p) {
+	vec4 q = readPart(uv + stepUV, right, texel);
+	float part = idOf(p);
+	if (idOf(q) != part) return 0.0;
+	vec3 n0 = normalOf(p);
+	vec3 n1 = normalOf(q);
+	// Starting from the original 35-degree structural-angle criterion.
+	float edge = 1.0 - smoothstep(0.72, 0.819152, dot(n0, n1));
+	if (edge < 0.02) return 0.0;
+	vec2 spread = sign(stepUV) * supportUV;
+	vec2 along = abs(stepUV.x) > 0.0 ? vec2(0.0, supportUV.y) : vec2(supportUV.x, 0.0);
+	for (int i = -1; i <= 1; ++i) {
+		vec2 tangent = float(i) * along;
+		vec4 a = readPart(uv - spread + tangent, right, texel);
+		vec4 b = readPart(uv + stepUV + spread + tangent, right, texel);
+		if (idOf(a) != part || idOf(b) != part) return 0.0;
+		vec3 na = normalOf(a);
+		vec3 nb = normalOf(b);
+		if (dot(n0, na) < 0.88 || dot(n1, nb) < 0.88 || dot(na, nb) > 0.819152) return 0.0;
+	}
+	return edge;
+}
+float majorCreaseLine(vec2 uv, bool right, vec2 offset, vec2 supportUV, vec2 texel, vec4 p) {
+	float e = majorCreaseAt(uv, right, vec2(offset.x, 0.0), supportUV, texel, p);
+	float w = majorCreaseAt(uv, right, vec2(-offset.x, 0.0), supportUV, texel, p);
+	float n = majorCreaseAt(uv, right, vec2(0.0, offset.y), supportUV, texel, p);
+	float s = majorCreaseAt(uv, right, vec2(0.0, -offset.y), supportUV, texel, p);
+	return max(max(e, w), max(n, s));
 }
 void over(inout vec3 rgb, inout float a, vec3 color, float opacity) {
 	rgb = color * opacity + rgb * (1.0 - opacity);
@@ -175,10 +209,16 @@ void main() {
 					float strength = min(1.0, max(requested.x / texel.x, requested.y / texel.y));
 					seam = lineAt(maskUV, right, max(requested, texel), texel, p, false) * strength;
 				}
-				if (creaseWidth > 0.0 && seam < 0.01) {
+				// Keep the real gripper mesh and its link boundaries, but omit
+				// internal fin/groove lines when the style requests it.
+				float localPart = part >= 17.0 ? part - 16.0 : part;
+				if (creaseWidth > 0.0 && seam < 0.01 && !(suppressGripperCreases && localPart >= 8.0)) {
 					vec2 requested = pixel * creaseWidth * 0.5;
 					float strength = min(1.0, max(requested.x / texel.x, requested.y / texel.y));
-					crease = lineAt(maskUV, right, max(requested, texel), texel, p, true) * strength;
+					vec2 offset = max(requested, texel);
+					crease = majorCreaseSupport > 0.0
+						? majorCreaseLine(maskUV, right, offset, max(pixel * majorCreaseSupport, texel), texel, p) * strength
+						: lineAt(maskUV, right, offset, texel, p, true) * strength;
 				}
 				if (bandWidth > 0.0) {
 					a += bandOpacity * lineAt(maskUV, right, max(pixel * bandWidth, texel), texel, p, false);

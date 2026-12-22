@@ -14,6 +14,8 @@ export interface ArmRenderStyle {
 	joint_color?: string;
 	crease_width_px: number;
 	crease_opacity: number;
+	major_crease_support_px?: number;
+	suppress_gripper_creases?: boolean;
 	shading: number;
 	halo_color?: string;
 	halo_width_px?: number;

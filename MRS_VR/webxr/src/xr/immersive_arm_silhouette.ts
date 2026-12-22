@@ -51,6 +51,8 @@ export class ImmersiveArmSilhouette {
 			seamOpacity: { value: 0 },
 			creaseWidth: { value: 0 },
 			creaseOpacity: { value: 0 },
+			majorCreaseSupport: { value: 0 },
+			suppressGripperCreases: { value: false },
 			shading: { value: 0 },
 			haloWidth: { value: 0 },
 			haloOpacity: { value: 0 },
@@ -127,6 +129,8 @@ export class ImmersiveArmSilhouette {
 		u.seamOpacity.value = style.joint_opacity;
 		u.creaseWidth.value = style.crease_width_px;
 		u.creaseOpacity.value = style.crease_opacity;
+		u.majorCreaseSupport.value = style.major_crease_support_px ?? 0;
+		u.suppressGripperCreases.value = style.suppress_gripper_creases ?? false;
 		u.shading.value = style.shading;
 		u.haloWidth.value = style.halo_width_px ?? 0;
 		u.haloOpacity.value = style.halo_opacity ?? 0;

@@ -176,6 +176,23 @@
       "crease_opacity": 0.18,
       "shading": 0.35,
       "joint_color": "#3b2614"
+    },
+    {
+      "id": "R12",
+      "name": "经典蓝 · 主结构净化",
+      "outline_color": "#487fae",
+      "fill_color": "#b6d8ef",
+      "fill_opacity": 0.2,
+      "outer_width_px": 1.8,
+      "outer_opacity": 0.78,
+      "joint_width_px": 2.2,
+      "joint_opacity": 0.85,
+      "joint_color": "#3c719f",
+      "crease_width_px": 1.4,
+      "crease_opacity": 0.55,
+      "shading": 0,
+      "major_crease_support_px": 3.5,
+      "suppress_gripper_creases": true
     }
   ]
 }

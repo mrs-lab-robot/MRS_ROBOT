@@ -20,7 +20,7 @@ if args == ["--list"]:
         print(f'{s["id"]}  {s["name"]}')
     sys.exit(0)
 if len(args) != 1 or (args[0] != "--current" and args[0] not in catalog):
-    sys.exit("用法：bash scripts/select-vr-arm-style.sh R00|R01|...|R11|--list|--current")
+    sys.exit("用法：bash scripts/select-vr-arm-style.sh R00|R01|...|R12|--list|--current")
 if not (web / "out/index.html").is_file() or not path.is_file():
     sys.exit("未发现新版 WebXR 构建产物。请先在 MRS_VR/webxr 执行 npm run build。")
 if args == ["--current"]:
