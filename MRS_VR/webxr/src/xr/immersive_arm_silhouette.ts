@@ -40,6 +40,8 @@ export class ImmersiveArmSilhouette {
 			ink: { value: new Color(0x293031) },
 			fillColor: { value: new Color(0xd3d5d3) },
 			rightInk: { value: new Color(0x293031) },
+			jointInk: { value: new Color(0x293031) },
+			rightJointInk: { value: new Color(0x293031) },
 			rightFillColor: { value: new Color(0xd3d5d3) },
 			haloInk: { value: new Color(0x252d32) },
 			contourOpacity: { value: 0.92 },
@@ -114,6 +116,8 @@ export class ImmersiveArmSilhouette {
 		u.ink.value.set(style.outline_color);
 		u.fillColor.value.set(style.fill_color);
 		u.rightInk.value.set(style.right_outline_color ?? style.outline_color);
+		u.jointInk.value.set(style.joint_color ?? style.outline_color);
+		u.rightJointInk.value.set(style.joint_color ?? style.right_outline_color ?? style.outline_color);
 		u.rightFillColor.value.set(style.right_fill_color ?? style.fill_color);
 		u.haloInk.value.set(style.halo_color ?? style.outline_color);
 		u.contourOpacity.value = style.outer_opacity;

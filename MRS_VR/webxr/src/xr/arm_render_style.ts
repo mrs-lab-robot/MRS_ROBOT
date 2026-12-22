@@ -11,6 +11,7 @@ export interface ArmRenderStyle {
 	outer_opacity: number;
 	joint_width_px: number;
 	joint_opacity: number;
+	joint_color?: string;
 	crease_width_px: number;
 	crease_opacity: number;
 	shading: number;

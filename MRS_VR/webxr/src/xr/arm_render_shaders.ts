@@ -42,6 +42,8 @@ uniform bool legacy;
 uniform vec3 ink;
 uniform vec3 fillColor;
 uniform vec3 rightInk;
+uniform vec3 jointInk;
+uniform vec3 rightJointInk;
 uniform vec3 rightFillColor;
 uniform vec3 haloInk;
 uniform float contourOpacity;
@@ -155,7 +157,9 @@ void main() {
 			}
 		}
 		if (inside <= 0.0 && outer <= 0.0 && halo <= 0.0) discard;
-		vec3 lineColor = (part > 0.0 ? part : owner) >= 17.0 ? rightInk : ink;
+		bool rightArm = (part > 0.0 ? part : owner) >= 17.0;
+		vec3 lineColor = rightArm ? rightInk : ink;
+		vec3 jointLineColor = rightArm ? rightJointInk : jointInk;
 		vec3 surfaceColor = (part > 0.0 ? part : owner) >= 17.0 ? rightFillColor : fillColor;
 		if (inside > 0.0) {
 			float a = fillOpacity;
@@ -182,7 +186,7 @@ void main() {
 			}
 			over(rgb, alpha, surfaceColor * (1.0 - shading * 0.50 + shading * 0.70 * light), inside * a);
 			over(rgb, alpha, lineColor, inside * crease * creaseOpacity);
-			over(rgb, alpha, lineColor, inside * seam * seamOpacity);
+			over(rgb, alpha, jointLineColor, inside * seam * seamOpacity);
 		}
 		over(rgb, alpha, haloInk, halo * haloOpacity);
 		over(rgb, alpha, lineColor, outer * contourOpacity);

@@ -161,6 +161,21 @@
       "shading": 0.2,
       "joint_band_width_px": 5,
       "joint_band_extra_opacity": 0.22
+    },
+    {
+      "id": "R11",
+      "name": "暖琥珀 · 深色关节分界",
+      "outline_color": "#795020",
+      "fill_color": "#e6b572",
+      "fill_opacity": 0.2,
+      "outer_width_px": 2,
+      "outer_opacity": 0.88,
+      "joint_width_px": 3.2,
+      "joint_opacity": 0.95,
+      "crease_width_px": 0.8,
+      "crease_opacity": 0.18,
+      "shading": 0.35,
+      "joint_color": "#3b2614"
     }
   ]
 }
