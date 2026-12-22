@@ -179,7 +179,7 @@ export class PanelSystem extends createSystem({
 						GlobalRefs.teleopPanelRoot?.immersiveRegistrationVideoReady)
 						alignment.command({action: "step", mode: alignment.mode, axis, step});
 				});
-			for (const action of ["lock", "bypass", "undo", "reset", "restore_distance", "restore_layout", "save"] as const)
+			for (const action of ["bypass", "undo", "reset", "restore_distance", "restore_layout", "save"] as const)
 				onClick(`alignment-${action}`, () => {
 					if (alignment.state?.active) alignment.command({action});
 				});
@@ -502,8 +502,7 @@ export class PanelSystem extends createSystem({
 		text("alignment-status", alignment.pending ? "Waiting for robot..." : alignment.error ||
 			(!a?.active ? "N11 required" : !live ? "Waiting for live video/joints" :
 				a?.dirty ? "Unsaved changes | motion paused" : "STATIC ONLY | motion paused"));
-		text("alignment-spacing", a?.distanceMm === undefined ? "--" : `Base spacing: ${a.distanceMm.toFixed(2)} mm`);
-		text("alignment-lock-text", a?.locked === false ? "62 mm FREE" : "62 mm LOCK");
+		text("alignment-spacing", a?.distanceMm === undefined ? "--" : `Base spacing: ${a.distanceMm.toFixed(2)} mm | FREE`);
 		text("alignment-bypass-text", a?.bypass ? "Show edited" : "Compare N11");
 		const offsets = (side: "left" | "right") => {
 			const o = a?.offsets?.[side];
@@ -522,7 +521,7 @@ export class PanelSystem extends createSystem({
 			text(`alignment-label-${axis}`, label);
 			for (const suffix of ["minus", "plus"]) properties(`alignment-${axis}-${suffix}`, {opacity: editing && live && !a?.bypass ? 1 : .4, pointerEvents: editing && live && !a?.bypass ? "auto" : "none"});
 		}
-		for (const action of ["lock", "bypass", "undo", "reset", "restore_distance", "restore_layout", "save"]) {
+		for (const action of ["bypass", "undo", "reset", "restore_distance", "restore_layout", "save"]) {
 			const available = editing && (action !== "undo" || a?.canUndo);
 			properties(`alignment-${action}`, {opacity: available ? 1 : .4, pointerEvents: available ? "auto" : "none"});
 		}

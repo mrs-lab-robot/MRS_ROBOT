@@ -18,8 +18,6 @@ REGISTRATION_KEYS = ("videoCalibrationId", "leftHeadFromRectifiedEyeGL",
 MAX_UNDO = 100
 DISTANCE = .062
 TOLERANCE = .0001
-MAX_TRANSLATION = .050
-MAX_ROTATION = 20.0
 
 
 def add(a, b):
@@ -73,12 +71,12 @@ def check_matrix(m):
             not all(type(x) in (float, int) and math.isfinite(x) for x in m) or
             any(abs(x - y) > 1e-6 for x, y in zip(m[12:], [0, 0, 0, 1]))):
         raise ValueError("Invalid rigid transform")
-    r, p = unpack(m)
+    r, _ = unpack(m)
     cross = [r[0][(i + 1) % 3] * r[1][(i + 2) % 3] -
              r[0][(i + 2) % 3] * r[1][(i + 1) % 3] for i in range(3)]
     if (any(abs(dot(r[i], r[j]) - (i == j)) > 1e-5 for i in range(3) for j in range(3))
-            or norm(sub(cross, r[2])) > 1e-5 or norm(p) > 3):
-        raise ValueError("Non-rigid or out-of-range transform")
+            or norm(sub(cross, r[2])) > 1e-5):
+        raise ValueError("Non-rigid transform")
 
 
 def distance(poses):
@@ -91,10 +89,6 @@ def midpoint(poses):
 
 def relative_rotation(current, nominal):
     return mul(unpack(current)[0], list(zip(*unpack(nominal)[0])))
-
-
-def angle(r):
-    return math.degrees(math.acos(max(-1., min(1., (sum(r[i][i] for i in range(3)) - 1) / 2))))
 
 
 def euler(r):
@@ -140,7 +134,7 @@ class AlignmentSession:
         self.applied = None
         self.nominal = None
         self.poses = None
-        self.locked = True
+        self.locked = False
         self.bypass = False
         self.identity = None
         self.history = []
@@ -150,27 +144,21 @@ class AlignmentSession:
     def _snapshot(self):
         return copy.deepcopy((self.poses, self.locked))
 
-    def _validate(self, poses, locked, nominal):
+    def _validate(self, poses):
+        # Display-only matrices have no translation, rotation or spacing limits.
+        # Validate finite rigid transforms; the nominal/registration identity
+        # checks still prevent applying an unrelated model or calibration.
         if not isinstance(poses, dict) or set(poses) != set(SIDES):
             raise ValueError("Missing arm transforms")
         for side in SIDES:
             check_matrix(poses[side])
-            if norm(sub(unpack(poses[side])[1], unpack(nominal[side])[1])) > MAX_TRANSLATION + 1e-8:
-                raise ValueError("Limit: 50 mm from N11")
-            if angle(relative_rotation(poses[side], nominal[side])) > MAX_ROTATION + 1e-6:
-                raise ValueError("Limit: 20 deg from N11")
-        if locked and abs(distance(poses) - DISTANCE) > TOLERANCE:
-            raise ValueError("62 mm locked; unlock for differential translation")
-        if distance(poses) < .010:
-            raise ValueError("Base separation must exceed 10 mm")
 
-    def _replace(self, poses, locked=None, bypass=None):
-        locked = self.locked if locked is None else locked
-        self._validate(poses, locked, self.nominal)
-        if poses != self.poses or locked != self.locked:
+    def _replace(self, poses, bypass=None):
+        self._validate(poses)
+        if poses != self.poses:
             self.history.append(self._snapshot())
             self.history = self.history[-MAX_UNDO:]
-            self.poses, self.locked = copy.deepcopy(poses), locked
+            self.poses = copy.deepcopy(poses)
         if bypass is not None:
             self.bypass = bypass
 
@@ -194,7 +182,9 @@ class AlignmentSession:
                 data.get("identity") != identity or type(data.get("locked")) is not bool):
             raise ValueError("Saved profile does not match N11")
         check_nominal(data.get("nominal"))
-        self._validate(data.get("poses"), data["locked"], data["nominal"])
+        self._validate(data.get("poses"))
+        # Preserve the saved matrices and schema; legacy locks are no longer active.
+        data["locked"] = False
         return data
 
     @staticmethod
@@ -226,10 +216,10 @@ class AlignmentSession:
                     continue
                 poses, locked = entry
                 try:
-                    self._validate(poses, locked, self.nominal)
+                    self._validate(poses)
                 except (ValueError, TypeError, OverflowError):
                     continue
-                history.append((poses, locked))
+                history.append((poses, False))
         return history
 
     def _matches_nominal(self, nominal):
@@ -260,12 +250,11 @@ class AlignmentSession:
             self.history = []
             if saved and self._matches_nominal(saved["nominal"]):
                 self.poses = copy.deepcopy(saved["poses"])
-                self.locked = saved["locked"]
                 self.history = self._saved_history(saved)
             else:
                 self.applied = None
                 self.poses = copy.deepcopy(nominal)
-                self.locked = True
+                self.locked = False
             self.bypass = False
             self.active = True
             return
@@ -291,27 +280,29 @@ class AlignmentSession:
                 if mode == "B":
                     sign = (1 if side == "right" else -1) * (-1 if axis == "rz" else 1)
                 result[side] = shifted(result[side], axis, sign * step, pivot)
-            if self.locked and abs(distance(result) - distance(self.poses)) > 1e-8:
-                raise ValueError("62 mm locked; unlock for differential translation")
             self._replace(result)
         elif action == "lock":
-            self._replace(self.poses, not self.locked)
+            self.message = "Position unrestricted"  # Legacy client: no-op.
         elif action == "bypass":
             self.bypass = not self.bypass
         elif action == "reset":
-            self._replace(self.nominal, True, False)
+            self._replace(self.nominal, bypass=False)
         elif action == "undo":
             if not self.history:
                 raise ValueError("Nothing to undo")
-            self.poses, self.locked = self.history.pop()
+            self.poses, _ = self.history.pop()
             self.bypass = False
         elif action == "restore_distance":
             center = midpoint(self.poses)
             delta = sub(unpack(self.poses["right"])[1], unpack(self.poses["left"])[1])
+            # Coincident bases have no current separation direction. Restore
+            # along the nominal 62 mm baseline instead of dividing by zero.
+            if norm(delta) < 1e-9:
+                delta = sub(unpack(self.nominal["right"])[1], unpack(self.nominal["left"])[1])
             direction = scale(delta, 1 / norm(delta))
             self._replace({side: pack(unpack(self.poses[side])[0],
                                       add(center, scale(direction, DISTANCE / 2 * sign)))
-                           for side, sign in (("left", -1), ("right", 1))}, True)
+                           for side, sign in (("left", -1), ("right", 1))})
         elif action == "restore_layout":
             # Preserve current midpoint and choose the left correction as the common
             # rigid orientation; restore original relative pose (not just distance).
@@ -320,7 +311,7 @@ class AlignmentSession:
             origin = midpoint(self.nominal)
             self._replace({side: pack(mul(r, unpack(self.nominal[side])[0]),
                                       add(center, rotate(r, sub(unpack(self.nominal[side])[1], origin))))
-                           for side in SIDES}, True, False)
+                           for side in SIDES}, bypass=False)
         elif action == "save":
             snapshot = {"schema": 1, "profile": "N11", "identity": identity,
                         "nominal": self.nominal, "poses": self.poses, "locked": self.locked,
@@ -341,8 +332,7 @@ class AlignmentSession:
         if self.active:
             shown = self.nominal if self.bypass else self.poses
             saved_poses = self.applied["matrices"] if self.applied else self.nominal
-            saved_locked = self.applied["locked"] if self.applied else True
-            dirty = self.poses != saved_poses or self.locked != saved_locked
+            dirty = self.poses != saved_poses
             reply.update(matrices=shown, dirty=dirty, distanceMm=distance(self.poses) * 1000,
                          offsets={side: {"mm": scale(sub(unpack(self.poses[side])[1], unpack(self.nominal[side])[1]), 1000),
                                          "deg": euler(relative_rotation(self.poses[side], self.nominal[side]))}

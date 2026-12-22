@@ -24,7 +24,7 @@
       </Button>
     </Container>
     <Container width="100%" height="78" flex-shrink="0" flex-direction="column" gap="2">
-      <Text id="alignment-spacing" font-size="20" color="#e5edf0" text="Base spacing: --"></Text>
+      <Text id="alignment-spacing" font-size="20" color="#e5edf0" text="Base spacing: -- | FREE"></Text>
       <Text id="alignment-left" font-size="20" color="#e5edf0" text="L --"></Text>
       <Text id="alignment-right" font-size="20" color="#e5edf0" text="R --"></Text>
     </Container>
@@ -95,9 +95,6 @@
       </Button>
     </Container>
     <Container width="100%" height="48" flex-shrink="0" flex-direction="row" gap="10" align-items="center" justify-content="center">
-      <Button id="alignment-lock" width="182" height="44" flex-shrink="0" background-color="#44535f" border-radius="10" align-items="center" justify-content="center">
-        <Text id="alignment-lock-text" font-size="20" color="#e5edf0" text="62 mm LOCK"></Text>
-      </Button>
       <Button id="alignment-bypass" width="182" height="44" flex-shrink="0" background-color="#44535f" border-radius="10" align-items="center" justify-content="center">
         <Text id="alignment-bypass-text" font-size="20" color="#e5edf0" text="Compare N11"></Text>
       </Button>
