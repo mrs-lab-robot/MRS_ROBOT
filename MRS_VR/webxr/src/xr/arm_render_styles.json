@@ -193,6 +193,40 @@
       "shading": 0,
       "major_crease_support_px": 3.5,
       "suppress_gripper_creases": true
+    },
+    {
+      "id": "R13",
+      "name": "经典蓝 · 细线净化",
+      "outline_color": "#487fae",
+      "fill_color": "#b6d8ef",
+      "fill_opacity": 0.3,
+      "outer_width_px": 1.8,
+      "outer_opacity": 0.65,
+      "joint_width_px": 1.7,
+      "joint_opacity": 0.85,
+      "joint_color": "#3c719f",
+      "crease_width_px": 1.2,
+      "crease_opacity": 0.55,
+      "shading": 0,
+      "major_crease_support_px": 3.5,
+      "suppress_gripper_creases": true
+    },
+    {
+      "id": "R14",
+      "name": "经典蓝 · 细线保留细节",
+      "outline_color": "#487fae",
+      "fill_color": "#b6d8ef",
+      "fill_opacity": 0.3,
+      "outer_width_px": 1.8,
+      "outer_opacity": 0.65,
+      "joint_width_px": 1.7,
+      "joint_opacity": 0.85,
+      "joint_color": "#3c719f",
+      "crease_width_px": 1.2,
+      "crease_opacity": 0.55,
+      "shading": 0,
+      "major_crease_support_px": 2,
+      "suppress_gripper_creases": true
     }
   ]
 }
