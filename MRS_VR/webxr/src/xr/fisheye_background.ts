@@ -33,31 +33,41 @@ uniform float preprojected;
 uniform float monoFrame;
 uniform vec2 monoTangent;
 uniform vec2 sourceFov;
+uniform float clipInvalid;
+uniform sampler2D validityMask;
+uniform float hasValidityMask;
+vec4 missingRay() {
+    if (clipInvalid > 0.5) discard;
+    return vec4(0.0, 0.0, 0.0, 1.0);
+}
 vec4 sampleFisheye(vec3 viewDirection) {
     if (freshFrame < 0.5) {
-        return vec4(0.0, 0.0, 0.0, 1.0);
+        return missingRay();
     }
     vec3 ray = normalize(viewDirection);
     if (monoFrame > 0.5) {
-        if (ray.z >= 0.0) return vec4(0.0, 0.0, 0.0, 1.0);
+        if (ray.z >= 0.0) return missingRay();
         vec2 uv = ray.xy / -ray.z / monoTangent * 0.5 + 0.5;
         if (any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0))))
-            return vec4(0.0, 0.0, 0.0, 1.0);
+            return missingRay();
         return texture2D(video, uv);
     }
     if (preprojected > 0.5) {
         vec2 uv = vec2(atan(ray.x, -ray.z),
             asin(clamp(ray.y, -1.0, 1.0))) / sourceFov + 0.5;
         if (any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0))))
-            return vec4(0.0, 0.0, 0.0, 1.0);
+            return missingRay();
         vec2 texel = vec2(1.0 / float(textureSize(video, 0).x), 0.5 / float(textureSize(video, 0).y));
         uv = clamp(uv, texel, vec2(1.0) - texel);
-        return texture2D(video, vec2(uv.x * 0.5 + eyeOffset, uv.y));
+        vec2 sbsUv = vec2(uv.x * 0.5 + eyeOffset, uv.y);
+        if (clipInvalid > 0.5 && hasValidityMask > 0.5 &&
+            texture2D(validityMask, sbsUv).r < 0.5) discard;
+        return texture2D(video, sbsUv);
     }
     float transverse = length(ray.xy);
     float theta = atan(transverse, -ray.z);
     if (theta > halfFov) {
-        return vec4(0.0, 0.0, 0.0, 1.0);
+        return missingRay();
     } else {
         float radial = equisolid > 0.5
             ? sin(theta * 0.5) / sin(halfFov * 0.5)
@@ -66,7 +76,7 @@ vec4 sampleFisheye(vec3 viewDirection) {
         direction.y *= flipY;
         vec2 uv = center + direction * radial * imageRadius;
         if (any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0)))) {
-            return vec4(0.0, 0.0, 0.0, 1.0);
+            return missingRay();
         } else {
             // Keep filtering within the chosen eye, including at the SBS seam.
             vec2 texel = vec2(1.0 / float(textureSize(video, 0).x), 0.5 / float(textureSize(video, 0).y));
@@ -97,6 +107,7 @@ export function createFisheyeUniforms() {
 		freshFrame: { value: 0 }, preprojected: { value: 0 },
 		monoFrame: { value: 0 }, monoTangent: { value: new Vector2() },
 		sourceFov: { value: new Vector2() },
+		clipInvalid: { value: 0 }, validityMask: { value: null }, hasValidityMask: { value: 0 },
 	};
 }
 

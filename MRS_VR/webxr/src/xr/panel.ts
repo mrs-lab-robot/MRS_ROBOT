@@ -22,6 +22,16 @@ type ExposureSettings = Pick<ExposureState, ExposureField | "mode">;
 type ExposureDisplayMode = "panel" | "immersive";
 const exposureProfileStorageKey = "mrs-vr-mode-exposure";
 const alignmentAxes = ["x", "y", "z", "rx", "ry", "rz"] as const;
+const alignmentStepAxes = [...alignmentAxes, "j7"] as const;
+const alignmentModes = ["A", "B", "C", "D", "E"] as const;
+const alignmentSides = ["left", "right"] as const;
+
+function alignmentButtonColor(id: string) {
+	if (id.startsWith("alignment-mode-")) return id === `alignment-mode-${alignment.mode}` ? 0x50665d : 0x44535f;
+	if (id.startsWith("alignment-side-")) return id === `alignment-side-${alignment.side}` ? 0x50665d : 0x44535f;
+	if (id === "alignment-open") return 0x35434e;
+	return 0x44535f;
+}
 const exposureSliders = [
  ["target", "target_luma", "", "auto"], ["fixed", "fixed_exposure_ms", "ms", "fixed"],
  ["minimum", "min_exposure_ms", "ms", "auto"], ["maximum", "max_exposure_ms", "ms", "auto"],
@@ -78,23 +88,40 @@ export class PanelSystem extends createSystem({
 			if (name === "console") void this.readExposure();
 			const cameraLabels: Record<string, string> = { head: "头部", wrist_left: "左手", wrist_right: "右手" };
 			if (cameraLabels[name]) document.getElementById("camera-label")?.setProperties({ text: cameraLabels[name] });
+			const refreshAlignmentSelection = () => {
+				for (const id of [...alignmentModes.map(m => `alignment-mode-${m}`), ...alignmentSides.map(s => `alignment-side-${s}`)])
+					document.getElementById(id)?.setProperties({backgroundColor: alignmentButtonColor(id)});
+			};
 			const onClick = (id: string, action: () => void) => {
 				const button = document.getElementById(id);
 				const pressed = new Set<number>();
+				// ALIGN uses plain containers instead of the kit Button's retained
+				// hover/active state. Only selectors have a persistent highlight.
+				const paint = (down = false) => {
+					if (id.startsWith("alignment-")) button?.setProperties({
+						backgroundColor: down ? 0x7e9e8c : alignmentButtonColor(id)
+					});
+				};
+				paint();
 				button?.addEventListener("pointerdown", (event) => {
 					if (event.button !== 0) return;
 					pressed.add(event.pointerId);
+					paint(true);
 					event.currentTarget.setPointerCapture(event.pointerId);
 				});
 				button?.addEventListener("pointerup", (event) => {
 					event.currentTarget.releasePointerCapture(event.pointerId);
 					if (event.button === 0 && pressed.delete(event.pointerId)) action();
+					paint(pressed.size > 0);
 				});
 				button?.addEventListener("pointercancel", (event) => {
 					pressed.delete(event.pointerId);
 					event.currentTarget.releasePointerCapture(event.pointerId);
+					paint(pressed.size > 0);
 				});
-				this.cleanupFuncs.push(() => pressed.clear());
+				if (id.startsWith("alignment-"))
+					button?.addEventListener("pointerleave", () => paint());
+				this.cleanupFuncs.push(() => { pressed.clear(); paint(); });
 			};
 			onClick("recenter-button", () => { if (useAppStore.getState().headDisplay.mode === "panel") this.recenter(); });
 			onClick("head-display-button", () => {
@@ -170,18 +197,24 @@ export class PanelSystem extends createSystem({
 				alignment.command({action: "begin", nominal, registration: config.registration});
 			});
 			onClick("alignment-close", () => closeAlignment(true));
-			for (const mode of ["A", "B", "C", "D"] as const)
-				onClick(`alignment-mode-${mode}`, () => { alignment.mode = mode; });
-			for (const axis of alignmentAxes) for (const [suffix, step] of [["minus", -1], ["plus", 1]] as const)
+			for (const mode of alignmentModes)
+				onClick(`alignment-mode-${mode}`, () => { alignment.mode = mode; refreshAlignmentSelection(); });
+			for (const side of alignmentSides)
+				onClick(`alignment-side-${side}`, () => { alignment.side = side; refreshAlignmentSelection(); });
+			for (const axis of alignmentStepAxes) for (const [suffix, step] of [["minus", -1], ["plus", 1]] as const)
 				onClick(`alignment-${axis}-${suffix}`, () => {
 					if (alignment.state?.active && !alignment.state.bypass &&
 						useAppStore.getState().robotFeedback.status === "live" &&
 						GlobalRefs.teleopPanelRoot?.immersiveRegistrationVideoReady)
-						alignment.command({action: "step", mode: alignment.mode, axis, step});
+						alignment.command({action: "step", mode: alignment.mode, side: alignment.side, axis, step});
 				});
 			for (const action of ["bypass", "undo", "reset", "restore_distance", "restore_layout", "save"] as const)
 				onClick(`alignment-${action}`, () => {
-					if (alignment.state?.active) alignment.command({action});
+					if (alignment.state?.active) {
+						if (action === "reset" && alignment.mode === "E")
+							alignment.command({action: "reset_endpoint", side: alignment.side});
+						else alignment.command({action});
+					}
 				});
 			onClick("teleop-toggle", () => {
 				if (alignment.blocked) return;
@@ -479,7 +512,7 @@ export class PanelSystem extends createSystem({
 		if (this.confirmation && this.confirmation.revision !== collection.revision) this.confirmation = null;
 		const display = JSON.stringify([state.connectionStatus, state.connectionError, state.videoStatus,
 			collection, state.collectionPending, state.collectionError, state.cameraConfig,
-			state.robotFeedback, state.poseMode, state.teleopSettings, state.headDisplay.mode, workspace?.mode, workspace?.videoDistance, Boolean(this.drag), state.teleopEngaged, state.teleopPaused, state.teleopResumePending, state.workspaceHidden, this.confirmation, this.exposureState, this.exposureDraft, this.exposureDragging, this.exposureSettingsOpen, this.exposureModalOpen, this.exposurePending, this.exposureMessage, alignment.state, alignment.open, alignment.pending, alignment.mode, alignment.error, workspace?.immersiveRegistrationVideoReady]);
+			state.robotFeedback, state.poseMode, state.teleopSettings, state.headDisplay.mode, workspace?.mode, workspace?.videoDistance, Boolean(this.drag), state.teleopEngaged, state.teleopPaused, state.teleopResumePending, state.workspaceHidden, this.confirmation, this.exposureState, this.exposureDraft, this.exposureDragging, this.exposureSettingsOpen, this.exposureModalOpen, this.exposurePending, this.exposureMessage, alignment.state, alignment.open, alignment.pending, alignment.mode, alignment.side, alignment.error, workspace?.immersiveRegistrationVideoReady]);
 		if (display === this.lastDisplay) return;
 		this.lastDisplay = display;
 		const properties = (id: string, value: Record<string, unknown>) => {
@@ -510,20 +543,34 @@ export class PanelSystem extends createSystem({
 		};
 		text("alignment-left", offsets("left"));
 		text("alignment-right", offsets("right"));
-		for (const mode of ["A", "B", "C", "D"]) properties(`alignment-mode-${mode}`, {backgroundColor: alignment.mode === mode ? 0x50665d : 0x44535f});
+		const endMode = alignment.mode === "E";
+		const end = a?.endpointOffsets?.[alignment.side];
+		properties("alignment-base-info", {display: endMode ? "none" : "flex"});
+		properties("alignment-end-info", {display: endMode ? "flex" : "none"});
+		properties("alignment-row-j7", {display: endMode ? "flex" : "none"});
+		text("alignment-label-j7", `J7 wrist (°)  ${end?.wristDeg.toFixed(0) ?? "--"}`);
+		text("alignment-reset-text", endMode ? "Reset this tool" : "Reset N11");
 		for (const axis of alignmentAxes) {
 			const allowed = alignment.mode !== "B" || ["x", "ry", "rz"].includes(axis);
 			properties(`alignment-row-${axis}`, {display: allowed ? "flex" : "none"});
-			const label = alignment.mode === "B" && axis === "x" ? "Outward (mm)" :
+			const rotation = axis.startsWith("r");
+			const index = "xyz".indexOf(axis.slice(-1));
+			const value = end ? (rotation ? end.deg[index] : end.mm[index]) : undefined;
+			const label = endMode ? `${rotation ? "Rot " : "Local "}${axis.slice(-1).toUpperCase()} (${rotation ? "°" : "mm"})  ${value?.toFixed(1) ?? "--"}` :
+				alignment.mode === "B" && axis === "x" ? "Outward (mm)" :
 				alignment.mode === "B" && axis === "rz" ? "Outward (deg)" :
 				alignment.mode === "B" && axis === "ry" ? "Mirror Rot Y (deg)" :
 				({x:"X right (mm)", y:"Y forward (mm)", z:"Z up (mm)", rx:"Rot X (deg)", ry:"Rot Y (deg)", rz:"Rot Z (deg)"} as Record<AlignmentAxis,string>)[axis];
 			text(`alignment-label-${axis}`, label);
-			for (const suffix of ["minus", "plus"]) properties(`alignment-${axis}-${suffix}`, {opacity: editing && live && !a?.bypass ? 1 : .4, pointerEvents: editing && live && !a?.bypass ? "auto" : "none"});
+		}
+		for (const axis of alignmentStepAxes) {
+			const available = editing && live && !a?.bypass && (axis !== "j7" || endMode);
+			for (const suffix of ["minus", "plus"]) properties(`alignment-${axis}-${suffix}`, {opacity: available ? 1 : .4, pointerEvents: available ? "auto" : "none"});
 		}
 		for (const action of ["bypass", "undo", "reset", "restore_distance", "restore_layout", "save"]) {
 			const available = editing && (action !== "undo" || a?.canUndo);
-			properties(`alignment-${action}`, {opacity: available ? 1 : .4, pointerEvents: available ? "auto" : "none"});
+			const hidden = endMode && (action === "restore_distance" || action === "restore_layout");
+			properties(`alignment-${action}`, {display: hidden ? "none" : "flex", opacity: available ? 1 : .4, pointerEvents: available && !hidden ? "auto" : "none"});
 		}
         const exposure = this.exposureState;
         const editable = Boolean(exposure?.enabled) && !this.exposurePending;

@@ -7,7 +7,7 @@ import armBases from "../../../config/immersive-arm-bases.json";
 import { getHeadDisplayConfig, getHeadImmersiveConfig } from "./head_display_config";
 import { readStereoRegistration, eyeWorldPosition, registeredModelWorld, headAxisCorrection, type StereoRegistration } from "./stereo_registration";
 import { JointHistory } from "./joint_history";
-import { alignmentDisplayMatrices, type ArmMatrices } from "./model_alignment";
+import { alignmentDisplay, type ArmMatrices, type Endpoints } from "./model_alignment";
 
 export class ImmersiveRobot {
 	readonly root = new Group();
@@ -30,6 +30,7 @@ export class ImmersiveRobot {
 	private history = new JointHistory();
 	private nominalBases: ArmMatrices | null = null;
 	private baseLocals = new Map<"left" | "right", Matrix4>();
+	private handLocals = new Map<"left" | "right", Matrix4>();
 	private renderedAlignment = new WeakMap<Group, ArmMatrices>();
 	private maxJointGapUs = 100_000;
 	private feedbackFresh = false;
@@ -72,7 +73,9 @@ export class ImmersiveRobot {
 			const tcp = new Group();
 			tcp.name = `${side}-immersive-tcp`;
 			tcp.position.fromArray(gripper.userData.tcp_in_hand_m);
-			this.model.getObjectByName(`openarmx_${side}_hand`)!.add(tcp);
+			const hand = this.model.getObjectByName(`openarmx_${side}_hand`)!;
+			this.handLocals.set(side, hand.matrix.clone());
+			hand.add(tcp);
 			this.wrists.set(side, tcp);
 		}
 		const display = getHeadDisplayConfig();
@@ -125,12 +128,9 @@ export class ImmersiveRobot {
 			? this.nominalBases : null;
 	}
 
-	private renderAlignment(anchor: Group) {
-		const geometry = this.alignmentGeometry();
-		if (!geometry) return;
+	private renderAlignment(anchor: Group, matrices?: ArmMatrices) {
 		const reference = anchor.getObjectByName("head_base_link");
 		if (!reference) return;
-		const matrices = alignmentDisplayMatrices(geometry, getHeadImmersiveConfig().registration);
 		const previous = this.renderedAlignment.get(anchor);
 		if (previous === matrices) return;
 		if (matrices) this.renderedAlignment.set(anchor, matrices);
@@ -146,6 +146,21 @@ export class ImmersiveRobot {
 				.multiply(reference.matrixWorld)
 				.multiply(new Matrix4().fromArray(matrix).transpose()) : nominal;
 			local.decompose(node.position, node.quaternion, node.scale);
+		}
+	}
+
+	private renderEndpoints(anchor: Group, endpoints?: Endpoints) {
+		// Only the rendered eye clones are altered. The original robot and
+		// the wrist-window TCPs retain their exact measured FK.
+		for (const side of ["left", "right"] as const) {
+			const hand = anchor.getObjectByName(`openarmx_${side}_hand`);
+			const nominal = this.handLocals.get(side);
+			if (!hand || !nominal) continue;
+			const correction = endpoints?.[side]?.gripper;
+			const local = correction
+				? nominal.clone().multiply(new Matrix4().fromArray(correction).transpose())
+				: nominal;
+			local.decompose(hand.position, hand.quaternion, hand.scale);
 		}
 	}
 
@@ -247,13 +262,24 @@ export class ImmersiveRobot {
 		head.updateWorldMatrix(true, false);
 		const rootInverse = this.root.matrixWorld.clone().invert();
 		const referenceRotation = new Quaternion().setFromRotationMatrix(reference);
+		const geometry = this.alignmentGeometry();
+		const display = geometry ? alignmentDisplay(geometry, getHeadImmersiveConfig().registration) : undefined;
+		const endpoints = display?.endpoints;
+		// Copy the sampled feedback; the offset is an angle about each URDF's
+		// own J7 axis (including its original left/right sign).
+		const displayJoints = endpoints ? {...sampled} : sampled;
+		if (endpoints) for (const side of ["left", "right"] as const) {
+			const name = `openarmx_${side}_joint7`;
+			displayJoints[name] += endpoints[side].wristDeg * Math.PI / 180;
+		}
 		for (const view of views) {
 			if (view.eye !== "left" && view.eye !== "right") continue;
 			const eye = this.stereoModels.get(view.eye)!;
 			// Evaluate arm and camera FK from the same joint sample.
-			eye.articulation.apply(sampled);
+			eye.articulation.apply(displayJoints);
+			this.renderEndpoints(eye.anchor, endpoints);
 			eye.anchor.updateWorldMatrix(true, true);
-			this.renderAlignment(eye.anchor);
+			this.renderAlignment(eye.anchor, display?.matrices);
 			const modelFromHead = eye.anchor.matrixWorld.clone().invert().multiply(eye.head.matrixWorld);
 			if (this.staticComparison) modelFromHead.multiply(headAxisCorrection(
 				sampled.openarmx_head_yaw_joint, this.axisTiltDeg, this.axisDisplacementMm));

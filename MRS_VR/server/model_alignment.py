@@ -127,6 +127,22 @@ def check_nominal(nominal):
         raise ValueError("Head-base lateral axis does not match model")
 
 
+def nominal_endpoints():
+    return {side: {"wristDeg": 0, "gripper": pack(rotation("x", 0), [0, 0, 0])}
+            for side in SIDES}
+
+
+def check_endpoints(endpoints):
+    if not isinstance(endpoints, dict) or set(endpoints) != set(SIDES):
+        raise ValueError("Missing end-effector corrections")
+    for correction in endpoints.values():
+        if (not isinstance(correction, dict) or set(correction) != {"wristDeg", "gripper"}
+                or type(correction["wristDeg"]) not in (int, float)
+                or not math.isfinite(correction["wristDeg"])):
+            raise ValueError("Invalid wrist correction")
+        check_matrix(correction["gripper"])
+
+
 class AlignmentSession:
     def __init__(self, directory=None):
         self.directory = directory or CALIBRATION_ROOT / "model-alignment"
@@ -134,6 +150,7 @@ class AlignmentSession:
         self.applied = None
         self.nominal = None
         self.poses = None
+        self.endpoints = nominal_endpoints()
         self.locked = False
         self.bypass = False
         self.identity = None
@@ -142,7 +159,7 @@ class AlignmentSession:
         self.message = ""
 
     def _snapshot(self):
-        return copy.deepcopy((self.poses, self.locked))
+        return copy.deepcopy((self.poses, self.locked, self.endpoints))
 
     def _validate(self, poses):
         # Display-only matrices have no translation, rotation or spacing limits.
@@ -153,12 +170,15 @@ class AlignmentSession:
         for side in SIDES:
             check_matrix(poses[side])
 
-    def _replace(self, poses, bypass=None):
+    def _replace(self, poses, bypass=None, endpoints=None):
         self._validate(poses)
-        if poses != self.poses:
+        endpoints = self.endpoints if endpoints is None else endpoints
+        check_endpoints(endpoints)
+        if poses != self.poses or endpoints != self.endpoints:
             self.history.append(self._snapshot())
             self.history = self.history[-MAX_UNDO:]
             self.poses = copy.deepcopy(poses)
+            self.endpoints = copy.deepcopy(endpoints)
         if bypass is not None:
             self.bypass = bypass
 
@@ -183,6 +203,9 @@ class AlignmentSession:
             raise ValueError("Saved profile does not match N11")
         check_nominal(data.get("nominal"))
         self._validate(data.get("poses"))
+        # Older ABCD-only snapshots retain their exact base matrices.
+        data.setdefault("endpoints", nominal_endpoints())
+        check_endpoints(data["endpoints"])
         # Preserve the saved matrices and schema; legacy locks are no longer active.
         data["locked"] = False
         return data
@@ -191,6 +214,7 @@ class AlignmentSession:
     def _display_snapshot(data, registration):
         return {"nominal": data["nominal"],
                 "matrices": data["poses"], "locked": data["locked"],
+                "endpoints": data["endpoints"],
                 "registration": {key: registration[key] for key in REGISTRATION_KEYS}}
 
     def restore_applied(self, calibration=None):
@@ -212,14 +236,16 @@ class AlignmentSession:
         history = []
         if isinstance(entries, list):
             for entry in entries[-MAX_UNDO:]:
-                if not isinstance(entry, list) or len(entry) != 2 or type(entry[1]) is not bool:
+                if not isinstance(entry, list) or len(entry) not in (2, 3) or type(entry[1]) is not bool:
                     continue
-                poses, locked = entry
+                poses, locked = entry[:2]
+                endpoints = entry[2] if len(entry) == 3 else nominal_endpoints()
                 try:
                     self._validate(poses)
+                    check_endpoints(endpoints)
                 except (ValueError, TypeError, OverflowError):
                     continue
-                history.append((poses, False))
+                history.append((poses, False, endpoints))
         return history
 
     def _matches_nominal(self, nominal):
@@ -250,10 +276,12 @@ class AlignmentSession:
             self.history = []
             if saved and self._matches_nominal(saved["nominal"]):
                 self.poses = copy.deepcopy(saved["poses"])
+                self.endpoints = copy.deepcopy(saved["endpoints"])
                 self.history = self._saved_history(saved)
             else:
                 self.applied = None
                 self.poses = copy.deepcopy(nominal)
+                self.endpoints = nominal_endpoints()
                 self.locked = False
             self.bypass = False
             self.active = True
@@ -265,10 +293,27 @@ class AlignmentSession:
             raise ValueError("N11 changed; exit and refresh")
         if action == "step":
             mode, axis, step = data.get("mode"), data.get("axis"), data.get("step")
-            if mode not in ("A", "B", "C", "D") or axis not in ("x", "y", "z", "rx", "ry", "rz") or type(step) is not int or step not in (-1, 1):
+            if mode not in ("A", "B", "C", "D", "E") or axis not in ("x", "y", "z", "rx", "ry", "rz", "j7") or type(step) is not int or step not in (-1, 1):
                 raise ValueError("Invalid 1 mm/1 deg step")
             if self.bypass:
                 raise ValueError("Turn comparison off before editing")
+            if mode == "E":
+                side = data.get("side")
+                if side not in SIDES:
+                    raise ValueError("Select left or right end-effector")
+                endpoints = copy.deepcopy(self.endpoints)
+                correction = endpoints[side]
+                if axis == "j7":
+                    correction["wristDeg"] += step
+                else:
+                    # Fixed Link7 axes, rotation about the current hand origin.
+                    # The delta is relative to the nominal hand installation.
+                    correction["gripper"] = shifted(correction["gripper"], axis, step,
+                                                     unpack(correction["gripper"])[1])
+                self._replace(self.poses, endpoints=endpoints)
+                return
+            if axis == "j7":
+                raise ValueError("J7 is only available in mode E")
             result = copy.deepcopy(self.poses)
             if mode == "B" and axis not in ("x", "ry", "rz"):
                 raise ValueError("Mirror mode supports X, Rot Y, outward Rot Z")
@@ -286,11 +331,18 @@ class AlignmentSession:
         elif action == "bypass":
             self.bypass = not self.bypass
         elif action == "reset":
-            self._replace(self.nominal, bypass=False)
+            self._replace(self.nominal, bypass=False, endpoints=nominal_endpoints())
+        elif action == "reset_endpoint":
+            side = data.get("side")
+            if side not in SIDES:
+                raise ValueError("Select left or right end-effector")
+            endpoints = copy.deepcopy(self.endpoints)
+            endpoints[side] = nominal_endpoints()[side]
+            self._replace(self.poses, bypass=False, endpoints=endpoints)
         elif action == "undo":
             if not self.history:
                 raise ValueError("Nothing to undo")
-            self.poses, _ = self.history.pop()
+            self.poses, _, self.endpoints = self.history.pop()
             self.bypass = False
         elif action == "restore_distance":
             center = midpoint(self.poses)
@@ -315,7 +367,7 @@ class AlignmentSession:
         elif action == "save":
             snapshot = {"schema": 1, "profile": "N11", "identity": identity,
                         "nominal": self.nominal, "poses": self.poses, "locked": self.locked,
-                        "history": self.history}
+                        "history": self.history, "endpoints": self.endpoints}
             applied = self._display_snapshot(snapshot, registration)
             self._write_json(self.directory / "applied.json", snapshot)
             self.applied = applied
@@ -332,8 +384,15 @@ class AlignmentSession:
         if self.active:
             shown = self.nominal if self.bypass else self.poses
             saved_poses = self.applied["matrices"] if self.applied else self.nominal
-            dirty = self.poses != saved_poses
+            saved_endpoints = self.applied["endpoints"] if self.applied else nominal_endpoints()
+            dirty = self.poses != saved_poses or self.endpoints != saved_endpoints
             reply.update(matrices=shown, dirty=dirty, distanceMm=distance(self.poses) * 1000,
+                         endpoints=nominal_endpoints() if self.bypass else self.endpoints,
+                         endpointOffsets={side: {
+                             "wristDeg": c["wristDeg"],
+                             "mm": scale(unpack(c["gripper"])[1], 1000),
+                             "deg": euler(unpack(c["gripper"])[0])}
+                             for side, c in self.endpoints.items()},
                          offsets={side: {"mm": scale(sub(unpack(self.poses[side])[1], unpack(self.nominal[side])[1]), 1000),
                                          "deg": euler(relative_rotation(self.poses[side], self.nominal[side]))}
                                   for side in SIDES})

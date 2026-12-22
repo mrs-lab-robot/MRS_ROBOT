@@ -2,121 +2,143 @@
   <Container id="panel-content" width="100%" height="100%" overflow="hidden" border-radius="20" padding="22" gap="8" background-color="#26343e" border-color="#637780" border-width="1" flex-direction="column">
     <Container width="100%" height="52" flex-shrink="0" flex-direction="row" gap="10" align-items="center" justify-content="space-between">
       <Text width="330" font-size="28" color="#e5edf0" text="N11 MODEL ALIGNMENT"></Text>
-      <Button id="alignment-close" width="184" height="44" flex-shrink="0" background-color="#44535f" border-radius="10" align-items="center" justify-content="center">
+      <Container id="alignment-close" width="184" height="44" flex-shrink="0" background-color="#44535f" border-radius="10" align-items="center" justify-content="center">
         <Text font-size="20" color="#e5edf0" text="Exit + Resume"></Text>
-      </Button>
+      </Container>
     </Container>
     <Container width="100%" height="42" flex-shrink="0" flex-direction="row" gap="10" align-items="center" justify-content="center">
       <Text id="alignment-status" width="100%" font-size="20" color="#e5edf0" text="Waiting for robot..."></Text>
     </Container>
     <Container width="100%" height="48" flex-shrink="0" flex-direction="row" gap="10" align-items="center" justify-content="center">
-      <Button id="alignment-mode-A" width="144" height="44" flex-shrink="0" background-color="#44535f" border-radius="10" align-items="center" justify-content="center">
+      <Container id="alignment-mode-A" width="116" height="44" flex-shrink="0" background-color="#44535f" border-radius="10" align-items="center" justify-content="center">
         <Text font-size="20" color="#e5edf0" text="A Global"></Text>
-      </Button>
-      <Button id="alignment-mode-B" width="144" height="44" flex-shrink="0" background-color="#44535f" border-radius="10" align-items="center" justify-content="center">
+      </Container>
+      <Container id="alignment-mode-B" width="116" height="44" flex-shrink="0" background-color="#44535f" border-radius="10" align-items="center" justify-content="center">
         <Text font-size="20" color="#e5edf0" text="B Mirror"></Text>
-      </Button>
-      <Button id="alignment-mode-C" width="144" height="44" flex-shrink="0" background-color="#44535f" border-radius="10" align-items="center" justify-content="center">
+      </Container>
+      <Container id="alignment-mode-C" width="116" height="44" flex-shrink="0" background-color="#44535f" border-radius="10" align-items="center" justify-content="center">
         <Text font-size="20" color="#e5edf0" text="C Left"></Text>
-      </Button>
-      <Button id="alignment-mode-D" width="144" height="44" flex-shrink="0" background-color="#44535f" border-radius="10" align-items="center" justify-content="center">
+      </Container>
+      <Container id="alignment-mode-D" width="116" height="44" flex-shrink="0" background-color="#44535f" border-radius="10" align-items="center" justify-content="center">
         <Text font-size="20" color="#e5edf0" text="D Right"></Text>
-      </Button>
+      </Container>
+      <Container id="alignment-mode-E" width="116" height="44" flex-shrink="0" background-color="#44535f" border-radius="10" align-items="center" justify-content="center">
+        <Text font-size="20" color="#e5edf0" text="E Tool"></Text>
+      </Container>
     </Container>
-    <Container width="100%" height="78" flex-shrink="0" flex-direction="column" gap="2">
+    <Container id="alignment-base-info" width="100%" height="78" flex-shrink="0" flex-direction="column" gap="2">
       <Text id="alignment-spacing" font-size="20" color="#e5edf0" text="Base spacing: -- | FREE"></Text>
       <Text id="alignment-left" font-size="20" color="#e5edf0" text="L --"></Text>
       <Text id="alignment-right" font-size="20" color="#e5edf0" text="R --"></Text>
     </Container>
+    <Container id="alignment-end-info" display="none" width="100%" height="40" flex-shrink="0" flex-direction="row" gap="10" align-items="center" justify-content="center">
+      <Container id="alignment-side-left" width="182" height="38" flex-shrink="0" background-color="#44535f" border-radius="10" align-items="center" justify-content="center">
+        <Text font-size="20" color="#e5edf0" text="Left tool"></Text>
+      </Container>
+      <Container id="alignment-side-right" width="182" height="38" flex-shrink="0" background-color="#44535f" border-radius="10" align-items="center" justify-content="center">
+        <Text font-size="20" color="#e5edf0" text="Right tool"></Text>
+      </Container>
+    </Container>
+    <Container id="alignment-row-j7" display="none" width="100%" height="42" flex-shrink="0" flex-direction="row" gap="10" align-items="center" justify-content="center">
+      <Container id="alignment-j7-minus" width="130" height="40" flex-shrink="0" background-color="#44535f" border-radius="10" align-items="center" justify-content="center">
+        <Text font-size="20" color="#e5edf0" text="−1°"></Text>
+      </Container>
+      <Container width="250" align-items="center">
+        <Text id="alignment-label-j7" font-size="20" color="#e5edf0" text="J7 wrist (deg)"></Text>
+      </Container>
+      <Container id="alignment-j7-plus" width="130" height="40" flex-shrink="0" background-color="#44535f" border-radius="10" align-items="center" justify-content="center">
+        <Text font-size="20" color="#e5edf0" text="+1°"></Text>
+      </Container>
+    </Container>
     <Container id="alignment-row-x" width="100%" height="46" flex-shrink="0" flex-direction="row" gap="10" align-items="center" justify-content="center">
-      <Button id="alignment-x-minus" width="130" height="42" flex-shrink="0" background-color="#44535f" border-radius="10" align-items="center" justify-content="center">
+      <Container id="alignment-x-minus" width="130" height="42" flex-shrink="0" background-color="#44535f" border-radius="10" align-items="center" justify-content="center">
         <Text font-size="20" color="#e5edf0" text="−1"></Text>
-      </Button>
+      </Container>
       <Container width="250" align-items="center">
         <Text id="alignment-label-x" font-size="20" color="#e5edf0" text="X"></Text>
       </Container>
-      <Button id="alignment-x-plus" width="130" height="42" flex-shrink="0" background-color="#44535f" border-radius="10" align-items="center" justify-content="center">
+      <Container id="alignment-x-plus" width="130" height="42" flex-shrink="0" background-color="#44535f" border-radius="10" align-items="center" justify-content="center">
         <Text font-size="20" color="#e5edf0" text="+1"></Text>
-      </Button>
+      </Container>
     </Container>
     <Container id="alignment-row-y" width="100%" height="46" flex-shrink="0" flex-direction="row" gap="10" align-items="center" justify-content="center">
-      <Button id="alignment-y-minus" width="130" height="42" flex-shrink="0" background-color="#44535f" border-radius="10" align-items="center" justify-content="center">
+      <Container id="alignment-y-minus" width="130" height="42" flex-shrink="0" background-color="#44535f" border-radius="10" align-items="center" justify-content="center">
         <Text font-size="20" color="#e5edf0" text="−1"></Text>
-      </Button>
+      </Container>
       <Container width="250" align-items="center">
         <Text id="alignment-label-y" font-size="20" color="#e5edf0" text="Y"></Text>
       </Container>
-      <Button id="alignment-y-plus" width="130" height="42" flex-shrink="0" background-color="#44535f" border-radius="10" align-items="center" justify-content="center">
+      <Container id="alignment-y-plus" width="130" height="42" flex-shrink="0" background-color="#44535f" border-radius="10" align-items="center" justify-content="center">
         <Text font-size="20" color="#e5edf0" text="+1"></Text>
-      </Button>
+      </Container>
     </Container>
     <Container id="alignment-row-z" width="100%" height="46" flex-shrink="0" flex-direction="row" gap="10" align-items="center" justify-content="center">
-      <Button id="alignment-z-minus" width="130" height="42" flex-shrink="0" background-color="#44535f" border-radius="10" align-items="center" justify-content="center">
+      <Container id="alignment-z-minus" width="130" height="42" flex-shrink="0" background-color="#44535f" border-radius="10" align-items="center" justify-content="center">
         <Text font-size="20" color="#e5edf0" text="−1"></Text>
-      </Button>
+      </Container>
       <Container width="250" align-items="center">
         <Text id="alignment-label-z" font-size="20" color="#e5edf0" text="Z"></Text>
       </Container>
-      <Button id="alignment-z-plus" width="130" height="42" flex-shrink="0" background-color="#44535f" border-radius="10" align-items="center" justify-content="center">
+      <Container id="alignment-z-plus" width="130" height="42" flex-shrink="0" background-color="#44535f" border-radius="10" align-items="center" justify-content="center">
         <Text font-size="20" color="#e5edf0" text="+1"></Text>
-      </Button>
+      </Container>
     </Container>
     <Container id="alignment-row-rx" width="100%" height="46" flex-shrink="0" flex-direction="row" gap="10" align-items="center" justify-content="center">
-      <Button id="alignment-rx-minus" width="130" height="42" flex-shrink="0" background-color="#44535f" border-radius="10" align-items="center" justify-content="center">
+      <Container id="alignment-rx-minus" width="130" height="42" flex-shrink="0" background-color="#44535f" border-radius="10" align-items="center" justify-content="center">
         <Text font-size="20" color="#e5edf0" text="−1"></Text>
-      </Button>
+      </Container>
       <Container width="250" align-items="center">
         <Text id="alignment-label-rx" font-size="20" color="#e5edf0" text="RX"></Text>
       </Container>
-      <Button id="alignment-rx-plus" width="130" height="42" flex-shrink="0" background-color="#44535f" border-radius="10" align-items="center" justify-content="center">
+      <Container id="alignment-rx-plus" width="130" height="42" flex-shrink="0" background-color="#44535f" border-radius="10" align-items="center" justify-content="center">
         <Text font-size="20" color="#e5edf0" text="+1"></Text>
-      </Button>
+      </Container>
     </Container>
     <Container id="alignment-row-ry" width="100%" height="46" flex-shrink="0" flex-direction="row" gap="10" align-items="center" justify-content="center">
-      <Button id="alignment-ry-minus" width="130" height="42" flex-shrink="0" background-color="#44535f" border-radius="10" align-items="center" justify-content="center">
+      <Container id="alignment-ry-minus" width="130" height="42" flex-shrink="0" background-color="#44535f" border-radius="10" align-items="center" justify-content="center">
         <Text font-size="20" color="#e5edf0" text="−1"></Text>
-      </Button>
+      </Container>
       <Container width="250" align-items="center">
         <Text id="alignment-label-ry" font-size="20" color="#e5edf0" text="RY"></Text>
       </Container>
-      <Button id="alignment-ry-plus" width="130" height="42" flex-shrink="0" background-color="#44535f" border-radius="10" align-items="center" justify-content="center">
+      <Container id="alignment-ry-plus" width="130" height="42" flex-shrink="0" background-color="#44535f" border-radius="10" align-items="center" justify-content="center">
         <Text font-size="20" color="#e5edf0" text="+1"></Text>
-      </Button>
+      </Container>
     </Container>
     <Container id="alignment-row-rz" width="100%" height="46" flex-shrink="0" flex-direction="row" gap="10" align-items="center" justify-content="center">
-      <Button id="alignment-rz-minus" width="130" height="42" flex-shrink="0" background-color="#44535f" border-radius="10" align-items="center" justify-content="center">
+      <Container id="alignment-rz-minus" width="130" height="42" flex-shrink="0" background-color="#44535f" border-radius="10" align-items="center" justify-content="center">
         <Text font-size="20" color="#e5edf0" text="−1"></Text>
-      </Button>
+      </Container>
       <Container width="250" align-items="center">
         <Text id="alignment-label-rz" font-size="20" color="#e5edf0" text="RZ"></Text>
       </Container>
-      <Button id="alignment-rz-plus" width="130" height="42" flex-shrink="0" background-color="#44535f" border-radius="10" align-items="center" justify-content="center">
+      <Container id="alignment-rz-plus" width="130" height="42" flex-shrink="0" background-color="#44535f" border-radius="10" align-items="center" justify-content="center">
         <Text font-size="20" color="#e5edf0" text="+1"></Text>
-      </Button>
+      </Container>
     </Container>
     <Container width="100%" height="48" flex-shrink="0" flex-direction="row" gap="10" align-items="center" justify-content="center">
-      <Button id="alignment-bypass" width="182" height="44" flex-shrink="0" background-color="#44535f" border-radius="10" align-items="center" justify-content="center">
+      <Container id="alignment-bypass" width="182" height="44" flex-shrink="0" background-color="#44535f" border-radius="10" align-items="center" justify-content="center">
         <Text id="alignment-bypass-text" font-size="20" color="#e5edf0" text="Compare N11"></Text>
-      </Button>
-      <Button id="alignment-undo" width="182" height="44" flex-shrink="0" background-color="#44535f" border-radius="10" align-items="center" justify-content="center">
+      </Container>
+      <Container id="alignment-undo" width="182" height="44" flex-shrink="0" background-color="#44535f" border-radius="10" align-items="center" justify-content="center">
         <Text font-size="20" color="#e5edf0" text="Undo"></Text>
-      </Button>
+      </Container>
     </Container>
     <Container width="100%" height="48" flex-shrink="0" flex-direction="row" gap="10" align-items="center" justify-content="center">
-      <Button id="alignment-restore_distance" width="182" height="44" flex-shrink="0" background-color="#44535f" border-radius="10" align-items="center" justify-content="center">
+      <Container id="alignment-restore_distance" width="182" height="44" flex-shrink="0" background-color="#44535f" border-radius="10" align-items="center" justify-content="center">
         <Text font-size="20" color="#e5edf0" text="Restore 62 mm"></Text>
-      </Button>
-      <Button id="alignment-restore_layout" width="182" height="44" flex-shrink="0" background-color="#44535f" border-radius="10" align-items="center" justify-content="center">
+      </Container>
+      <Container id="alignment-restore_layout" width="182" height="44" flex-shrink="0" background-color="#44535f" border-radius="10" align-items="center" justify-content="center">
         <Text font-size="20" color="#e5edf0" text="Restore layout"></Text>
-      </Button>
-      <Button id="alignment-reset" width="182" height="44" flex-shrink="0" background-color="#44535f" border-radius="10" align-items="center" justify-content="center">
-        <Text font-size="20" color="#e5edf0" text="Reset N11"></Text>
-      </Button>
+      </Container>
+      <Container id="alignment-reset" width="182" height="44" flex-shrink="0" background-color="#44535f" border-radius="10" align-items="center" justify-content="center">
+        <Text id="alignment-reset-text" font-size="20" color="#e5edf0" text="Reset N11"></Text>
+      </Container>
     </Container>
     <Container width="100%" height="52" flex-shrink="0" flex-direction="row" gap="10" align-items="center" justify-content="center">
-      <Button id="alignment-save" width="228" height="48" flex-shrink="0" background-color="#42665b" border-radius="10" align-items="center" justify-content="center">
+      <Container id="alignment-save" width="228" height="48" flex-shrink="0" background-color="#44535f" border-radius="10" align-items="center" justify-content="center">
         <Text font-size="20" color="#e5edf0" text="Save"></Text>
-      </Button>
+      </Container>
     </Container>
   </Container>
 </Container>

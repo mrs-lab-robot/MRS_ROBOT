@@ -3,12 +3,45 @@
 import asyncio
 from contextlib import asynccontextmanager
 import json
+import hashlib
+import subprocess
+from functools import lru_cache
 import math
 from pathlib import Path
 
 from fastapi import APIRouter, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
+from .calibration_config import selected_calibration
 from .head_display import load_head_display_config, load_head_immersive_config, IMMERSIVE_CONFIG_PATH
+
+
+@lru_cache(maxsize=2)
+def calibrated_validity_png(ros_python, path, sha256, calibration_id):
+    """Use the exact calibrated remap, not video brightness, to find missing rays."""
+    if hashlib.sha256(Path(path).read_bytes()).hexdigest() != sha256:
+        raise ValueError("Calibration map SHA256 mismatch")
+    # OpenCV is installed in the system/ROS Python used for calibration,
+    # not necessarily the isolated WebXR venv. Encode one cached SBS mask.
+    script = """
+import cv2
+import numpy as np
+import sys
+fs = cv2.FileStorage(sys.argv[1], cv2.FILE_STORAGE_READ)
+if not fs.isOpened() or fs.getNode('calibration_sha256').string() != sys.argv[2]:
+    raise ValueError('Invalid calibration map')
+x = fs.getNode('map_x').mat()
+y = fs.getNode('map_y').mat()
+w = int(fs.getNode('input_width').real())
+h = int(fs.getNode('input_height').real())
+fs.release()
+valid = np.isfinite(x) & np.isfinite(y) & (x >= 0) & (y >= 0) & (x < w - 1) & (y < h - 1)
+ok, png = cv2.imencode('.png', valid.astype(np.uint8) * 255)
+if not ok:
+    raise ValueError('Failed to encode validity mask')
+sys.stdout.buffer.write(png.tobytes())
+"""
+    return subprocess.run([ros_python, "-c", script, path, calibration_id],
+                          check=True, capture_output=True, timeout=30).stdout
 
 
 def validate_settings(payload):
@@ -96,6 +129,21 @@ def create_fisheye_router(ros_python):
             config['calibration']['videoReady'] = ready
             config['registration']['enabled'] = ready
         return JSONResponse(config, headers={'Cache-Control': 'no-store'})
+
+    @router.get('/api/head-immersive-validity.png')
+    async def immersive_validity(calibration_id: str):
+        try:
+            selected = selected_calibration()
+            if selected is None:
+                raise ValueError("No selected calibration")
+            config, path = selected
+            if config["registration"]["videoCalibrationId"] != calibration_id:
+                raise ValueError("Calibration changed; refresh WebXR")
+            png = await asyncio.to_thread(calibrated_validity_png, ros_python, str(path),
+                                          config["maps"]["equirectangular"]["sha256"], calibration_id)
+            return Response(png, media_type="image/png", headers={"Cache-Control": "no-store"})
+        except (ValueError, OSError, subprocess.SubprocessError, KeyError):
+            return JSONResponse({"error": "Calibration validity mask unavailable"}, status_code=404)
 
     @router.patch('/api/head-immersive-config')
     async def update_immersive_scale(request: Request):

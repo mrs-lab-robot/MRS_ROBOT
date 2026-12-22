@@ -1,5 +1,7 @@
 // The robot's HTTPS/WSS server owns all edits. The renderer consumes only ACKs.
-export type ArmMatrices = Record<"left" | "right", number[]>;
+export type ArmSide = "left" | "right";
+export type ArmMatrices = Record<ArmSide, number[]>;
+export type Endpoints = Record<ArmSide, {wristDeg: number; gripper: number[]}>;
 type AlignmentRegistration = {
 	videoCalibrationId: string;
 	leftHeadFromRectifiedEyeGL: number[] | null;
@@ -8,9 +10,10 @@ type AlignmentRegistration = {
 export type AppliedAlignment = {
 	nominal: ArmMatrices;
 	matrices: ArmMatrices;
+	endpoints?: Endpoints;
 	registration: AlignmentRegistration;
 };
-export type AlignmentMode = "A" | "B" | "C" | "D";
+export type AlignmentMode = "A" | "B" | "C" | "D" | "E";
 export type AlignmentAxis = "x" | "y" | "z" | "rx" | "ry" | "rz";
 export type AlignmentState = {
 	active: boolean;
@@ -22,6 +25,8 @@ export type AlignmentState = {
 	canUndo: boolean;
 	dirty?: boolean;
 	matrices?: ArmMatrices;
+	endpoints?: Endpoints;
+	endpointOffsets?: Record<ArmSide, {wristDeg: number; mm: number[]; deg: number[]}>;
 	applied?: AppliedAlignment | null;
 	distanceMm?: number;
 	offsets?: Record<"left" | "right", {mm: number[]; deg: number[]}>;
@@ -32,6 +37,7 @@ export const alignment = {
 	pending: false,
 	open: false,
 	mode: "A" as AlignmentMode,
+	side: "left" as ArmSide,
 	error: "",
 	send: null as ((command: Record<string, unknown>, resumeOnExit: boolean) => boolean) | null,
 	get blocked() { return this.pending || this.state?.active === true; },
@@ -57,8 +63,8 @@ export const alignment = {
 const sameMatrix = (a: number[] | null, b: number[] | null, tolerance: number) =>
 	a !== null && b !== null && a.length === 16 && b.length === 16 && a.every((value, index) => Math.abs(value - b[index]) <= tolerance);
 
-export function alignmentDisplayMatrices(nominal: ArmMatrices, registration: AlignmentRegistration) {
-	if (alignment.state?.active) return alignment.state.bypass ? undefined : alignment.state.matrices;
+export function alignmentDisplay(nominal: ArmMatrices, registration: AlignmentRegistration) {
+	if (alignment.state?.active) return alignment.state.bypass ? undefined : alignment.state;
 	const applied = alignment.applied;
 	if (!applied || applied.registration.videoCalibrationId !== registration.videoCalibrationId) return undefined;
 	for (const key of ["leftHeadFromRectifiedEyeGL", "rightHeadFromRectifiedEyeGL"] as const) {
@@ -67,5 +73,5 @@ export function alignmentDisplayMatrices(nominal: ArmMatrices, registration: Ali
 	for (const side of ["left", "right"] as const) {
 		if (!sameMatrix(applied.nominal[side], nominal[side], 1e-6)) return undefined;
 	}
-	return applied.matrices;
+	return applied;
 }

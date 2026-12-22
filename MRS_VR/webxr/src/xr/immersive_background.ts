@@ -3,6 +3,7 @@ import { submitVideoFrame } from "./video_diagnostics";
 import {
 	BackSide, CanvasTexture, Group, LinearFilter, Matrix4, Mesh, type Object3D,
 	SphereGeometry, Quaternion, ShaderMaterial, SRGBColorSpace, Vector3,
+	NearestFilter, TextureLoader, type Texture,
 } from "three";
 import { getHeadImmersiveConfig } from "./head_display_config";
 import { createFisheyeUniforms, fisheyeSamplingGLSL, updateFisheyeUniforms } from "./fisheye_background";
@@ -38,6 +39,7 @@ export class ImmersiveBackground {
 	private meshes: Mesh<SphereGeometry, ShaderMaterial>[] = [];
 	private canvas: HTMLCanvasElement | null = null;
 	private texture: CanvasTexture | null = null;
+	private validityMask: Texture | null = null;
 	private layout: VideoLayout = "mono";
 	private lastFrameAt = -Infinity;
 	private sourceTimestampUs: number | undefined;
@@ -63,7 +65,7 @@ export class ImmersiveBackground {
 		for (const layer of [1, 2, 0]) {
 			const material = new ShaderMaterial({ vertexShader, fragmentShader, side: BackSide,
 				depthTest: true, depthWrite: false,
-				uniforms: { ...createFisheyeUniforms(), eyeCentered: { value: 0 } } });
+				uniforms: { ...createFisheyeUniforms(), clipInvalid: { value: 1 }, eyeCentered: { value: 0 } } });
 			const mesh = new Mesh<SphereGeometry, ShaderMaterial>(this.geometry, material);
 			mesh.name = `mrs-head-hemisphere-eye-${layer}`;
 			mesh.layers.set(layer);
@@ -73,6 +75,26 @@ export class ImmersiveBackground {
             mesh.onBeforeRender = renderer => { if (renderer.xr.isPresenting) submitVideoFrame("main"); };
 			this.group.add(mesh);
 			this.meshes.push(mesh);
+		}
+		const config = getHeadImmersiveConfig();
+		const id = config.registration.videoCalibrationId;
+		if (config.calibration?.videoReady && id) {
+			this.validityMask = new TextureLoader().load(
+				`/api/head-immersive-validity.png?calibration_id=${encodeURIComponent(id)}`,
+				texture => {
+					if (this.validityMask !== texture) { texture.dispose(); return; }
+					texture.minFilter = NearestFilter;
+					texture.magFilter = NearestFilter;
+					texture.generateMipmaps = false;
+					for (const mesh of this.meshes) {
+						mesh.material.uniforms.validityMask.value = texture;
+						mesh.material.uniforms.hasValidityMask.value = 1;
+					}
+					console.info("[MRS_VR] calibrated immersive validity mask loaded");
+				},
+				undefined,
+				() => console.warn("[MRS_VR] immersive validity mask unavailable; keeping source pixels")
+			);
 		}
 	}
 
@@ -154,6 +176,8 @@ export class ImmersiveBackground {
 
 	dispose() {
 		this.texture?.dispose();
+		this.validityMask?.dispose();
+		this.validityMask = null;
 		this.geometry.dispose();
 		for (const mesh of this.meshes) mesh.material.dispose();
 		this.group.removeFromParent();
