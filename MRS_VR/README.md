@@ -68,11 +68,15 @@ ROS_DOMAIN_ID 应与本体、桌面 GUI 一致，由部署环境设置。
   1°，沿随手腕运动的 Link7 局部坐标轴调节夹爪固定安装位姿，旋转中心为
   当前 hand 原点。+Y 为开合轴，+Z 为伸出轴；不改变控制 TCP、IK、反馈、
   夹爪尺寸或腕部相机窗定位。Reset this tool 仅清除当前选中一侧 E 的补偿。
-- 基座位置与旋转不设显示编辑限幅。Restore 62 mm 保留当前中点、连线方向
-  和两臂朝向，仅恢复距离；Restore layout 恢复 N11 两基座相对位姿，以
-  当前中点和左臂旋转补偿作为共同参考；Reset N11 恢复全部原始显示。
+- Base spacing 可选 62 mm（默认）或 150 mm；立即将显示基座间距设为选中
+  值，保留当前中点、连线方向、两臂朝向与 E 补偿。后续 A/B/C/D/E 编辑仍
+  不限幅，Actual 显示实际间距，Base 显示选中的参考间距。Restore 恢复选定
+  距离，Restore layout 恢复选定相对布局；Reset 恢复选定基准及原始末端。
+  Compare 显示选定的未补偿基准（62 mm 对应原始 N11），Undo 包含间距切换，
+  Save 记录所选基准和实际显示位姿。历史未记录基准的快照在读取时仅将实际间距
+  归至 62 mm，保留其他补偿且不改写文件，需明确 Save 才持久化。F0/F1 共用。
 - A/B/C/D/E 共用一套编辑结果与撤回记录，Compare N11 仅切换预览，
-  同时暂时旁路基座及末端显示补偿。
+  同时暂时旁路基座及末端显示补偿并显示选定基准。
   打开 ALIGN 时载入上次保存的显示补偿。Save 原子更新本体
   `.runtime/head-calibration/model-alignment/applied.json` 并立即应用，退出、
   重连及重启后继续使用。Undo 回退最近一次编辑；回退后的结果需再次 Save。
@@ -110,6 +114,7 @@ L7R 模型。以同一 JointState 源时间戳查询 head_base_link 到 head_yaw
 检查 `https://<本体地址>:4443/api/vr-arm-pose-status`：F1 页面打开时
 `clients` 应大于 0，`tf_ready` 为 true，`display_status` 为
 `ready (static comparison)`；`ros_base_mm` 为运行时 ROS 基座间距，
-`display_base_mm` 为当前显示布局（ALIGN 后不必等于 62）。
+`display_base_mm` 为当前显示布局（自由微调后不必等于选定基准），
+`selected_base_mm` 为 62/150 mm 选定基准。
 F1 与 F0 均使用当前反馈作静态 N11 对比，不声明图像曝光与 ROS 已同步，
 不得将可视化配准用于安全避障；动态跟随误差需另行测量。

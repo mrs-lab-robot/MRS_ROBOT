@@ -12,7 +12,7 @@ import time
 
 from .model_alignment import (AlignmentSession, calibration_identity, check_nominal,
                               check_matrix, nominal_endpoints, REGISTRATION_KEYS,
-                              SIDES, add, distance, mul, pack, rotate, rotation, scale, unpack)
+                              SIDES, DEFAULT_SPACING_MM, add, distance, mul, pack, rotate, rotation, scale, unpack)
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -89,6 +89,7 @@ class ArmTfFeedback:
         self.detail = "Open WebXR with ?arm_pose=F1"
         self.display_status = "idle"
         self.display_base_mm = None
+        self.selected_base_mm = None
 
     def start(self):
         self.clients += 1
@@ -112,6 +113,7 @@ class ArmTfFeedback:
         self.detail = "Open WebXR with ?arm_pose=F1"
         self.display_status = "idle"
         self.display_base_mm = None
+        self.selected_base_mm = None
         if task:
             await asyncio.gather(task, return_exceptions=True)
 
@@ -165,7 +167,8 @@ class ArmTfFeedback:
                 "tf_stamp_us": sample["stamp_us"] if sample else None,
                 "tf_age_ms": round((time.monotonic() - self.received + self.sample["source_age_s"])*1000, 1) if self.sample else None,
                 "ros_base_mm": distance(sample["bases"])*1000 if sample else None,
-                "display_base_mm": self.display_base_mm, "display_status": self.display_status,
+                "display_base_mm": self.display_base_mm, "selected_base_mm": self.selected_base_mm,
+                "display_status": self.display_status,
                 "detail": self.detail}
 
 
@@ -206,6 +209,7 @@ class F1Display:
         def result(status, detail):
             tf.display_status = detail
             tf.display_base_mm = None
+            tf.selected_base_mm = None
             return {"status": status, "detail": detail}
         if self.nominal is None:
             return result("waiting", self.error)
@@ -213,17 +217,26 @@ class F1Display:
         if sample is None:
             return result("waiting", tf.detail if tf.sample is None else "TF sample stale")
         bases, endpoints = self.nominal, nominal_endpoints()
+        spacing_mm = DEFAULT_SPACING_MM
+        if alignment is not None:
+            self.saved = alignment.applied
         if alignment is not None and alignment.active:
             if alignment.identity != self.identity or not self.matches(alignment.nominal):
                 return result("waiting", "ALIGN geometry changed; refresh WebXR")
-            if not alignment.bypass:
+            spacing_mm = alignment.base_spacing_mm
+            if alignment.bypass:
+                bases = alignment.reference()
+            else:
                 bases, endpoints = alignment.poses, alignment.endpoints
         else:
-            applied = alignment.applied if alignment is not None else self.saved
+            applied = self.saved
             if applied and self.matches(applied["nominal"]) and all(
                     applied["registration"].get(key) == self.registration.get(key) for key in REGISTRATION_KEYS):
                 bases = applied["matrices"]
+                spacing_mm = applied.get("baseSpacingMm", DEFAULT_SPACING_MM)
                 endpoints = applied.get("endpoints", endpoints)
         poses = display_poses(sample, bases, endpoints, self.registration)
         tf.display_status, tf.display_base_mm = "ready (static comparison)", poses["display_base_mm"]
+        tf.selected_base_mm = spacing_mm
+        poses["selected_base_mm"] = spacing_mm
         return poses

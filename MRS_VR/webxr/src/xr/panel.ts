@@ -25,10 +25,12 @@ const alignmentAxes = ["x", "y", "z", "rx", "ry", "rz"] as const;
 const alignmentStepAxes = [...alignmentAxes, "j7"] as const;
 const alignmentModes = ["A", "B", "C", "D", "E"] as const;
 const alignmentSides = ["left", "right"] as const;
+const alignmentSpacings = [62, 150] as const;
 
 function alignmentButtonColor(id: string) {
 	if (id.startsWith("alignment-mode-")) return id === `alignment-mode-${alignment.mode}` ? 0x50665d : 0x44535f;
 	if (id.startsWith("alignment-side-")) return id === `alignment-side-${alignment.side}` ? 0x50665d : 0x44535f;
+	if (id.startsWith("alignment-spacing-")) return id === `alignment-spacing-${alignment.state?.baseSpacingMm ?? 62}` ? 0x50665d : 0x44535f;
 	if (id === "alignment-open") return 0x35434e;
 	return 0x44535f;
 }
@@ -89,7 +91,7 @@ export class PanelSystem extends createSystem({
 			const cameraLabels: Record<string, string> = { head: "头部", wrist_left: "左手", wrist_right: "右手" };
 			if (cameraLabels[name]) document.getElementById("camera-label")?.setProperties({ text: cameraLabels[name] });
 			const refreshAlignmentSelection = () => {
-				for (const id of [...alignmentModes.map(m => `alignment-mode-${m}`), ...alignmentSides.map(s => `alignment-side-${s}`)])
+				for (const id of [...alignmentModes.map(m => `alignment-mode-${m}`), ...alignmentSides.map(s => `alignment-side-${s}`), ...alignmentSpacings.map(mm => `alignment-spacing-${mm}`)])
 					document.getElementById(id)?.setProperties({backgroundColor: alignmentButtonColor(id)});
 			};
 			const onClick = (id: string, action: () => void) => {
@@ -201,6 +203,11 @@ export class PanelSystem extends createSystem({
 				onClick(`alignment-mode-${mode}`, () => { alignment.mode = mode; refreshAlignmentSelection(); });
 			for (const side of alignmentSides)
 				onClick(`alignment-side-${side}`, () => { alignment.side = side; refreshAlignmentSelection(); });
+			for (const mm of alignmentSpacings)
+				onClick(`alignment-spacing-${mm}`, () => {
+					if (alignment.state?.active)
+						alignment.command({action: "set_base_spacing", spacing_mm: mm});
+				});
 			for (const axis of alignmentStepAxes) for (const [suffix, step] of [["minus", -1], ["plus", 1]] as const)
 				onClick(`alignment-${axis}-${suffix}`, () => {
 					if (alignment.state?.active && !alignment.state.bypass &&
@@ -535,8 +542,15 @@ export class PanelSystem extends createSystem({
 		text("alignment-status", alignment.pending ? "Waiting for robot..." : alignment.error ||
 			(!a?.active ? "N11 required" : !live ? "Waiting for live video/joints" :
 				a?.dirty ? "Unsaved changes | motion paused" : "STATIC ONLY | motion paused"));
-		text("alignment-spacing", a?.distanceMm === undefined ? "--" : `Base spacing: ${a.distanceMm.toFixed(2)} mm | FREE`);
-		text("alignment-bypass-text", a?.bypass ? "Show edited" : "Compare N11");
+		const baseMm = a?.baseSpacingMm ?? 62;
+		text("alignment-spacing", a?.distanceMm === undefined ? "--" : `Actual: ${a.distanceMm.toFixed(2)} mm | Base: ${baseMm} mm`);
+		text("alignment-bypass-text", a?.bypass ? "Show edited" : baseMm === 62 ? "Compare N11" : "Compare 150 mm");
+		text("alignment-restore-distance-text", `Restore ${baseMm} mm`);
+		for (const mm of alignmentSpacings) {
+			const id = `alignment-spacing-${mm}`;
+			properties(id, {backgroundColor: alignmentButtonColor(id),
+				opacity: editing ? 1 : .4, pointerEvents: editing ? "auto" : "none"});
+		}
 		const offsets = (side: "left" | "right") => {
 			const o = a?.offsets?.[side];
 			return o ? `${side === "left" ? "L" : "R"} mm ${o.mm.map(n=>n.toFixed(1)).join(" / ")} | deg ${o.deg.map(n=>n.toFixed(1)).join(" / ")}` : "--";
@@ -549,7 +563,7 @@ export class PanelSystem extends createSystem({
 		properties("alignment-end-info", {display: endMode ? "flex" : "none"});
 		properties("alignment-row-j7", {display: endMode ? "flex" : "none"});
 		text("alignment-label-j7", `J7 wrist (°)  ${end?.wristDeg.toFixed(0) ?? "--"}`);
-		text("alignment-reset-text", endMode ? "Reset this tool" : "Reset N11");
+		text("alignment-reset-text", endMode ? "Reset this tool" : baseMm === 62 ? "Reset N11" : "Reset 150 mm");
 		for (const axis of alignmentAxes) {
 			const allowed = alignment.mode !== "B" || ["x", "ry", "rz"].includes(axis);
 			properties(`alignment-row-${axis}`, {display: allowed ? "flex" : "none"});

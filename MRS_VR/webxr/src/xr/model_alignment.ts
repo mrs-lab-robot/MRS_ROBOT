@@ -1,5 +1,6 @@
 // The robot's HTTPS/WSS server owns all edits. The renderer consumes only ACKs.
 export type ArmSide = "left" | "right";
+export type BaseSpacingMm = 62 | 150;
 export type ArmMatrices = Record<ArmSide, number[]>;
 export type Endpoints = Record<ArmSide, {wristDeg: number; gripper: number[]}>;
 type AlignmentRegistration = {
@@ -10,6 +11,7 @@ type AlignmentRegistration = {
 export type AppliedAlignment = {
 	nominal: ArmMatrices;
 	matrices: ArmMatrices;
+	baseSpacingMm?: BaseSpacingMm;
 	endpoints?: Endpoints;
 	registration: AlignmentRegistration;
 };
@@ -29,6 +31,7 @@ export type AlignmentState = {
 	endpointOffsets?: Record<ArmSide, {wristDeg: number; mm: number[]; deg: number[]}>;
 	applied?: AppliedAlignment | null;
 	distanceMm?: number;
+	baseSpacingMm?: BaseSpacingMm;
 	offsets?: Record<"left" | "right", {mm: number[]; deg: number[]}>;
 };
 export const alignment = {
@@ -64,7 +67,9 @@ const sameMatrix = (a: number[] | null, b: number[] | null, tolerance: number) =
 	a !== null && b !== null && a.length === 16 && b.length === 16 && a.every((value, index) => Math.abs(value - b[index]) <= tolerance);
 
 export function alignmentDisplay(nominal: ArmMatrices, registration: AlignmentRegistration) {
-	if (alignment.state?.active) return alignment.state.bypass ? undefined : alignment.state;
+	// The server reply contains the chosen clean reference during Compare,
+	// including its selected 62/150 mm spacing and zero endpoint offsets.
+	if (alignment.state?.active) return alignment.state;
 	const applied = alignment.applied;
 	if (!applied || applied.registration.videoCalibrationId !== registration.videoCalibrationId) return undefined;
 	for (const key of ["leftHeadFromRectifiedEyeGL", "rightHeadFromRectifiedEyeGL"] as const) {

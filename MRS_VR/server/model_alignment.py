@@ -16,7 +16,9 @@ SIDES = ("left", "right")
 REGISTRATION_KEYS = ("videoCalibrationId", "leftHeadFromRectifiedEyeGL",
                      "rightHeadFromRectifiedEyeGL")
 MAX_UNDO = 100
-DISTANCE = .062
+BASE_SPACINGS_MM = (62, 150)
+DEFAULT_SPACING_MM = 62
+DISTANCE = DEFAULT_SPACING_MM / 1000  # GLB identity, independent of selected display spacing
 TOLERANCE = .0001
 
 
@@ -87,6 +89,27 @@ def midpoint(poses):
     return scale(add(unpack(poses["left"])[1], unpack(poses["right"])[1]), .5)
 
 
+def check_spacing(value):
+    if type(value) is not int or value not in BASE_SPACINGS_MM:
+        raise ValueError("Select 62 mm or 150 mm")
+
+
+def with_spacing(poses, spacing_mm, nominal):
+    """Set only the distance between the two origins. Keep midpoint, current
+    baseline direction and both rotations. The 62 mm GLB identity is unchanged."""
+    check_spacing(spacing_mm)
+    target = spacing_mm / 1000
+    if abs(distance(poses) - target) < 1e-9:
+        return copy.deepcopy(poses)
+    center = midpoint(poses)
+    delta = sub(unpack(poses["right"])[1], unpack(poses["left"])[1])
+    if norm(delta) < 1e-9:
+        delta = sub(unpack(nominal["right"])[1], unpack(nominal["left"])[1])
+    direction = scale(delta, 1 / norm(delta))
+    return {side: pack(unpack(poses[side])[0], add(center, scale(direction, target / 2 * sign)))
+            for side, sign in (("left", -1), ("right", 1))}
+
+
 def relative_rotation(current, nominal):
     return mul(unpack(current)[0], list(zip(*unpack(nominal)[0])))
 
@@ -151,6 +174,8 @@ class AlignmentSession:
         self.nominal = None
         self.poses = None
         self.endpoints = nominal_endpoints()
+        self.base_spacing_mm = DEFAULT_SPACING_MM
+        self.needs_spacing_save = False
         self.locked = False
         self.bypass = False
         self.identity = None
@@ -158,8 +183,11 @@ class AlignmentSession:
         self.revision = 0
         self.message = ""
 
+    def reference(self):
+        return with_spacing(self.nominal, self.base_spacing_mm, self.nominal)
+
     def _snapshot(self):
-        return copy.deepcopy((self.poses, self.locked, self.endpoints))
+        return copy.deepcopy((self.poses, self.locked, self.endpoints, self.base_spacing_mm))
 
     def _validate(self, poses):
         # Display-only matrices have no translation, rotation or spacing limits.
@@ -170,15 +198,18 @@ class AlignmentSession:
         for side in SIDES:
             check_matrix(poses[side])
 
-    def _replace(self, poses, bypass=None, endpoints=None):
+    def _replace(self, poses, bypass=None, endpoints=None, spacing_mm=None):
         self._validate(poses)
         endpoints = self.endpoints if endpoints is None else endpoints
         check_endpoints(endpoints)
-        if poses != self.poses or endpoints != self.endpoints:
+        spacing_mm = self.base_spacing_mm if spacing_mm is None else spacing_mm
+        check_spacing(spacing_mm)
+        if poses != self.poses or endpoints != self.endpoints or spacing_mm != self.base_spacing_mm:
             self.history.append(self._snapshot())
             self.history = self.history[-MAX_UNDO:]
             self.poses = copy.deepcopy(poses)
             self.endpoints = copy.deepcopy(endpoints)
+            self.base_spacing_mm = spacing_mm
         if bypass is not None:
             self.bypass = bypass
 
@@ -203,10 +234,16 @@ class AlignmentSession:
             raise ValueError("Saved profile does not match N11")
         check_nominal(data.get("nominal"))
         self._validate(data.get("poses"))
-        # Older ABCD-only snapshots retain their exact base matrices.
         data.setdefault("endpoints", nominal_endpoints())
         check_endpoints(data["endpoints"])
-        # Preserve the saved matrices and schema; legacy locks are no longer active.
+        # Legacy snapshots stored only free absolute poses, without an explicit
+        # baseline. Migrate in memory to 62 mm, retaining midpoint, orientation
+        # and tool offsets. Only Save rewrites the original file.
+        data["_legacy_spacing"] = "base_spacing_mm" not in data
+        if data["_legacy_spacing"]:
+            data["base_spacing_mm"] = DEFAULT_SPACING_MM
+            data["poses"] = with_spacing(data["poses"], DEFAULT_SPACING_MM, data["nominal"])
+        check_spacing(data["base_spacing_mm"])
         data["locked"] = False
         return data
 
@@ -214,12 +251,13 @@ class AlignmentSession:
     def _display_snapshot(data, registration):
         return {"nominal": data["nominal"],
                 "matrices": data["poses"], "locked": data["locked"],
-                "endpoints": data["endpoints"],
+                "endpoints": data["endpoints"], "baseSpacingMm": data["base_spacing_mm"],
                 "registration": {key: registration[key] for key in REGISTRATION_KEYS}}
 
     def restore_applied(self, calibration=None):
         """Restore the last explicit save for rendering when ALIGN is closed."""
         self.applied = None
+        self.needs_spacing_save = False
         path = self.directory / "applied.json"
         if not path.exists():
             return
@@ -227,6 +265,7 @@ class AlignmentSession:
             identity, registration = calibration or calibration_identity()
             data = self._read_saved(path, identity)
             self.applied = self._display_snapshot(data, registration)
+            self.needs_spacing_save = data["_legacy_spacing"]
             return data
         except (ValueError, TypeError, KeyError, AttributeError, OSError, OverflowError) as exc:
             LOGGER.warning("Default model alignment ignored: %s", exc)
@@ -236,16 +275,20 @@ class AlignmentSession:
         history = []
         if isinstance(entries, list):
             for entry in entries[-MAX_UNDO:]:
-                if not isinstance(entry, list) or len(entry) not in (2, 3) or type(entry[1]) is not bool:
+                if not isinstance(entry, list) or len(entry) not in (2, 3, 4) or type(entry[1]) is not bool:
                     continue
                 poses, locked = entry[:2]
-                endpoints = entry[2] if len(entry) == 3 else nominal_endpoints()
+                endpoints = entry[2] if len(entry) >= 3 else nominal_endpoints()
+                spacing_mm = entry[3] if len(entry) == 4 else DEFAULT_SPACING_MM
                 try:
                     self._validate(poses)
                     check_endpoints(endpoints)
+                    check_spacing(spacing_mm)
+                    if len(entry) != 4:
+                        poses = with_spacing(poses, spacing_mm, saved["nominal"])
                 except (ValueError, TypeError, OverflowError):
                     continue
-                history.append((poses, False, endpoints))
+                history.append((poses, False, endpoints, spacing_mm))
         return history
 
     def _matches_nominal(self, nominal):
@@ -277,10 +320,15 @@ class AlignmentSession:
             if saved and self._matches_nominal(saved["nominal"]):
                 self.poses = copy.deepcopy(saved["poses"])
                 self.endpoints = copy.deepcopy(saved["endpoints"])
+                self.base_spacing_mm = saved["base_spacing_mm"]
                 self.history = self._saved_history(saved)
+                if self.needs_spacing_save:
+                    self.message = "Legacy spacing set to 62 mm; Save to keep"
             else:
                 self.applied = None
-                self.poses = copy.deepcopy(nominal)
+                self.needs_spacing_save = False
+                self.base_spacing_mm = DEFAULT_SPACING_MM
+                self.poses = self.reference()
                 self.endpoints = nominal_endpoints()
                 self.locked = False
             self.bypass = False
@@ -330,8 +378,13 @@ class AlignmentSession:
             self.message = "Position unrestricted"  # Legacy client: no-op.
         elif action == "bypass":
             self.bypass = not self.bypass
+        elif action == "set_base_spacing":
+            spacing_mm = data.get("spacing_mm")
+            check_spacing(spacing_mm)
+            self._replace(with_spacing(self.poses, spacing_mm, self.nominal),
+                          bypass=False, spacing_mm=spacing_mm)
         elif action == "reset":
-            self._replace(self.nominal, bypass=False, endpoints=nominal_endpoints())
+            self._replace(self.reference(), bypass=False, endpoints=nominal_endpoints())
         elif action == "reset_endpoint":
             side = data.get("side")
             if side not in SIDES:
@@ -342,35 +395,29 @@ class AlignmentSession:
         elif action == "undo":
             if not self.history:
                 raise ValueError("Nothing to undo")
-            self.poses, _, self.endpoints = self.history.pop()
+            self.poses, _, self.endpoints, self.base_spacing_mm = self.history.pop()
             self.bypass = False
         elif action == "restore_distance":
-            center = midpoint(self.poses)
-            delta = sub(unpack(self.poses["right"])[1], unpack(self.poses["left"])[1])
-            # Coincident bases have no current separation direction. Restore
-            # along the nominal 62 mm baseline instead of dividing by zero.
-            if norm(delta) < 1e-9:
-                delta = sub(unpack(self.nominal["right"])[1], unpack(self.nominal["left"])[1])
-            direction = scale(delta, 1 / norm(delta))
-            self._replace({side: pack(unpack(self.poses[side])[0],
-                                      add(center, scale(direction, DISTANCE / 2 * sign)))
-                           for side, sign in (("left", -1), ("right", 1))})
+            self._replace(with_spacing(self.poses, self.base_spacing_mm, self.nominal), bypass=False)
         elif action == "restore_layout":
-            # Preserve current midpoint and choose the left correction as the common
-            # rigid orientation; restore original relative pose (not just distance).
+            # Preserve current midpoint and left orientation, restore the
+            # selected baseline's relative mounting layout (62 or 150 mm).
+            reference = self.reference()
             center = midpoint(self.poses)
-            r = relative_rotation(self.poses["left"], self.nominal["left"])
-            origin = midpoint(self.nominal)
-            self._replace({side: pack(mul(r, unpack(self.nominal[side])[0]),
-                                      add(center, rotate(r, sub(unpack(self.nominal[side])[1], origin))))
+            r = relative_rotation(self.poses["left"], reference["left"])
+            origin = midpoint(reference)
+            self._replace({side: pack(mul(r, unpack(reference[side])[0]),
+                                      add(center, rotate(r, sub(unpack(reference[side])[1], origin))))
                            for side in SIDES}, bypass=False)
         elif action == "save":
             snapshot = {"schema": 1, "profile": "N11", "identity": identity,
                         "nominal": self.nominal, "poses": self.poses, "locked": self.locked,
-                        "history": self.history, "endpoints": self.endpoints}
+                        "history": self.history, "endpoints": self.endpoints,
+                        "base_spacing_mm": self.base_spacing_mm}
             applied = self._display_snapshot(snapshot, registration)
             self._write_json(self.directory / "applied.json", snapshot)
             self.applied = applied
+            self.needs_spacing_save = False
             self.bypass = False
             self.message = "Saved and applied"
         else:
@@ -382,18 +429,22 @@ class AlignmentSession:
                  "locked": self.locked, "bypass": self.bypass, "canUndo": bool(self.history),
                  "applied": self.applied}
         if self.active:
-            shown = self.nominal if self.bypass else self.poses
+            reference = self.reference()
+            shown = reference if self.bypass else self.poses
             saved_poses = self.applied["matrices"] if self.applied else self.nominal
             saved_endpoints = self.applied["endpoints"] if self.applied else nominal_endpoints()
-            dirty = self.poses != saved_poses or self.endpoints != saved_endpoints
-            reply.update(matrices=shown, dirty=dirty, distanceMm=distance(self.poses) * 1000,
+            saved_spacing = self.applied["baseSpacingMm"] if self.applied else DEFAULT_SPACING_MM
+            dirty = (self.poses != saved_poses or self.endpoints != saved_endpoints
+                     or self.base_spacing_mm != saved_spacing or self.needs_spacing_save)
+            reply.update(matrices=shown, dirty=dirty, distanceMm=distance(shown) * 1000,
+                         baseSpacingMm=self.base_spacing_mm,
                          endpoints=nominal_endpoints() if self.bypass else self.endpoints,
                          endpointOffsets={side: {
                              "wristDeg": c["wristDeg"],
                              "mm": scale(unpack(c["gripper"])[1], 1000),
                              "deg": euler(unpack(c["gripper"])[0])}
                              for side, c in self.endpoints.items()},
-                         offsets={side: {"mm": scale(sub(unpack(self.poses[side])[1], unpack(self.nominal[side])[1]), 1000),
-                                         "deg": euler(relative_rotation(self.poses[side], self.nominal[side]))}
+                         offsets={side: {"mm": scale(sub(unpack(self.poses[side])[1], unpack(reference[side])[1]), 1000),
+                                         "deg": euler(relative_rotation(self.poses[side], reference[side]))}
                                   for side in SIDES})
         return reply
