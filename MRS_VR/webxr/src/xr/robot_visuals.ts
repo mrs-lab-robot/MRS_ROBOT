@@ -158,7 +158,15 @@ export class RobotVisualSystem extends createSystem({}) {
 	private connectFeedback() {
 		if (this.feedbackStopped) return;
 		const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
-		const socket = new WebSocket(`${protocol}//${window.location.host}/robot-state`);
+		const source = this.immersiveRobot.tfMode ? "?arm_pose=F1" : "";
+		const socket = new WebSocket(`${protocol}//${window.location.host}/robot-state${source}`);
+		socket.onopen = () => {
+			if (this.immersiveRobot.tfMode) {
+				const setup = GlobalRefs.immersiveL7rAssets ? this.immersiveRobot.tfSetup() : null;
+				if (setup) socket.send(JSON.stringify(setup));
+				else console.warn("[MRS_VR] F1 requires N11 static comparison and L7R immersive assets");
+			}
+		};
 		this.feedbackSocket = socket;
 		socket.onmessage = (event) => {
 			let message;
@@ -166,7 +174,7 @@ export class RobotVisualSystem extends createSystem({}) {
 			if (message.type !== "robot_state" || !message.data || typeof message.data.joints !== "object" || message.data.joints === null) return;
 			this.lastFeedback = performance.now();
 			const tracked = this.articulation.apply(message.data.joints);
-			this.immersiveRobot.apply(message.data.joints, message.data.status === "live", message.data.joint_stamp_us);
+			this.immersiveRobot.apply(message.data.joints, message.data.status === "live", message.data.joint_stamp_us, message.data.f1);
 			const status = message.data.status;
 			if (status === "live") {
 				this.setFeedback(tracked === this.articulation.total ? "live" : tracked > 0 ? "partial" : "waiting", tracked);

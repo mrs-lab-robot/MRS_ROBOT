@@ -5,9 +5,12 @@ import { selectMovingArmMeshes } from "./immersive_arm_visibility";
 import { ArticulatedRobot } from "./robot_feedback";
 import armBases from "../../../config/immersive-arm-bases.json";
 import { getHeadDisplayConfig, getHeadImmersiveConfig } from "./head_display_config";
-import { readStereoRegistration, eyeWorldPosition, registeredModelWorld, headAxisCorrection, type StereoRegistration } from "./stereo_registration";
+import { readStereoRegistration, readRigidMatrix, eyeWorldPosition, registeredModelWorld, headAxisCorrection, type StereoRegistration } from "./stereo_registration";
 import { JointHistory } from "./joint_history";
 import { alignmentDisplay, type ArmMatrices, type Endpoints } from "./model_alignment";
+
+const TF_PARTS = [...Array.from({length: 7}, (_, i) => `link${i + 1}`), "hand", "left_finger", "right_finger"];
+const TF_NAMES = ["left", "right"].flatMap(side => TF_PARTS.map(part => `openarmx_${side}_${part}`));
 
 export class ImmersiveRobot {
 	readonly root = new Group();
@@ -39,6 +42,11 @@ export class ImmersiveRobot {
 	private axisTiltDeg = 0;
 	private axisDisplacementMm = 0;
 	private comparisonReady: boolean | undefined;
+	readonly tfMode = new URLSearchParams(window.location.search).get("arm_pose") === "F1";
+	private tfNodes = new Map<"left" | "right", Map<string, Object3D>>();
+	private tfEyes: Record<"left" | "right", Matrix4> | null = null;
+	private tfReceivedAt = -Infinity;
+	private tfStatus = "";
 	private gripperRotation = new Quaternion().setFromEuler(new Euler(Math.PI, 0, -Math.PI / 2));
 	private inverseGripperRotation = this.gripperRotation.clone().invert();
 
@@ -116,6 +124,23 @@ export class ImmersiveRobot {
 				anchor.add(clone);
 				this.root.add(anchor);
 				this.stereoModels.set(side, { anchor, articulation: new ArticulatedRobot(clone), head: clone.getObjectByName(this.stereo.headLink)! });
+				if (this.tfMode && this.alignmentGeometry()) {
+					// F1 nodes receive absolute head-base poses. Detach only the named
+					// link groups from the URDF hierarchy, preserving their local mesh
+					// geometry / materials / layers (including both L7R fingers).
+					const nodes = new Map<string, Object3D>();
+					for (const name of TF_NAMES) {
+						const node = clone.getObjectByName(name);
+						if (!node) throw new Error(`F1 missing display link: ${name}`);
+						nodes.set(name, node);
+					}
+					for (const node of nodes.values()) {
+						anchor.add(node);
+						node.matrixAutoUpdate = false;
+					}
+					clone.visible = false;
+					this.tfNodes.set(side, nodes);
+				}
 			}
 		}
 		this.root.traverse((object) => { object.pointerEvents = "none"; });
@@ -126,6 +151,52 @@ export class ImmersiveRobot {
 	alignmentGeometry(): ArmMatrices | null {
 		return this.staticComparison && this.stereo && getHeadImmersiveConfig().calibration?.profile === "N11"
 			? this.nominalBases : null;
+	}
+
+	tfSetup() {
+		const nominal = this.alignmentGeometry();
+		if (!this.tfMode || !nominal || this.tfNodes.size !== 2) return null;
+		const registration = getHeadImmersiveConfig().registration;
+		return { type: "f1_setup", data: { nominal, registration: {
+			videoCalibrationId: registration.videoCalibrationId,
+			leftHeadFromRectifiedEyeGL: registration.leftHeadFromRectifiedEyeGL,
+			rightHeadFromRectifiedEyeGL: registration.rightHeadFromRectifiedEyeGL,
+		} } };
+	}
+
+	private receiveTfFrame(frame: any) {
+		const fail = (detail: string) => {
+			this.tfEyes = null;
+			if (this.tfStatus !== detail) {
+				this.tfStatus = detail;
+				console.warn("[MRS_VR] F1 TF:", detail);
+			}
+		};
+		if (frame?.status !== "ready" || this.tfNodes.size !== 2) {
+			fail(frame?.detail || "Waiting for F1 / N11 / TF feedback");
+			return;
+		}
+		const left = readRigidMatrix(frame.eyeFromBase?.left);
+		const right = readRigidMatrix(frame.eyeFromBase?.right);
+		const matrices = TF_NAMES.map(name => readRigidMatrix(frame.links?.[name]));
+		if (!left || !right || matrices.some(matrix => !matrix)) {
+			fail("Invalid / incomplete F1 transforms");
+			return;
+		}
+		for (const nodes of this.tfNodes.values()) {
+			TF_NAMES.forEach((name, i) => {
+				const node = nodes.get(name)!;
+				node.matrix.copy(matrices[i]!);
+				node.matrixWorldNeedsUpdate = true;
+			});
+		}
+		this.tfEyes = { left, right };
+		this.tfReceivedAt = performance.now();
+		if (this.tfStatus !== "ready") {
+			this.tfStatus = "ready";
+			console.info("[MRS_VR] F1 TF ready (static N11)", frame.stamp_us,
+				"ROS base mm:", frame.ros_base_mm, "display base mm:", frame.display_base_mm);
+		}
 	}
 
 	private renderAlignment(anchor: Group, matrices?: ArmMatrices) {
@@ -188,11 +259,12 @@ export class ImmersiveRobot {
 		this.root.updateWorldMatrix(true, true);
 	}
 
-	apply(joints: Record<string, number>, fresh = true, stamps?: unknown) {
+	apply(joints: Record<string, number>, fresh = true, stamps?: unknown, tf?: unknown) {
+		if (this.tfMode) this.receiveTfFrame(tf);
 		Object.assign(this.joints, joints);
 		this.feedbackFresh = fresh;
 		this.currentComplete = Boolean(this.stereo?.requiredJoints.every(name => Number.isFinite(joints[name])));
-		if (this.stereo && fresh) this.history.add(joints, stamps);
+		if (this.stereo && fresh && !this.tfMode) this.history.add(joints, stamps);
 		else if (!fresh) this.history.clear();
 		// Nominal fallback uses latest measured arm/head/lift feedback.
 		// Static comparison uses current feedback; dynamic registration uses image-time samples.
@@ -205,7 +277,7 @@ export class ImmersiveRobot {
 		this.appearance.dispose();
 	}
 
-	resetFeedback() { this.feedbackFresh = false; this.history.clear(); }
+	resetFeedback() { this.feedbackFresh = false; this.history.clear(); this.tfEyes = null; }
 
 	recenter() { this.calibrated = false; }
 
@@ -240,6 +312,10 @@ export class ImmersiveRobot {
 	}
 
 	private updateRegisteredEyes(head: Object3D, reference: Matrix4 | undefined, pose: XRViewerPose | undefined, fresh: boolean, sourceTimestampUs: number | undefined) {
+		if (this.tfMode) {
+			this.updateTfEyes(head, reference, pose, fresh);
+			return;
+		}
 		if (!this.stereo || !this.stereoHead) {
 			if (this.staticComparison) this.model.visible = false;
 			return;
@@ -287,6 +363,32 @@ export class ImmersiveRobot {
 			const world = registeredModelWorld(position, referenceRotation, modelFromHead, this.stereo.headFromEye[view.eye]);
 			world.premultiply(rootInverse).decompose(eye.anchor.position, eye.anchor.quaternion, eye.anchor.scale);
 			eye.anchor.updateWorldMatrix(false, true);
+		}
+	}
+
+	private updateTfEyes(head: Object3D, reference: Matrix4 | undefined, pose: XRViewerPose | undefined, fresh: boolean) {
+		// Never show F0 in place of F1. Only the measured static N11 path is
+		// supported; exposure/ROS clock synchronization is still unverified.
+		this.model.visible = false;
+		const eyes = this.tfEyes;
+		const ready = Boolean(this.alignmentGeometry() && this.feedbackFresh && fresh && reference && eyes &&
+			performance.now() - this.tfReceivedAt <= 250 &&
+			pose?.views.some(view => view.eye === "left") && pose?.views.some(view => view.eye === "right"));
+		for (const eye of this.stereoModels.values()) eye.anchor.visible = ready;
+		if (!ready || !pose || !reference || !eyes) return;
+		head.updateWorldMatrix(true, false);
+		const rootInverse = this.root.matrixWorld.clone().invert();
+		const orientation = new Quaternion().setFromRotationMatrix(reference);
+		for (const view of pose.views) {
+			if (view.eye !== "left" && view.eye !== "right") continue;
+			const position = eyeWorldPosition(head.matrixWorld, pose.transform.matrix, view.transform.matrix);
+			// Robot computed C_T_B and B_T_link. Only W_T_C (latest HMD view)
+			// and normal scene-graph/GPU rendering remain on Quest.
+			const world = new Matrix4().compose(position, orientation, new Vector3(1, 1, 1))
+				.multiply(eyes[view.eye]);
+			const anchor = this.stereoModels.get(view.eye)!.anchor;
+			world.premultiply(rootInverse).decompose(anchor.position, anchor.quaternion, anchor.scale);
+			anchor.updateWorldMatrix(false, true);
 		}
 	}
 

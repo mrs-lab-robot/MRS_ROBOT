@@ -20,6 +20,7 @@ from video.router import create_video_router
 from .protocol import LegacyUdpTranslator
 from .model_alignment import AlignmentSession
 from .feedback import JointFeedback, create_feedback_router
+from .tf_pose import ArmTfFeedback
 from .collection import create_collection_router
 from .exposure import create_exposure_router
 from .fisheye import create_fisheye_router
@@ -38,6 +39,8 @@ def create_app(*, udp_host="127.0.0.1", udp_port=5100, frame_timeout=0.4,
     owner_lock = asyncio.Lock()
     owner = {"connected": False}
     feedback = JointFeedback(joint_state_topic)
+    tf_feedback = ArmTfFeedback(joint_state_topic, ros_python or ROS_PYTHON)
+    alignment_owner = {"session": None}
 
     @asynccontextmanager
     async def lifespan(_app):
@@ -49,11 +52,12 @@ def create_app(*, udp_host="127.0.0.1", udp_port=5100, frame_timeout=0.4,
             if reader:
                 reader.cancel()
                 await asyncio.gather(reader, return_exceptions=True)
+            await tf_feedback.close()
             udp.close()
 
     app = FastAPI(lifespan=lifespan)
     app.include_router(create_video_router(host=video_host))
-    app.include_router(create_feedback_router(feedback))
+    app.include_router(create_feedback_router(feedback, tf_feedback, lambda: alignment_owner["session"]))
     app.include_router(create_collection_router())
     app.include_router(create_exposure_router(ros_python or ROS_PYTHON))
     app.include_router(create_fisheye_router(ros_python or ROS_PYTHON))
@@ -84,6 +88,7 @@ def create_app(*, udp_host="127.0.0.1", udp_port=5100, frame_timeout=0.4,
         last_xr_frame = time.monotonic()
         try:
             alignment.restore_applied()
+            alignment_owner["session"] = alignment
             config = {"input_mode": "controller"}
             if alignment.applied:
                 config["alignment_applied"] = alignment.applied
@@ -128,6 +133,7 @@ def create_app(*, udp_host="127.0.0.1", udp_port=5100, frame_timeout=0.4,
         except WebSocketDisconnect:
             pass
         finally:
+            alignment_owner["session"] = None
             forward(translator.release())
             async with owner_lock:
                 owner["connected"] = False

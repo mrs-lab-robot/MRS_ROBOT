@@ -6,6 +6,7 @@ import time
 
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 from urllib.parse import urlsplit
+from .tf_pose import F1Display
 
 
 class JointFeedback:
@@ -100,8 +101,12 @@ class JointFeedback:
                 await process.wait()
 
 
-def create_feedback_router(feedback):
+def create_feedback_router(feedback, tf_feedback=None, alignment_session=lambda: None):
     router = APIRouter()
+
+    @router.get("/api/vr-arm-pose-status")
+    async def tf_status():
+        return tf_feedback.status() if tf_feedback else {"source": "F0"}
 
     @router.websocket("/robot-state")
     async def robot_state_socket(websocket: WebSocket):
@@ -110,20 +115,35 @@ def create_feedback_router(feedback):
             await websocket.close(code=1008)
             return
         await websocket.accept()
+        f1 = F1Display() if tf_feedback and websocket.query_params.get("arm_pose") == "F1" else None
+        if f1:
+            tf_feedback.start()
 
         async def send_feedback():
             while True:
-                await websocket.send_json(feedback.snapshot())
+                snapshot = feedback.snapshot()
+                if f1:
+                    snapshot["data"]["f1"] = f1.snapshot(tf_feedback, alignment_session())
+                await websocket.send_json(snapshot)
                 await asyncio.sleep(1 / 30)
 
         sender = asyncio.create_task(send_feedback())
         try:
             while True:
-                await websocket.receive_text()
+                raw = await websocket.receive_text()
+                if f1:
+                    try:
+                        message = json.loads(raw)
+                        if isinstance(message, dict) and message.get("type") == "f1_setup":
+                            f1.setup(message.get("data"))
+                    except (ValueError, TypeError):
+                        pass
         except WebSocketDisconnect:
             pass
         finally:
             sender.cancel()
             await asyncio.gather(sender, return_exceptions=True)
+            if f1:
+                await tf_feedback.stop()
 
     return router

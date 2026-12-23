@@ -87,3 +87,29 @@ ROS_DOMAIN_ID 应与本体、桌面 GUI 一致，由部署环境设置。
   Exit + Resume 在本体确认退出后留在沉浸模式，按原有流程让双手柄按键松开、
   摇杆回中后恢复控制。底栏 CLOSE、头显退出和调节中的断线保持暂停。
   N11 对比使用当前反馈，可观察遥操作中的显示效果；动态时间同步仍需另行验收。
+
+## F1：与 RViz 共用 TF 的 N11 静态显示实验
+
+保持现有 L7R GLB、62 mm 名义基座布局、R17、N11 和已保存的 ALIGN ABCDE
+快照。更新代码后重新构建 WebXR（不重新导出模型，不重编 ROS 工作空间），
+重启原 HTTPS 4443 后端。关闭之前的沉浸会话，同一头显依次打开：
+
+- F0：`https://<本体地址>:4443/`（原有浏览器 FK 路线，默认）。
+- F1：`https://<本体地址>:4443/?arm_pose=F1`（只读 TF 路线）。
+
+F1 连接才启动独立 ROS Python TF 订阅；须已有正常运行的
+robot_state_publisher、/tf、/tf_static、实测 /joint_states、N11 视频和
+L7R 模型。以同一 JointState 源时间戳查询 head_base_link 到 head_yaw_link
+及左右 link0 的位姿、每个 link0 到 link1～7、hand 和两个手指的位姿。
+本体后端用原显示基座布局（或已编辑的 ALIGN 绝对基座矩阵）重基座，
+一次计算双臂及 E 补偿，再计算左右相机相对 head_base_link 的变换。
+头显仅更新两眼显示模型节点并应用最新头显视点；其他面板/腕部窗口仍走原路线。
+不修改 ROS URDF、控制 IK、TCP、实际反馈、相机参数、遥操作安全逻辑或已保存文件。
+
+当 F1 数据缺失、过期或 N11 不匹配时，隐藏配准双臂，不静默显示 F0。
+检查 `https://<本体地址>:4443/api/vr-arm-pose-status`：F1 页面打开时
+`clients` 应大于 0，`tf_ready` 为 true，`display_status` 为
+`ready (static comparison)`；`ros_base_mm` 为运行时 ROS 基座间距，
+`display_base_mm` 为当前显示布局（ALIGN 后不必等于 62）。
+F1 与 F0 均使用当前反馈作静态 N11 对比，不声明图像曝光与 ROS 已同步，
+不得将可视化配准用于安全避障；动态跟随误差需另行测量。
