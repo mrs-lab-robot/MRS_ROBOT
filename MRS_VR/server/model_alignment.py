@@ -18,8 +18,8 @@ REGISTRATION_KEYS = ("videoCalibrationId", "leftHeadFromRectifiedEyeGL",
 MAX_UNDO = 100
 DEFAULT_SPACING_MM = 150
 SPACING_SCHEMA = 2  # Unchanged F1 wire protocol.
-SNAPSHOT_SCHEMA = 2  # Start clean; older saved ALIGN corrections are not loaded.
-DISTANCE = .062  # Existing GLB handshake identity, NOT the displayed base spacing.
+SNAPSHOT_SCHEMA = 3  # Native integrated-model nominal geometry; never load old narrow-base snapshots.
+DISTANCE = .150  # Integrated robot display reference, in metres.
 TOLERANCE = .0001
 
 
@@ -97,7 +97,7 @@ def check_spacing(value):
 
 def with_spacing(poses, spacing_mm, nominal):
     """Set only the distance between the two origins. Keep midpoint, current
-    baseline direction and both rotations. The 62 mm GLB identity is unchanged."""
+    baseline direction and both rotations."""
     check_spacing(spacing_mm)
     target = spacing_mm / 1000
     if abs(distance(poses) - target) < 1e-9:
@@ -146,7 +146,7 @@ def check_nominal(nominal):
     for side in SIDES:
         check_matrix(nominal[side])
     if abs(distance(nominal) - DISTANCE) > TOLERANCE:
-        raise ValueError("Nominal base spacing is not 62 mm")
+        raise ValueError("Nominal base spacing is not 150 mm")
     if unpack(nominal["right"])[1][0] <= unpack(nominal["left"])[1][0]:
         raise ValueError("Head-base lateral axis does not match model")
 

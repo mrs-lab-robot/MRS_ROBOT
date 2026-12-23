@@ -34,7 +34,7 @@ import { WorkspacePanel, WorkspaceVideoSurface } from "./panels";
 import { TeleopSystem } from "./teleop_system";
 import { RobotVisualSystem } from "./robot_visuals";
 import { activeVideoViews, VideoClient, type VideoView } from "./video";
-import { loadHeadDisplayConfig, getHeadDisplayConfig } from "./head_display_config";
+import { loadHeadDisplayConfig, getHeadDisplayConfig, loadArmPoseMode } from "./head_display_config";
 import { headWindowDimensions } from "./head_window";
 import type { HeadDisplaySettings } from "./fisheye_config";
 
@@ -86,8 +86,11 @@ export const initWorld = async (
 
 	// Load a separate immersive model; never overwrite the panel-mode assets.
 	const sessionAssets: AssetManifest = { ...assets };
-	const immersiveUrls = ["./models/openflex-robot-immersive.glb", "./models/openflex-gripper-immersive.glb"] as const;
-	const available = await Promise.all(immersiveUrls.map(async url => {
+	const {mode, modelId} = await loadArmPoseMode();
+    const immersiveUrls = modelId
+        ? [`/api/vr-f2-model/${modelId}/openflex-robot-immersive.glb`, `/api/vr-f2-model/${modelId}/openflex-gripper-immersive.glb`]
+        : ["./models/openflex-robot-immersive.glb", "./models/openflex-gripper-immersive.glb"];
+	const available = modelId ? [true, true] : await Promise.all(immersiveUrls.map(async url => {
 		try {
 			const response = await fetch(url, { method: "HEAD", cache: "no-store" });
 			return response.ok && !(response.headers.get("content-type") ?? "").includes("text/html");
@@ -97,7 +100,7 @@ export const initWorld = async (
 	if (GlobalRefs.immersiveL7rAssets) {
 		sessionAssets.robotModelImmersive = { url: immersiveUrls[0], type: AssetType.GLTF, priority: "critical" };
 		sessionAssets.gripperModelImmersive = { url: immersiveUrls[1], type: AssetType.GLTF, priority: "critical" };
-		console.info("[MRS_VR] immersive-l7r-v1 assets detected; panel assets unchanged");
+		console.info("[MRS_VR] immersive-l7r-v1", mode, modelId, "panel assets unchanged");
 	} else {
 		console.warn("[MRS_VR] L7R immersive assets missing; using legacy model. Export and rebuild before L7R validation.");
 	}

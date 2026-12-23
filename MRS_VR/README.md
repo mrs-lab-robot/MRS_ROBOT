@@ -72,9 +72,9 @@ ROS_DOMAIN_ID 应与本体、桌面 GUI 一致，由部署环境设置。
   方向、两臂朝向与 E 补偿。A/B/C/D/E 编辑仍不限幅，Actual 显示实际间距，
   Base 为 150 mm。Restore 恢复 150 mm，Restore layout 恢复相对布局；
   Reset 恢复 150 mm 基准及原始末端。Compare N11 显示未补偿的 150 mm 基准，
-  保存前先 Show edited。Undo 回退最近一步。保存文件使用新的 schema=2，
+  保存前先 Show edited。Undo 回退最近一步。保存文件使用新的 schema=3，
   之前的 ALIGN 快照、补偿和撤回记录不再加载，也不自动改写旧文件。
-  新版 Save 后的自由微调不会在重启时被重置。F0/F1 共用编辑器。
+  新版 Save 后的自由微调不会在重启时被重置。F0/F1/F2 共用编辑器。
 - A/B/C/D/E 共用一套编辑结果与撤回记录，Compare N11 仅切换预览，
   同时暂时旁路基座及末端显示补偿并显示选定基准。
   打开 ALIGN 时载入上次保存的显示补偿。Save 原子更新本体
@@ -92,40 +92,50 @@ ROS_DOMAIN_ID 应与本体、桌面 GUI 一致，由部署环境设置。
   摇杆回中后恢复控制。底栏 CLOSE、头显退出和调节中的断线保持暂停。
   N11 对比使用当前反馈，可观察遥操作中的显示效果；动态时间同步仍需另行验收。
 
-## F1：与 RViz 共用 TF 的 N11 静态显示实验
+## F2：与 RViz 共用运行时 URDF 和 TF（默认 N11）
 
-保持现有 L7R GLB、R17、N11、F1 TF/WSS 协议及 GLB 名义身份（62 mm）。
-F1 在服务端仅对显示基座重设 150 mm；旧 ALIGN 快照不再生效，从无补偿的
-150 mm 开始重新编辑。更新代码后重新构建 WebXR（不重新导出模型，不重编 ROS 工作空间），
-重启原 HTTPS 4443 后端。关闭之前的沉浸会话，同一头显依次打开：
+在本体已经启动 robot_state_publisher、/tf、/tf_static、/joint_states 后，
+从仓库根目录执行：
 
-- F0：`https://<本体地址>:4443/`（原有浏览器 FK 路线，默认）。
-- F1：`https://<本体地址>:4443/?arm_pose=F1`（只读 TF 路线）。
+```bash
+bash scripts/prepare-vr-f2-models.sh
+cd MRS_VR/webxr
+npm run build
+```
 
-F1 连接才启动独立 ROS Python TF 订阅；须已有正常运行的
-robot_state_publisher、/tf、/tf_static、实测 /joint_states、N11 视频和
-L7R 模型。以同一 JointState 源时间戳查询 head_base_link 到 head_yaw_link
-及左右 link0 的位姿、每个 link0 到 link1～7、hand 和两个手指的位姿。
-本体后端用原显示基座布局（或已编辑的 ALIGN 绝对基座矩阵）重基座，
-一次计算双臂及 E 补偿，再计算左右相机相对 head_base_link 的变换。
-头显仅更新两眼显示模型节点并应用最新头显视点；其他面板/腕部窗口仍走原路线。
-不修改 ROS URDF、控制 IK、TCP、实际反馈、相机参数、遥操作安全逻辑或已保存文件。
+F2 用系统 ROS Python 从正在运行的 robot_state_publisher 读取实际
+`robot_description`，从当前 AMENT_PREFIX_PATH 解析视觉网格。导出器仅对
+显示副本应用现有 L7R 手指几何（使用 `MRS_VR/.runtime/l7r-fingers/`），
+不改 TCP 或任何关节定义。使用原模型三角形预算，按 URDF、网格、导出器和预算
+的哈希缓存两个 GLB；仅在模型变化时重新导出。缓存位于
+`MRS_VR/.runtime/f2-models/`，不进入 Git。改变运行时 URDF/网格后再执行一次准备命令，
+无需因此重新构建前端。若 ROS 节点有命名空间，传 `--node /实际节点名`；
+如已有独立的模型导出 Python 环境，设置 `MRS_VR_MODEL_PYTHON`。
+不能读取运行时模型或 L7R 文件时明确报错，不发布新缓存。
 
-当 F1 数据缺失、过期或 N11 不匹配时，隐藏配准双臂，不静默显示 F0。
-检查 `https://<本体地址>:4443/api/vr-arm-pose-status`：F1 页面打开时
-`clients` 应大于 0，`tf_ready` 为 true，`display_status` 为
-`ready (static comparison)`；`ros_base_mm` 为运行时 ROS 基座间距，
-`display_base_mm` 为当前显示布局（自由微调后不必等于 150 mm），
-`selected_base_mm` 固定为 150 mm。
-新版 API 的 `spacing_protocol` 为 2，`display_source` 为 nominal、editing、
-compare 或 saved，`alignment_revision` 与 WSS ALIGN ACK 对应。F1 面板 Actual
-从已接收的 F1 帧基座矩阵计算，并在该帧与当前 ALIGN ACK 一致后允许 Save；
-退出后应显示 saved，刷新或重启后仍为最后保存的值（不需要 Compare）。
-这里的间距是两条 link0 坐标原点距离，非 link1/第一关节中心距离。
-ROS 集成模型的升降滑台左右基座固定 joint origin 为 X±75 mm、
-Y=145.55 mm、Z=25 mm；头固定基座为 (0,140,100) mm。
-独立 IK URDF 使用本体原点至 link0 的 Y±31 mm、Z=735 mm；
-F1 显示保留双基座中点和安装方向，150 mm 参考间距不改变 J1～J7
-及工具运动学、ROS TF 或控制。
-F1 与 F0 均使用当前反馈作静态 N11 对比，不声明图像曝光与 ROS 已同步，
-不得将可视化配准用于安全避障；动态跟随误差需另行测量。
+保持 N11、R17、ABCDE 编辑、TF/WSS 帧协议、相机和控制链路不变。更新代码后
+重新构建 WebXR，重启正常 HTTPS 4443 后端，退出旧沉浸会话并刷新页面：
+
+- N11 普通入口 `https://<本体地址>:4443/` 即 F2；也可显式使用 `?arm_pose=F2`。
+- `?arm_pose=F1` 使用已有离线 L7R GLB 和同一 TF 路线。
+- `?arm_pose=F0` 保留原浏览器 FK 对照；其他标定配置仍使用原路线。
+- F2 缓存不存在或资源不可用时明确降级至 F1（浏览器日志与状态 API），
+  不是 F2 验收成功；三个显示入口均以 150 mm 为未编辑基准。
+  旧名义布局已移除，旧 schema 快照不再加载，文件保留至首次新 Save。
+
+F1/F2 在本体端以同一 JointState 源时间戳查询 head_base_link 至 head_yaw_link
+及左右 link0、每个 link0 至 link1～7、hand 和两个手指的 TF。服务端一次计算
+ALIGN/E 补偿及左右眼相对 head_base_link 的变换；头显只更新已加载的显示节点，
+依照最新眼位渲染，面板与腕部窗保持原路线。不传双眼渲染视频，不在逐帧路径导出 GLB。
+150 mm 为两个 link0 原点的显示基准，而非第一关节中心间距；原有 A/B/C/D 自由微调
+仍可改变实际显示距离。Compare N11、Reset/Restore 回到 150 mm，Save 保存实际编辑结果，
+不是每次重进都强制清零。ROS 全部运动学、控制、TCP 与 URDF 保持原样。
+
+检查 `/api/vr-f2-model` 的 ready=true、source=robot_description、
+base_spacing_mm=150 及 model_id；进入 N11 沉浸模式后检查
+`/api/vr-arm-pose-status`：source=F2、model_id 与前一接口一致、clients>0、
+tf_ready=true、display_status=ready (static comparison)。
+未编辑时 display_base_mm=150、selected_base_mm=150；ros_base_mm 为实际测量 TF 距离。
+ALIGN 初始 Actual=150.00、Base=150，编辑、Compare、Save、Exit、重新连接
+都以同一套服务端状态绘制。若 TF 缺失或过期，则隐藏配准双臂，不静默退回 F0。
+仍为 N11 静态比较实验，不声明图像曝光与 ROS 已同步，不用于安全避障。

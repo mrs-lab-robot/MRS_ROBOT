@@ -1,14 +1,14 @@
 import argparse
 import hashlib
 import json
+import os
+import tempfile
 import subprocess
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
 import numpy as np
 import trimesh
-import xacro
-import xacro.substitution_args
 
 
 WEBXR = Path(__file__).resolve().parents[1]
@@ -32,6 +32,8 @@ def origin(element):
 
 
 def load_robot():
+    import xacro
+    import xacro.substitution_args
     packages = {
         ET.parse(path).findtext("name"): path.parent
         for path in sorted(SOURCE.rglob("package.xml"))
@@ -77,6 +79,50 @@ def material_color(mesh, visual, materials):
     return np.array([180, 184, 190, 255], dtype=np.uint8)
 
 
+def installed_packages():
+    packages = {}
+    # Overlay precedence follows the ROS environment used to read the URDF.
+    for prefix in os.environ.get("AMENT_PREFIX_PATH", "").split(os.pathsep):
+        if not prefix:
+            continue
+        share = Path(prefix) / "share"
+        for manifest in share.glob("*/package.xml"):
+            packages.setdefault(manifest.parent.name, manifest.parent)
+    return packages
+
+
+def mesh_path(filename, packages):
+    if filename.startswith("file://"):
+        return Path(filename.removeprefix("file://"))
+    if filename.startswith("/"):
+        return Path(filename)
+    package, relative = filename.removeprefix("package://").split("/", 1)
+    return packages[package] / relative
+
+
+def runtime_manifest(robot, packages, urdf_bytes, args):
+    # Name the immutable cache by the actual URDF, every visual mesh,
+    # exporter implementation and simplification settings.
+    digest = hashlib.sha256(urdf_bytes)
+    digest.update(Path(__file__).read_bytes())
+    digest.update((WEBXR / "scripts" / "optimize-assets.mjs").read_bytes())
+    digest.update((WEBXR / "package-lock.json").read_bytes())
+    digest.update(f"{args.robot_triangles}:{args.gripper_triangles}".encode())
+    for filename in sorted({mesh.get("filename") for mesh in robot.findall("link/visual/geometry/mesh")}):
+        digest.update(filename.encode())
+        digest.update(hashlib.sha256(mesh_path(filename, packages).read_bytes()).digest())
+    return {"source": "robot_description", "model_id": digest.hexdigest(),
+            "urdf_sha256": hashlib.sha256(urdf_bytes).hexdigest(), "base_spacing_mm": 150}
+
+
+def activate_runtime(cache, manifest):
+    with tempfile.NamedTemporaryFile(mode="w", dir=cache, delete=False) as file:
+        json.dump(manifest, file, indent=2)
+        temporary = file.name
+    os.replace(temporary, cache / "active.json")
+    print(json.dumps(manifest, indent=2))
+
+
 def visual_meshes(robot, packages):
     materials = {material.get("name"): material for material in robot.findall("material")}
     cache = {}
@@ -88,11 +134,7 @@ def visual_meshes(robot, packages):
             if reference is None:
                 raise ValueError(f"Expected real visual mesh in {link.get('name')}")
             filename = reference.get("filename")
-            if filename.startswith("file://"):
-                path = Path(filename.removeprefix("file://"))
-            else:
-                package, relative = filename.removeprefix("package://").split("/", 1)
-                path = packages[package] / relative
+            path = mesh_path(filename, packages)
             if path not in cache:
                 cache[path] = trimesh.load_scene(path, process=False)
             scene = cache[path]
@@ -171,7 +213,7 @@ def add_parts(scene, name, meshes, transform, parent=None):
 
 def stats(path, scene):
     return {
-        "file": str(path.relative_to(WEBXR)),
+        "file": str(path.relative_to(WEBXR)) if path.is_relative_to(WEBXR) else str(path),
         "bytes": path.stat().st_size,
         "triangles": sum(len(mesh.faces) for mesh in scene.geometry.values()),
         "vertices": sum(len(mesh.vertices) for mesh in scene.geometry.values()),
@@ -224,8 +266,8 @@ def apply_immersive_l7r(robot, mesh_dir):
                 mesh = element.find("geometry/mesh")
                 mesh.set("filename", (mesh_dir / (side + "_finger.stl")).as_uri())
                 mesh.set("scale", "0.001 0.001 0.001")
-    # Keep the actual mounting orientations and midpoint, reduce only the
-    # display model's two lift-side base origins to 62 mm separation.
+    # Keep the integrated robot's actual mounting geometry; no standalone
+    # dual-arm product spacing is applied to this immersive variant.
     left, right = (by_child[f"{side}_link0_base"] for side in ("left", "right"))
     if left.find("parent").get("link") != right.find("parent").get("link"):
         raise ValueError("Arm base origins do not share a parent")
@@ -233,10 +275,10 @@ def apply_immersive_l7r(robot, mesh_dir):
     delta = a-b
     if not np.isclose(np.linalg.norm(delta), .15, atol=1e-6):
         raise ValueError("Unexpected original mounting separation")
-    center = (a+b)/2
-    half = delta / np.linalg.norm(delta) * .031
-    for joint, position in ((left, center+half), (right, center-half)):
-        joint.find("origin").set("xyz", " ".join(f"{v:.9g}" for v in position))
+    transforms = link_transforms(robot)
+    bases = [transforms[f"openarmx_{side}_link0"][:3, 3] for side in ("left", "right")]
+    if not np.isclose(np.linalg.norm(bases[0]-bases[1]), .15, atol=1e-4):
+        raise ValueError("Runtime link0 separation is not 150 mm; check integrated model")
 
 
 def main():
@@ -245,14 +287,36 @@ def main():
     parser.add_argument("--gripper-triangles", type=int, default=4500)
     parser.add_argument("--immersive-l7r", type=Path, metavar="MESH_DIR",
                         help="Export separate immersive-only L7R URDF and GLBs")
+    parser.add_argument("--runtime-urdf", type=Path,
+                        help="Use the running robot_description instead of source xacro")
     args = parser.parse_args()
-    robot, packages = load_robot()
+    if args.runtime_urdf and not args.immersive_l7r:
+        parser.error("--runtime-urdf requires --immersive-l7r")
+    manifest = None
+    staging = None
+    if args.runtime_urdf:
+        urdf_bytes = args.runtime_urdf.read_bytes()
+        robot, packages = ET.fromstring(urdf_bytes), installed_packages()
+    else:
+        robot, packages = load_robot()
     immersive = args.immersive_l7r is not None
     if immersive:
         apply_immersive_l7r(robot, args.immersive_l7r)
-        output_urdf = WEBXR.parent / ".runtime" / "openflex-robot-immersive.urdf"
-        output_urdf.parent.mkdir(parents=True, exist_ok=True)
-        ET.ElementTree(robot).write(output_urdf, encoding="utf-8", xml_declaration=True)
+        if args.runtime_urdf:
+            cache = WEBXR.parent / ".runtime" / "f2-models"
+            cache.mkdir(parents=True, exist_ok=True)
+            manifest = runtime_manifest(robot, packages, urdf_bytes, args)
+            destination = cache / manifest["model_id"]
+            if all((destination / name).is_file() for name in (
+                    "openflex-robot-immersive.glb", "openflex-gripper-immersive.glb")):
+                activate_runtime(cache, manifest)
+                print("F2 cache hit")
+                return
+            staging = tempfile.TemporaryDirectory(dir=cache)
+        else:
+            output_urdf = WEBXR.parent / ".runtime" / "openflex-robot-immersive.urdf"
+            output_urdf.parent.mkdir(parents=True, exist_ok=True)
+            ET.ElementTree(robot).write(output_urdf, encoding="utf-8", xml_declaration=True)
     joint_limits = {
         joint.get("name"): {key: float(joint.find("limit").get(key)) for key in ("lower", "upper")}
         for joint in robot.findall("joint")
@@ -265,7 +329,7 @@ def main():
         )
     transforms = link_transforms(robot)
     visuals = visual_meshes(robot, packages)
-    output = WEBXR / "public" / "models"
+    output = Path(staging.name) if staging else WEBXR / "public" / "models"
     output.mkdir(parents=True, exist_ok=True)
 
     robot_parts = [part for parts in visuals.values() for part in parts]
@@ -273,7 +337,7 @@ def main():
     robot_scene = trimesh.Scene(base_frame="openflex_robot")
     robot_scene.metadata.update({
         "units": "meters", "up_axis": "Z", "pose": "URDF articulated model driven by joint feedback",
-        "source": f"openarmx_integrated_description/{ENTRY}",
+        "source": "robot_description" if manifest else f"openarmx_integrated_description/{ENTRY}",
     })
     parents = {joint.find("child").get("link"): joint for joint in robot.findall("joint")}
     kinematics = []
@@ -325,6 +389,17 @@ def main():
     gripper_path.write_bytes(gripper_scene.export(file_type="glb"))
     for path, scene in [(robot_path, robot_scene), (gripper_path, gripper_scene)]:
         print(json.dumps(stats(path, scene), ensure_ascii=False))
+    if manifest:
+        # Exactly the same mesh optimization as the existing immersive GLBs.
+        subprocess.run(["node", str(WEBXR / "scripts" / "optimize-assets.mjs"),
+                        "--models-only", str(robot_path), str(gripper_path)],
+                       cwd=WEBXR, check=True)
+        # Publish the manifest only after both outputs are complete.
+        destination.mkdir(parents=True, exist_ok=True)
+        for path in (robot_path, gripper_path):
+            os.replace(path, destination / path.name)
+        activate_runtime(cache, manifest)
+        staging.cleanup()
 
 
 if __name__ == "__main__":

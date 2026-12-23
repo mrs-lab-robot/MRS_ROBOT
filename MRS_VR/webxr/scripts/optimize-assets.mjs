@@ -45,9 +45,9 @@ function toQuantizationBits(precision = 0.8) {
 /**
  * Optimize GLB models
  */
-async function optimizeModels() {
+async function optimizeModels(explicitFiles = null) {
 	const modelsDir = path.resolve(process.cwd(), "public/models");
-	if (!(await fs.pathExists(modelsDir))) {
+	if (!explicitFiles && !(await fs.pathExists(modelsDir))) {
 		if (VERBOSE)
 			console.log(
 				"Skipping model optimization: public/models directory not found",
@@ -55,7 +55,7 @@ async function optimizeModels() {
 		return;
 	}
 
-	const files = await glob("**/*.glb", { cwd: modelsDir, absolute: true });
+	const files = explicitFiles ?? await glob("**/*.glb", { cwd: modelsDir, absolute: true });
 	if (files.length === 0) {
 		if (VERBOSE) console.log("No GLB files found to optimize");
 		return;
@@ -97,6 +97,7 @@ async function optimizeModels() {
 			console.log(`✅ Optimized: ${fileName}`);
 		} catch (error) {
 			console.error(`❌ Failed to optimize ${file}:`, error);
+			if (explicitFiles) throw error;
 		}
 	}
 }
@@ -177,8 +178,14 @@ async function compileUIKit() {
 async function main() {
 	try {
 		console.log("🚀 Starting asset optimization...");
-		await optimizeModels();
-		await compileUIKit();
+		if (process.argv[2] === "--models-only") {
+            const files = process.argv.slice(3);
+            if (!files.length) throw new Error("Pass GLB paths after --models-only");
+            await optimizeModels(files);
+        } else {
+            await optimizeModels();
+            await compileUIKit();
+        }
 		console.log("🏁 Asset optimization complete");
 	} catch (error) {
 		console.error("FATAL ERROR:", error);

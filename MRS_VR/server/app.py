@@ -20,6 +20,7 @@ from video.router import create_video_router
 from .protocol import LegacyUdpTranslator
 from .model_alignment import AlignmentSession
 from .feedback import JointFeedback, create_feedback_router
+from .f2_models import create_f2_model_router
 from .tf_pose import ArmTfFeedback
 from .collection import create_collection_router
 from .exposure import create_exposure_router
@@ -58,6 +59,7 @@ def create_app(*, udp_host="127.0.0.1", udp_port=5100, frame_timeout=0.4,
     app = FastAPI(lifespan=lifespan)
     app.include_router(create_video_router(host=video_host))
     app.include_router(create_feedback_router(feedback, tf_feedback, lambda: alignment_owner["session"]))
+    app.include_router(create_f2_model_router())
     app.include_router(create_collection_router())
     app.include_router(create_exposure_router(ros_python or ROS_PYTHON))
     app.include_router(create_fisheye_router(ros_python or ROS_PYTHON))

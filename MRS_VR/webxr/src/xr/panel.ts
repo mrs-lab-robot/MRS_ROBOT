@@ -574,7 +574,7 @@ export class PanelSystem extends createSystem({
             rendered.baseSpacingMm === baseMm && a?.distanceMm !== undefined &&
             Math.abs(rendered.distanceMm - a.distanceMm) <= .011);
         text("alignment-status", alignment.pending ? "Waiting for robot..." : a?.error ||
-            (a?.active && !synced ? "Waiting for F1 display..." : alignment.error ||
+            (a?.active && !synced ? "Waiting for TF display..." : alignment.error ||
             (!a?.active ? "N11 required" : !live ? "Waiting for live video/joints" :
                 a?.dirty ? "Unsaved changes | motion paused" : "STATIC ONLY | motion paused")));
         const actual = f1 ? rendered?.distanceMm : a?.distanceMm;

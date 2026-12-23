@@ -1,9 +1,6 @@
-"""F1: read-only TF display poses in head_base_link, using the saved N11 alignment.
-
-Rigid transforms are row-major, in metres. No controller or ROS publisher here.
-The existing GLB remains the visual geometry; its 62 mm nominal transforms
-are supplied once by the renderer as an identity check, as in ALIGN begin.
-Only the server display bases are expanded to 150 mm.
+"""F1/F2: read-only TF display poses in head_base_link with saved N11 ALIGN.
+F2 loads visual geometry exported from the running robot_description.
+Rigid transforms are row-major, in metres; no controller or ROS publisher.
 """
 import asyncio
 import json
@@ -11,6 +8,7 @@ import math
 from pathlib import Path
 import time
 
+from .f2_models import active_manifest
 from .model_alignment import (AlignmentSession, calibration_identity, check_nominal,
                               check_matrix, nominal_endpoints, REGISTRATION_KEYS,
                               SIDES, DEFAULT_SPACING_MM, SPACING_SCHEMA, with_spacing, add, distance, mul, pack, rotate, rotation, scale, unpack)
@@ -81,21 +79,24 @@ def display_poses(sample, bases, endpoints, registration):
 
 
 class ArmTfFeedback:
-    """Independent ROS Python subprocess, started only for an F1 feedback client."""
+    """Independent ROS Python subprocess, started only for an F1/F2 feedback client."""
     def __init__(self, topic, executable):
         self.topic, self.executable = topic, executable
         self.task = None
         self.clients = 0
         self.sample = None
         self.received = -math.inf
-        self.detail = "Open WebXR with ?arm_pose=F1"
+        self.pose_source = "F2"
+        self.model_id = None
+        self.detail = "Open WebXR with N11 (F2 default)"
         self.display_status = "idle"
         self.display_base_mm = None
         self.selected_base_mm = None
         self.display_source = None
         self.alignment_revision = None
 
-    def start(self):
+    def start(self, source="F1"):
+        self.pose_source = source
         self.clients += 1
         if self.task is None or self.task.done():
             self.sample = None
@@ -114,7 +115,9 @@ class ArmTfFeedback:
             task.cancel()
         self.sample = None
         self.received = -math.inf
-        self.detail = "Open WebXR with ?arm_pose=F1"
+        self.pose_source = "F2"
+        self.model_id = None
+        self.detail = "Open WebXR with N11 (F2 default)"
         self.display_status = "idle"
         self.display_base_mm = None
         self.selected_base_mm = None
@@ -168,7 +171,7 @@ class ArmTfFeedback:
 
     def status(self):
         sample = self.current()
-        return {"source": "F1", "mode": "N11 static comparison only",
+        return {"source": self.pose_source, "model_id": self.model_id, "mode": "N11 static comparison only",
                 "clients": self.clients, "tf_ready": sample is not None,
                 "tf_stamp_us": sample["stamp_us"] if sample else None,
                 "tf_age_ms": round((time.monotonic() - self.received + self.sample["source_age_s"])*1000, 1) if self.sample else None,
@@ -181,7 +184,9 @@ class ArmTfFeedback:
 
 class F1Display:
     """Per feedback socket. Share the current server-owned ALIGN session."""
-    def __init__(self):
+    def __init__(self, source="F1"):
+        self.source = source
+        self.model_id = None
         self.nominal = None
         self.reference_bases = None
         self.registration = None
@@ -190,14 +195,20 @@ class F1Display:
         self.error = "Waiting for N11 GLB geometry"
 
     def setup(self, data):
+        self.model_id = None
         self.nominal = None
         self.reference_bases = None
         try:
             identity, registration = calibration_identity()
+            if self.source == "F2":
+                manifest = active_manifest()
+                if not manifest or data.get("model_id") != manifest["model_id"]:
+                    raise ValueError("F2 runtime model missing or changed; prepare models and refresh WebXR")
+                self.model_id = manifest["model_id"]
             if registration.get("headLink") != HEAD_LINK:
-                raise ValueError("F1 requires the N11 head_yaw_link registration")
+                raise ValueError("F1/F2 require the N11 head_yaw_link registration")
             if any(data.get("registration", {}).get(key) != registration.get(key) for key in REGISTRATION_KEYS):
-                raise ValueError("F1 N11 registration changed; refresh WebXR")
+                raise ValueError("N11 registration changed; refresh WebXR")
             nominal = data.get("nominal")
             check_nominal(nominal)
             for side in SIDES:
@@ -216,6 +227,7 @@ class F1Display:
                                for side in SIDES for a, b in zip(nominal[side], self.nominal[side]))
 
     def snapshot(self, tf, alignment):
+        tf.pose_source, tf.model_id = self.source, self.model_id
         def result(status, detail):
             tf.display_status = detail
             tf.display_base_mm = None

@@ -158,13 +158,13 @@ export class RobotVisualSystem extends createSystem({}) {
 	private connectFeedback() {
 		if (this.feedbackStopped) return;
 		const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
-		const source = this.immersiveRobot.tfMode ? "?arm_pose=F1" : "";
+		const source = this.immersiveRobot.tfMode ? `?arm_pose=${this.immersiveRobot.poseMode}` : "";
 		const socket = new WebSocket(`${protocol}//${window.location.host}/robot-state${source}`);
 		socket.onopen = () => {
 			if (this.immersiveRobot.tfMode) {
 				const setup = GlobalRefs.immersiveL7rAssets ? this.immersiveRobot.tfSetup() : null;
 				if (setup) socket.send(JSON.stringify(setup));
-				else console.warn("[MRS_VR] F1 requires N11 static comparison and L7R immersive assets");
+				else console.warn("[MRS_VR] F1/F2 require N11 static comparison and L7R immersive assets");
 			}
 		};
 		this.feedbackSocket = socket;

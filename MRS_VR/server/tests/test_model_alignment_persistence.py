@@ -17,7 +17,7 @@ def start_alignment(tmp_path, monkeypatch):
         "rightHeadFromRectifiedEyeGL": arm_base(0.03),
     }
     monkeypatch.setattr(model_alignment, "calibration_identity", lambda: ("cal", registration))
-    nominal = {"left": arm_base(-0.031), "right": arm_base(0.031)}
+    nominal = {"left": arm_base(-0.075), "right": arm_base(0.075)}
     begin = {"action": "begin", "nominal": nominal, "registration": registration}
     session = AlignmentSession(tmp_path)
     session.command(begin)
@@ -60,8 +60,8 @@ def test_previous_applied_snapshot_is_ignored(tmp_path, monkeypatch):
     edit.command({"action": "save"})
     path = tmp_path / "applied.json"
     old = json.loads(path.read_text())
-    old["schema"] = 1
-    old["base_spacing_mm"] = 62
+    old["schema"] = 2
+    old["nominal"] = {"left": arm_base(-0.031), "right": arm_base(0.031)}
     path.write_text(json.dumps(old))
     original = path.read_text()
 

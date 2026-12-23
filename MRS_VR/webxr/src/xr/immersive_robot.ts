@@ -3,8 +3,7 @@ import { ImmersiveArmAppearance } from "./immersive_arm_appearance";
 import { ImmersiveArmSilhouette } from "./immersive_arm_silhouette";
 import { selectMovingArmMeshes } from "./immersive_arm_visibility";
 import { ArticulatedRobot } from "./robot_feedback";
-import armBases from "../../../config/immersive-arm-bases.json";
-import { getHeadDisplayConfig, getHeadImmersiveConfig } from "./head_display_config";
+import { getHeadDisplayConfig, getHeadImmersiveConfig, getArmPoseMode, getRuntimeModelId } from "./head_display_config";
 import { readStereoRegistration, readRigidMatrix, eyeWorldPosition, registeredModelWorld, headAxisCorrection, type StereoRegistration } from "./stereo_registration";
 import { JointHistory } from "./joint_history";
 import { alignment, alignmentDisplay, type ArmMatrices, type Endpoints } from "./model_alignment";
@@ -42,7 +41,8 @@ export class ImmersiveRobot {
 	private axisTiltDeg = 0;
 	private axisDisplacementMm = 0;
 	private comparisonReady: boolean | undefined;
-	readonly tfMode = new URLSearchParams(window.location.search).get("arm_pose") === "F1";
+	readonly poseMode = getArmPoseMode();
+	readonly tfMode = this.poseMode !== "F0";
 	private tfNodes = new Map<"left" | "right", Map<string, Object3D>>();
 	private tfEyes: Record<"left" | "right", Matrix4> | null = null;
 	private tfReceivedAt = -Infinity;
@@ -56,7 +56,7 @@ export class ImmersiveRobot {
 		// URDF +Z is up and +X is forward; WebXR +Y is up and -Z is forward.
 		this.model.rotation.set(-Math.PI / 2, 0, Math.PI / 2);
 		this.root.add(this.model);
-		this.applyIKArmBaseLayout();
+		this.applyIntegratedArmBaseLayout();
 		const baseFrame = this.model.getObjectByName("head_base_link");
 		if (baseFrame) {
 			const left = this.model.getObjectByName("openarmx_left_link0")!;
@@ -157,7 +157,7 @@ export class ImmersiveRobot {
 		const nominal = this.alignmentGeometry();
 		if (!this.tfMode || !nominal || this.tfNodes.size !== 2) return null;
 		const registration = getHeadImmersiveConfig().registration;
-		return { type: "f1_setup", data: { nominal, registration: {
+		return { type: "f1_setup", data: { nominal, model_id: getRuntimeModelId(), registration: {
 			videoCalibrationId: registration.videoCalibrationId,
 			leftHeadFromRectifiedEyeGL: registration.leftHeadFromRectifiedEyeGL,
 			rightHeadFromRectifiedEyeGL: registration.rightHeadFromRectifiedEyeGL,
@@ -183,7 +183,7 @@ export class ImmersiveRobot {
         const leftBase = readRigidMatrix(frame.display_bases?.left);
         const rightBase = readRigidMatrix(frame.display_bases?.right);
 		if (!left || !right || !leftBase || !rightBase || matrices.some(matrix => !matrix)
-            || frame.spacing_protocol !== 2 || ![62, 150].includes(frame.selected_base_mm)) {
+            || frame.spacing_protocol !== 2 || frame.selected_base_mm !== 150) {
 			fail("Invalid / incomplete F1 transforms");
 			return;
 		}
@@ -249,29 +249,21 @@ export class ImmersiveRobot {
 		}
 	}
 
-	private applyIKArmBaseLayout() {
-		this.root.updateWorldMatrix(true, true);
-		const left = this.model.getObjectByName("openarmx_left_link0")!;
-		const right = this.model.getObjectByName("openarmx_right_link0")!;
-		const center = left.getWorldPosition(new Vector3()).add(right.getWorldPosition(new Vector3())).multiplyScalar(0.5);
-		const ikCenter = new Vector3().fromArray(armBases.left.xyz)
-			.add(new Vector3().fromArray(armBases.right.xyz)).multiplyScalar(0.5);
-		const rotation = (side: "left" | "right") => {
-			const rpy = armBases[side].rpy;
-			return new Quaternion().setFromEuler(new Euler(rpy[0], rpy[1], rpy[2], "ZYX"));
-		};
-		// The IK URDF has no head. Keep the current head-to-base midpoint and
-		// left-base orientation, then apply its exact bilateral mounting transforms.
-		const alignment = left.getWorldQuaternion(new Quaternion()).multiply(rotation("left").invert());
-		const mapping = new Matrix4().compose(center, alignment, new Vector3(1, 1, 1))
-			.multiply(new Matrix4().makeTranslation(-ikCenter.x, -ikCenter.y, -ikCenter.z));
-		for (const [side, node] of [["left", left], ["right", right]] as const) {
-			const pose = new Matrix4().compose(new Vector3().fromArray(armBases[side].xyz), rotation(side), new Vector3(1, 1, 1));
-			pose.premultiply(mapping).premultiply(node.parent!.matrixWorld.clone().invert());
-			pose.decompose(node.position, node.quaternion, node.scale);
-		}
-		this.root.updateWorldMatrix(true, true);
-	}
+	private applyIntegratedArmBaseLayout() {
+        // Runtime F2 uses the integrated geometry. Older F1/F0 visual assets
+        // may have narrow origins: retain their midpoint and rotations, and
+        // normalize only the immersive clone to the integrated 150 mm reference.
+        this.root.updateWorldMatrix(true, true);
+        const left = this.model.getObjectByName("openarmx_left_link0")!;
+        const right = this.model.getObjectByName("openarmx_right_link0")!;
+        const a = left.getWorldPosition(new Vector3());
+        const b = right.getWorldPosition(new Vector3());
+        const midpoint = a.clone().add(b).multiplyScalar(0.5);
+        const half = b.clone().sub(a).normalize().multiplyScalar(0.075);
+        left.position.copy(left.parent!.worldToLocal(midpoint.clone().sub(half)));
+        right.position.copy(right.parent!.worldToLocal(midpoint.clone().add(half)));
+        this.root.updateWorldMatrix(true, true);
+    }
 
 	apply(joints: Record<string, number>, fresh = true, stamps?: unknown, tf?: unknown) {
 		if (this.tfMode) this.receiveTfFrame(tf);

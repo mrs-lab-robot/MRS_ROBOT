@@ -115,9 +115,10 @@ def create_feedback_router(feedback, tf_feedback=None, alignment_session=lambda:
             await websocket.close(code=1008)
             return
         await websocket.accept()
-        f1 = F1Display() if tf_feedback and websocket.query_params.get("arm_pose") == "F1" else None
+        source = websocket.query_params.get("arm_pose")
+        f1 = F1Display(source) if tf_feedback and source in ("F1", "F2") else None
         if f1:
-            tf_feedback.start()
+            tf_feedback.start(source)
 
         async def send_feedback():
             while True:
