@@ -34,7 +34,14 @@ export type AlignmentState = {
 	baseSpacingMm?: BaseSpacingMm;
 	offsets?: Record<"left" | "right", {mm: number[]; deg: number[]}>;
 };
+export type F1AlignmentDisplay = {
+    distanceMm: number;
+    baseSpacingMm: BaseSpacingMm;
+    revision: number | null;
+    source: string;
+};
 export const alignment = {
+    f1Display: null as F1AlignmentDisplay | null,
 	state: null as AlignmentState | null,
 	applied: null as AppliedAlignment | null,
 	pending: false,
@@ -60,6 +67,7 @@ export const alignment = {
 		this.pending = false;
 		this.state = null;
 		this.applied = null;
+        this.f1Display = null;
 	},
 };
 

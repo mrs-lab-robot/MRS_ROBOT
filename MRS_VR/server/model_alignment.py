@@ -18,6 +18,7 @@ REGISTRATION_KEYS = ("videoCalibrationId", "leftHeadFromRectifiedEyeGL",
 MAX_UNDO = 100
 BASE_SPACINGS_MM = (62, 150)
 DEFAULT_SPACING_MM = 62
+SPACING_SCHEMA = 2
 DISTANCE = DEFAULT_SPACING_MM / 1000  # GLB identity, independent of selected display spacing
 TOLERANCE = .0001
 
@@ -186,6 +187,12 @@ class AlignmentSession:
     def reference(self):
         return with_spacing(self.nominal, self.base_spacing_mm, self.nominal)
 
+    def active_display(self):
+        """The single active display state for the ALIGN ACK and F1 frame."""
+        if self.bypass:
+            return self.reference(), nominal_endpoints(), self.base_spacing_mm
+        return self.poses, self.endpoints, self.base_spacing_mm
+
     def _snapshot(self):
         return copy.deepcopy((self.poses, self.locked, self.endpoints, self.base_spacing_mm))
 
@@ -236,14 +243,15 @@ class AlignmentSession:
         self._validate(data.get("poses"))
         data.setdefault("endpoints", nominal_endpoints())
         check_endpoints(data["endpoints"])
-        # Legacy snapshots stored only free absolute poses, without an explicit
-        # baseline. Migrate in memory to 62 mm, retaining midpoint, orientation
-        # and tool offsets. Only Save rewrites the original file.
-        data["_legacy_spacing"] = "base_spacing_mm" not in data
-        if data["_legacy_spacing"]:
-            data["base_spacing_mm"] = DEFAULT_SPACING_MM
-            data["poses"] = with_spacing(data["poses"], DEFAULT_SPACING_MM, data["nominal"])
+        # Earlier snapshots could declare a 62 mm reference yet retain an
+        # old 150+ mm absolute layout. Normalize once to the selected reference
+        # (62 by default); keep all other pose components and tool offsets.
+        # New snapshots allow unrestricted edits after choosing the spacing.
+        data["_legacy_spacing"] = data.get("spacing_schema") != SPACING_SCHEMA
+        data.setdefault("base_spacing_mm", DEFAULT_SPACING_MM)
         check_spacing(data["base_spacing_mm"])
+        if data["_legacy_spacing"]:
+            data["poses"] = with_spacing(data["poses"], data["base_spacing_mm"], data["nominal"])
         data["locked"] = False
         return data
 
@@ -323,7 +331,7 @@ class AlignmentSession:
                 self.base_spacing_mm = saved["base_spacing_mm"]
                 self.history = self._saved_history(saved)
                 if self.needs_spacing_save:
-                    self.message = "Legacy spacing set to 62 mm; Save to keep"
+                    self.message = f"Restored {self.base_spacing_mm} mm; Save to keep"
             else:
                 self.applied = None
                 self.needs_spacing_save = False
@@ -383,6 +391,8 @@ class AlignmentSession:
             check_spacing(spacing_mm)
             self._replace(with_spacing(self.poses, spacing_mm, self.nominal),
                           bypass=False, spacing_mm=spacing_mm)
+            self.message = f"Base set to {distance(self.poses)*1000:.2f} mm; Save to keep"
+            LOGGER.info("ALIGN spacing selected: %s mm; actual %.3f mm", spacing_mm, distance(self.poses)*1000)
         elif action == "reset":
             self._replace(self.reference(), bypass=False, endpoints=nominal_endpoints())
         elif action == "reset_endpoint":
@@ -410,16 +420,23 @@ class AlignmentSession:
                                       add(center, rotate(r, sub(unpack(reference[side])[1], origin))))
                            for side in SIDES}, bypass=False)
         elif action == "save":
+            if self.bypass:
+                raise ValueError("Show edited before saving")
+            # The client confirms the last ACK's selected spacing and revision.
+            # Do not silently save an older state if the selection is pending.
+            if data.get("expected_revision", self.revision) != self.revision or data.get("expected_spacing_mm", self.base_spacing_mm) != self.base_spacing_mm:
+                raise ValueError("Alignment changed; check current spacing and Save again")
             snapshot = {"schema": 1, "profile": "N11", "identity": identity,
                         "nominal": self.nominal, "poses": self.poses, "locked": self.locked,
                         "history": self.history, "endpoints": self.endpoints,
-                        "base_spacing_mm": self.base_spacing_mm}
+                        "base_spacing_mm": self.base_spacing_mm, "spacing_schema": SPACING_SCHEMA}
             applied = self._display_snapshot(snapshot, registration)
             self._write_json(self.directory / "applied.json", snapshot)
             self.applied = applied
             self.needs_spacing_save = False
             self.bypass = False
-            self.message = "Saved and applied"
+            self.message = f"Saved: {distance(self.poses)*1000:.2f} mm | Base {self.base_spacing_mm} mm"
+            LOGGER.info("ALIGN saved: base %s mm; actual %.3f mm", self.base_spacing_mm, distance(self.poses)*1000)
         else:
             raise ValueError("Unknown alignment action")
 
@@ -430,15 +447,15 @@ class AlignmentSession:
                  "applied": self.applied}
         if self.active:
             reference = self.reference()
-            shown = reference if self.bypass else self.poses
+            shown, shown_endpoints, spacing_mm = self.active_display()
             saved_poses = self.applied["matrices"] if self.applied else self.nominal
             saved_endpoints = self.applied["endpoints"] if self.applied else nominal_endpoints()
             saved_spacing = self.applied["baseSpacingMm"] if self.applied else DEFAULT_SPACING_MM
             dirty = (self.poses != saved_poses or self.endpoints != saved_endpoints
                      or self.base_spacing_mm != saved_spacing or self.needs_spacing_save)
             reply.update(matrices=shown, dirty=dirty, distanceMm=distance(shown) * 1000,
-                         baseSpacingMm=self.base_spacing_mm,
-                         endpoints=nominal_endpoints() if self.bypass else self.endpoints,
+                         baseSpacingMm=spacing_mm,
+                         endpoints=shown_endpoints,
                          endpointOffsets={side: {
                              "wristDeg": c["wristDeg"],
                              "mm": scale(unpack(c["gripper"])[1], 1000),

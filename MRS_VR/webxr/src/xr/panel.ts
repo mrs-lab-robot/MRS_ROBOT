@@ -30,7 +30,6 @@ const alignmentSpacings = [62, 150] as const;
 function alignmentButtonColor(id: string) {
 	if (id.startsWith("alignment-mode-")) return id === `alignment-mode-${alignment.mode}` ? 0x50665d : 0x44535f;
 	if (id.startsWith("alignment-side-")) return id === `alignment-side-${alignment.side}` ? 0x50665d : 0x44535f;
-	if (id.startsWith("alignment-spacing-")) return id === `alignment-spacing-${alignment.state?.baseSpacingMm ?? 62}` ? 0x50665d : 0x44535f;
 	if (id === "alignment-open") return 0x35434e;
 	return 0x44535f;
 }
@@ -91,7 +90,7 @@ export class PanelSystem extends createSystem({
 			const cameraLabels: Record<string, string> = { head: "头部", wrist_left: "左手", wrist_right: "右手" };
 			if (cameraLabels[name]) document.getElementById("camera-label")?.setProperties({ text: cameraLabels[name] });
 			const refreshAlignmentSelection = () => {
-				for (const id of [...alignmentModes.map(m => `alignment-mode-${m}`), ...alignmentSides.map(s => `alignment-side-${s}`), ...alignmentSpacings.map(mm => `alignment-spacing-${mm}`)])
+				for (const id of [...alignmentModes.map(m => `alignment-mode-${m}`), ...alignmentSides.map(s => `alignment-side-${s}`)])
 					document.getElementById(id)?.setProperties({backgroundColor: alignmentButtonColor(id)});
 			};
 			const onClick = (id: string, action: () => void) => {
@@ -203,11 +202,28 @@ export class PanelSystem extends createSystem({
 				onClick(`alignment-mode-${mode}`, () => { alignment.mode = mode; refreshAlignmentSelection(); });
 			for (const side of alignmentSides)
 				onClick(`alignment-side-${side}`, () => { alignment.side = side; refreshAlignmentSelection(); });
-			for (const mm of alignmentSpacings)
-				onClick(`alignment-spacing-${mm}`, () => {
-					if (alignment.state?.active)
-						alignment.command({action: "set_base_spacing", spacing_mm: mm});
-				});
+            // A spacing choice is a command, not a persistent toggle.
+            // Dispatch on the actual press (no dependency on a captured
+            // pointer-up after the ACK changes the interactive panel).
+            for (const mm of alignmentSpacings) {
+                const button = document.getElementById(`alignment-spacing-${mm}`);
+                if (!button) continue;
+                let flash: number | undefined;
+                button.addEventListener("pointerdown", (event) => {
+                    if (event.button !== 0 || !alignment.state?.active || alignment.pending) return;
+                    if (!alignment.command({action: "set_base_spacing", spacing_mm: mm})) return;
+                    if (flash !== undefined) window.clearTimeout(flash);
+                    button.setProperties({backgroundColor: 0x7e9e8c});
+                    flash = window.setTimeout(() => {
+                        button.setProperties({backgroundColor: 0x44535f});
+                        flash = undefined;
+                    }, 180);
+                });
+                this.cleanupFuncs.push(() => {
+                    if (flash !== undefined) window.clearTimeout(flash);
+                    button.setProperties({backgroundColor: 0x44535f});
+                });
+            }
 			for (const axis of alignmentStepAxes) for (const [suffix, step] of [["minus", -1], ["plus", 1]] as const)
 				onClick(`alignment-${axis}-${suffix}`, () => {
 					if (alignment.state?.active && !alignment.state.bypass &&
@@ -220,6 +236,17 @@ export class PanelSystem extends createSystem({
 					if (alignment.state?.active) {
 						if (action === "reset" && alignment.mode === "E")
 							alignment.command({action: "reset_endpoint", side: alignment.side});
+                        else if (action === "save") {
+                            if (alignment.state.bypass) return;
+                            const f1 = GlobalRefs.immersiveRobot?.tfMode === true;
+                            const rendered = alignment.f1Display;
+                            if (f1 && (!rendered || rendered.source !== "editing" || rendered.revision !== alignment.state.revision ||
+                                rendered.baseSpacingMm !== alignment.state.baseSpacingMm ||
+                                alignment.state.distanceMm === undefined ||
+                                Math.abs(rendered.distanceMm - alignment.state.distanceMm) > .011)) return;
+                            alignment.command({action, expected_revision: alignment.state.revision,
+                                expected_spacing_mm: alignment.state.baseSpacingMm});
+                        }
 						else alignment.command({action});
 					}
 				});
@@ -519,7 +546,7 @@ export class PanelSystem extends createSystem({
 		if (this.confirmation && this.confirmation.revision !== collection.revision) this.confirmation = null;
 		const display = JSON.stringify([state.connectionStatus, state.connectionError, state.videoStatus,
 			collection, state.collectionPending, state.collectionError, state.cameraConfig,
-			state.robotFeedback, state.poseMode, state.teleopSettings, state.headDisplay.mode, workspace?.mode, workspace?.videoDistance, Boolean(this.drag), state.teleopEngaged, state.teleopPaused, state.teleopResumePending, state.workspaceHidden, this.confirmation, this.exposureState, this.exposureDraft, this.exposureDragging, this.exposureSettingsOpen, this.exposureModalOpen, this.exposurePending, this.exposureMessage, alignment.state, alignment.open, alignment.pending, alignment.mode, alignment.side, alignment.error, workspace?.immersiveRegistrationVideoReady]);
+			state.robotFeedback, state.poseMode, state.teleopSettings, state.headDisplay.mode, workspace?.mode, workspace?.videoDistance, Boolean(this.drag), state.teleopEngaged, state.teleopPaused, state.teleopResumePending, state.workspaceHidden, this.confirmation, this.exposureState, this.exposureDraft, this.exposureDragging, this.exposureSettingsOpen, this.exposureModalOpen, this.exposurePending, this.exposureMessage, alignment.state, alignment.open, alignment.pending, alignment.mode, alignment.side, alignment.error, alignment.f1Display, workspace?.immersiveRegistrationVideoReady]);
 		if (display === this.lastDisplay) return;
 		this.lastDisplay = display;
 		const properties = (id: string, value: Record<string, unknown>) => {
@@ -539,17 +566,24 @@ export class PanelSystem extends createSystem({
 		const live = state.robotFeedback.status === "live" && workspace?.immersiveRegistrationVideoReady === true;
 		properties("alignment-open", {display: !state.workspaceHidden && state.headDisplay.mode === "immersive" ? "flex" : "none"});
 		text("alignment-dock-text", alignment.open ? "CLOSE" : state.teleopResumePending ? "回中" : "ALIGN");
-		text("alignment-status", alignment.pending ? "Waiting for robot..." : alignment.error ||
-			(!a?.active ? "N11 required" : !live ? "Waiting for live video/joints" :
-				a?.dirty ? "Unsaved changes | motion paused" : "STATIC ONLY | motion paused"));
-		const baseMm = a?.baseSpacingMm ?? 62;
-		text("alignment-spacing", a?.distanceMm === undefined ? "--" : `Actual: ${a.distanceMm.toFixed(2)} mm | Base: ${baseMm} mm`);
+        const f1 = GlobalRefs.immersiveRobot?.tfMode === true;
+        const rendered = alignment.f1Display;
+        const baseMm = a?.baseSpacingMm ?? 62;
+        const synced = !f1 || (rendered !== null && rendered.source === (a?.bypass ? "compare" : "editing") &&
+            rendered.revision === a?.revision &&
+            rendered.baseSpacingMm === baseMm && a?.distanceMm !== undefined &&
+            Math.abs(rendered.distanceMm - a.distanceMm) <= .011);
+        text("alignment-status", alignment.pending ? "Waiting for robot..." : a?.error ||
+            (a?.active && !synced ? "Waiting for F1 display..." : alignment.error ||
+            (!a?.active ? "N11 required" : !live ? "Waiting for live video/joints" :
+                a?.dirty ? "Unsaved changes | motion paused" : "STATIC ONLY | motion paused")));
+        const actual = f1 ? rendered?.distanceMm : a?.distanceMm;
+        text("alignment-spacing", `Actual: ${actual?.toFixed(2) ?? "--"} mm | Base: ${baseMm} mm`);
 		text("alignment-bypass-text", a?.bypass ? "Show edited" : baseMm === 62 ? "Compare N11" : "Compare 150 mm");
 		text("alignment-restore-distance-text", `Restore ${baseMm} mm`);
 		for (const mm of alignmentSpacings) {
 			const id = `alignment-spacing-${mm}`;
-			properties(id, {backgroundColor: alignmentButtonColor(id),
-				opacity: editing ? 1 : .4, pointerEvents: editing ? "auto" : "none"});
+			properties(id, {opacity: editing ? 1 : .4, pointerEvents: editing ? "auto" : "none"});
 		}
 		const offsets = (side: "left" | "right") => {
 			const o = a?.offsets?.[side];
@@ -582,7 +616,8 @@ export class PanelSystem extends createSystem({
 			for (const suffix of ["minus", "plus"]) properties(`alignment-${axis}-${suffix}`, {opacity: available ? 1 : .4, pointerEvents: available ? "auto" : "none"});
 		}
 		for (const action of ["bypass", "undo", "reset", "restore_distance", "restore_layout", "save"]) {
-			const available = editing && (action !== "undo" || a?.canUndo);
+			const available = editing && (action !== "undo" || a?.canUndo) &&
+                (action !== "save" || (!a?.bypass && synced));
 			const hidden = endMode && (action === "restore_distance" || action === "restore_layout");
 			properties(`alignment-${action}`, {display: hidden ? "none" : "flex", opacity: available ? 1 : .4, pointerEvents: available && !hidden ? "auto" : "none"});
 		}

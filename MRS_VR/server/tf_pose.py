@@ -12,7 +12,7 @@ import time
 
 from .model_alignment import (AlignmentSession, calibration_identity, check_nominal,
                               check_matrix, nominal_endpoints, REGISTRATION_KEYS,
-                              SIDES, DEFAULT_SPACING_MM, add, distance, mul, pack, rotate, rotation, scale, unpack)
+                              SIDES, DEFAULT_SPACING_MM, SPACING_SCHEMA, add, distance, mul, pack, rotate, rotation, scale, unpack)
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -74,7 +74,8 @@ def display_poses(sample, bases, endpoints, registration):
                 pose = product(gripper, pose)
             links[f"openarmx_{side}_{part}"] = compact(product(bases[side], pose))
     return {"status": "ready", "stamp_us": sample["stamp_us"], "links": links,
-            "eyeFromBase": eyes, "display_base_mm": distance(bases)*1000,
+            "eyeFromBase": eyes, "display_bases": {side: compact(bases[side]) for side in SIDES},
+            "display_base_mm": distance(bases)*1000,
             "ros_base_mm": distance(sample["bases"])*1000}
 
 
@@ -90,6 +91,8 @@ class ArmTfFeedback:
         self.display_status = "idle"
         self.display_base_mm = None
         self.selected_base_mm = None
+        self.display_source = None
+        self.alignment_revision = None
 
     def start(self):
         self.clients += 1
@@ -114,6 +117,8 @@ class ArmTfFeedback:
         self.display_status = "idle"
         self.display_base_mm = None
         self.selected_base_mm = None
+        self.display_source = None
+        self.alignment_revision = None
         if task:
             await asyncio.gather(task, return_exceptions=True)
 
@@ -169,7 +174,8 @@ class ArmTfFeedback:
                 "ros_base_mm": distance(sample["bases"])*1000 if sample else None,
                 "display_base_mm": self.display_base_mm, "selected_base_mm": self.selected_base_mm,
                 "display_status": self.display_status,
-                "detail": self.detail}
+                "display_source": self.display_source, "alignment_revision": self.alignment_revision,
+                "spacing_protocol": SPACING_SCHEMA, "detail": self.detail}
 
 
 class F1Display:
@@ -210,6 +216,8 @@ class F1Display:
             tf.display_status = detail
             tf.display_base_mm = None
             tf.selected_base_mm = None
+            tf.display_source = None
+            tf.alignment_revision = None
             return {"status": status, "detail": detail}
         if self.nominal is None:
             return result("waiting", self.error)
@@ -218,16 +226,14 @@ class F1Display:
             return result("waiting", tf.detail if tf.sample is None else "TF sample stale")
         bases, endpoints = self.nominal, nominal_endpoints()
         spacing_mm = DEFAULT_SPACING_MM
+        source = "nominal"
         if alignment is not None:
             self.saved = alignment.applied
         if alignment is not None and alignment.active:
             if alignment.identity != self.identity or not self.matches(alignment.nominal):
                 return result("waiting", "ALIGN geometry changed; refresh WebXR")
-            spacing_mm = alignment.base_spacing_mm
-            if alignment.bypass:
-                bases = alignment.reference()
-            else:
-                bases, endpoints = alignment.poses, alignment.endpoints
+            bases, endpoints, spacing_mm = alignment.active_display()
+            source = "compare" if alignment.bypass else "editing"
         else:
             applied = self.saved
             if applied and self.matches(applied["nominal"]) and all(
@@ -235,8 +241,12 @@ class F1Display:
                 bases = applied["matrices"]
                 spacing_mm = applied.get("baseSpacingMm", DEFAULT_SPACING_MM)
                 endpoints = applied.get("endpoints", endpoints)
+                source = "saved"
         poses = display_poses(sample, bases, endpoints, self.registration)
         tf.display_status, tf.display_base_mm = "ready (static comparison)", poses["display_base_mm"]
         tf.selected_base_mm = spacing_mm
-        poses["selected_base_mm"] = spacing_mm
+        tf.display_source = source
+        tf.alignment_revision = alignment.revision if alignment is not None else None
+        poses.update(selected_base_mm=spacing_mm, display_source=source,
+                     alignment_revision=tf.alignment_revision, spacing_protocol=SPACING_SCHEMA)
         return poses

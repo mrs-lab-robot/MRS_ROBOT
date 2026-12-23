@@ -73,8 +73,11 @@ ROS_DOMAIN_ID 应与本体、桌面 GUI 一致，由部署环境设置。
   不限幅，Actual 显示实际间距，Base 显示选中的参考间距。Restore 恢复选定
   距离，Restore layout 恢复选定相对布局；Reset 恢复选定基准及原始末端。
   Compare 显示选定的未补偿基准（62 mm 对应原始 N11），Undo 包含间距切换，
-  Save 记录所选基准和实际显示位姿。历史未记录基准的快照在读取时仅将实际间距
-  归至 62 mm，保留其他补偿且不改写文件，需明确 Save 才持久化。F0/F1 共用。
+  两个间距按钮仅在按下时短暂亮起，选择即应用当前编辑；Save 记录所选基准
+  和实际显示位姿。Compare 时不允许保存，先 Show edited。旧版（未记录
+  spacing_schema=2）的快照在读取时将实际间距归至原选定基准（默认为 62 mm），
+  保留中点、朝向和工具补偿，不改写文件，需明确 Save 才持久化。
+  新版保存之后的自由微调不会在重启时被重置。F0/F1 共用。
 - A/B/C/D/E 共用一套编辑结果与撤回记录，Compare N11 仅切换预览，
   同时暂时旁路基座及末端显示补偿并显示选定基准。
   打开 ALIGN 时载入上次保存的显示补偿。Save 原子更新本体
@@ -116,5 +119,15 @@ L7R 模型。以同一 JointState 源时间戳查询 head_base_link 到 head_yaw
 `ready (static comparison)`；`ros_base_mm` 为运行时 ROS 基座间距，
 `display_base_mm` 为当前显示布局（自由微调后不必等于选定基准），
 `selected_base_mm` 为 62/150 mm 选定基准。
+新版 API 的 `spacing_protocol` 为 2，`display_source` 为 nominal、editing、
+compare 或 saved，`alignment_revision` 与 WSS ALIGN ACK 对应。F1 面板 Actual
+从已接收的 F1 帧基座矩阵计算，并在该帧与当前 ALIGN ACK 一致后允许 Save；
+退出后应显示 saved，刷新或重启后仍为最后保存的值（不需要 Compare）。
+这里的间距是两条 link0 坐标原点距离，非 link1/第一关节中心距离。
+ROS 集成模型的升降滑台左右基座固定 joint origin 为 X±75 mm、
+Y=145.55 mm、Z=25 mm；头固定基座为 (0,140,100) mm。
+独立 IK URDF 使用本体原点至 link0 的 Y±31 mm、Z=735 mm；
+沉浸显示保留集成模型双基座中点和安装方向，选择 62 或 150 mm 不改变 J1～J7
+及工具运动学、ROS TF 或控制。
 F1 与 F0 均使用当前反馈作静态 N11 对比，不声明图像曝光与 ROS 已同步，
 不得将可视化配准用于安全避障；动态跟随误差需另行测量。

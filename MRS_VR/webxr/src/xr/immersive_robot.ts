@@ -7,7 +7,7 @@ import armBases from "../../../config/immersive-arm-bases.json";
 import { getHeadDisplayConfig, getHeadImmersiveConfig } from "./head_display_config";
 import { readStereoRegistration, readRigidMatrix, eyeWorldPosition, registeredModelWorld, headAxisCorrection, type StereoRegistration } from "./stereo_registration";
 import { JointHistory } from "./joint_history";
-import { alignmentDisplay, type ArmMatrices, type Endpoints } from "./model_alignment";
+import { alignment, alignmentDisplay, type ArmMatrices, type Endpoints } from "./model_alignment";
 
 const TF_PARTS = [...Array.from({length: 7}, (_, i) => `link${i + 1}`), "hand", "left_finger", "right_finger"];
 const TF_NAMES = ["left", "right"].flatMap(side => TF_PARTS.map(part => `openarmx_${side}_${part}`));
@@ -167,6 +167,7 @@ export class ImmersiveRobot {
 	private receiveTfFrame(frame: any) {
 		const fail = (detail: string) => {
 			this.tfEyes = null;
+            alignment.f1Display = null;
 			if (this.tfStatus !== detail) {
 				this.tfStatus = detail;
 				console.warn("[MRS_VR] F1 TF:", detail);
@@ -179,7 +180,10 @@ export class ImmersiveRobot {
 		const left = readRigidMatrix(frame.eyeFromBase?.left);
 		const right = readRigidMatrix(frame.eyeFromBase?.right);
 		const matrices = TF_NAMES.map(name => readRigidMatrix(frame.links?.[name]));
-		if (!left || !right || matrices.some(matrix => !matrix)) {
+        const leftBase = readRigidMatrix(frame.display_bases?.left);
+        const rightBase = readRigidMatrix(frame.display_bases?.right);
+		if (!left || !right || !leftBase || !rightBase || matrices.some(matrix => !matrix)
+            || frame.spacing_protocol !== 2 || ![62, 150].includes(frame.selected_base_mm)) {
 			fail("Invalid / incomplete F1 transforms");
 			return;
 		}
@@ -190,6 +194,16 @@ export class ImmersiveRobot {
 				node.matrixWorldNeedsUpdate = true;
 			});
 		}
+        // Measure the base origins from the same matrices used to build
+        // this F1 frame, not from the selected button or cached ALIGN ACK.
+        const distanceMm = new Vector3().setFromMatrixPosition(leftBase)
+            .distanceTo(new Vector3().setFromMatrixPosition(rightBase)) * 1000;
+        alignment.f1Display = {
+            distanceMm: Math.round(distanceMm * 100) / 100,
+            baseSpacingMm: frame.selected_base_mm,
+            revision: frame.alignment_revision,
+            source: frame.display_source,
+        };
 		this.tfEyes = { left, right };
 		this.tfReceivedAt = performance.now();
 		if (this.tfStatus !== "ready") {
@@ -277,7 +291,7 @@ export class ImmersiveRobot {
 		this.appearance.dispose();
 	}
 
-	resetFeedback() { this.feedbackFresh = false; this.history.clear(); this.tfEyes = null; }
+	resetFeedback() { this.feedbackFresh = false; this.history.clear(); this.tfEyes = null; alignment.f1Display = null; }
 
 	recenter() { this.calibrated = false; }
 
