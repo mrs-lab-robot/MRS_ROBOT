@@ -2,7 +2,8 @@
 
 Rigid transforms are row-major, in metres. No controller or ROS publisher here.
 The existing GLB remains the visual geometry; its 62 mm nominal transforms
-are supplied once by the renderer, just like ALIGN's existing begin command.
+are supplied once by the renderer as an identity check, as in ALIGN begin.
+Only the server display bases are expanded to 150 mm.
 """
 import asyncio
 import json
@@ -12,7 +13,7 @@ import time
 
 from .model_alignment import (AlignmentSession, calibration_identity, check_nominal,
                               check_matrix, nominal_endpoints, REGISTRATION_KEYS,
-                              SIDES, DEFAULT_SPACING_MM, SPACING_SCHEMA, add, distance, mul, pack, rotate, rotation, scale, unpack)
+                              SIDES, DEFAULT_SPACING_MM, SPACING_SCHEMA, with_spacing, add, distance, mul, pack, rotate, rotation, scale, unpack)
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -182,6 +183,7 @@ class F1Display:
     """Per feedback socket. Share the current server-owned ALIGN session."""
     def __init__(self):
         self.nominal = None
+        self.reference_bases = None
         self.registration = None
         self.identity = None
         self.saved = None
@@ -189,6 +191,7 @@ class F1Display:
 
     def setup(self, data):
         self.nominal = None
+        self.reference_bases = None
         try:
             identity, registration = calibration_identity()
             if registration.get("headLink") != HEAD_LINK:
@@ -202,6 +205,7 @@ class F1Display:
             saved = AlignmentSession()
             saved.restore_applied((identity, registration))
             self.saved = saved.applied
+            self.reference_bases = with_spacing(nominal, DEFAULT_SPACING_MM, nominal)
             self.nominal, self.registration, self.identity = nominal, registration, identity
             self.error = None
         except (ValueError, TypeError, KeyError, AttributeError, OSError) as exc:
@@ -224,7 +228,7 @@ class F1Display:
         sample = tf.current()
         if sample is None:
             return result("waiting", tf.detail if tf.sample is None else "TF sample stale")
-        bases, endpoints = self.nominal, nominal_endpoints()
+        bases, endpoints = self.reference_bases, nominal_endpoints()
         spacing_mm = DEFAULT_SPACING_MM
         source = "nominal"
         if alignment is not None:

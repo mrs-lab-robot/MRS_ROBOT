@@ -1,6 +1,6 @@
 // The robot's HTTPS/WSS server owns all edits. The renderer consumes only ACKs.
 export type ArmSide = "left" | "right";
-export type BaseSpacingMm = 62 | 150;
+export type BaseSpacingMm = 150;
 export type ArmMatrices = Record<ArmSide, number[]>;
 export type Endpoints = Record<ArmSide, {wristDeg: number; gripper: number[]}>;
 type AlignmentRegistration = {
@@ -76,7 +76,7 @@ const sameMatrix = (a: number[] | null, b: number[] | null, tolerance: number) =
 
 export function alignmentDisplay(nominal: ArmMatrices, registration: AlignmentRegistration) {
 	// The server reply contains the chosen clean reference during Compare,
-	// including its selected 62/150 mm spacing and zero endpoint offsets.
+	// including the 150 mm reference and zero endpoint offsets.
 	if (alignment.state?.active) return alignment.state;
 	const applied = alignment.applied;
 	if (!applied || applied.registration.videoCalibrationId !== registration.videoCalibrationId) return undefined;

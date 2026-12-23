@@ -68,23 +68,20 @@ ROS_DOMAIN_ID 应与本体、桌面 GUI 一致，由部署环境设置。
   1°，沿随手腕运动的 Link7 局部坐标轴调节夹爪固定安装位姿，旋转中心为
   当前 hand 原点。+Y 为开合轴，+Z 为伸出轴；不改变控制 TCP、IK、反馈、
   夹爪尺寸或腕部相机窗定位。Reset this tool 仅清除当前选中一侧 E 的补偿。
-- Base spacing 可选 62 mm（默认）或 150 mm；立即将显示基座间距设为选中
-  值，保留当前中点、连线方向、两臂朝向与 E 补偿。后续 A/B/C/D/E 编辑仍
-  不限幅，Actual 显示实际间距，Base 显示选中的参考间距。Restore 恢复选定
-  距离，Restore layout 恢复选定相对布局；Reset 恢复选定基准及原始末端。
-  Compare 显示选定的未补偿基准（62 mm 对应原始 N11），Undo 包含间距切换，
-  两个间距按钮仅在按下时短暂亮起，选择即应用当前编辑；Save 记录所选基准
-  和实际显示位姿。Compare 时不允许保存，先 Show edited。旧版（未记录
-  spacing_schema=2）的快照在读取时将实际间距归至原选定基准（默认为 62 mm），
-  保留中点、朝向和工具补偿，不改写文件，需明确 Save 才持久化。
-  新版保存之后的自由微调不会在重启时被重置。F0/F1 共用。
+- Base spacing 仅保留 150 mm，点击恢复实际显示间距，保留当前中点、连线
+  方向、两臂朝向与 E 补偿。A/B/C/D/E 编辑仍不限幅，Actual 显示实际间距，
+  Base 为 150 mm。Restore 恢复 150 mm，Restore layout 恢复相对布局；
+  Reset 恢复 150 mm 基准及原始末端。Compare N11 显示未补偿的 150 mm 基准，
+  保存前先 Show edited。Undo 回退最近一步。保存文件使用新的 schema=2，
+  之前的 ALIGN 快照、补偿和撤回记录不再加载，也不自动改写旧文件。
+  新版 Save 后的自由微调不会在重启时被重置。F0/F1 共用编辑器。
 - A/B/C/D/E 共用一套编辑结果与撤回记录，Compare N11 仅切换预览，
   同时暂时旁路基座及末端显示补偿并显示选定基准。
   打开 ALIGN 时载入上次保存的显示补偿。Save 原子更新本体
   `.runtime/head-calibration/model-alignment/applied.json` 并立即应用，退出、
   重连及重启后继续使用。Undo 回退最近一次编辑；回退后的结果需再次 Save。
-  Reset N11 后点击 Save 可将原始 N11 显示设为当前结果。已有已应用快照
-  仍可读取。应用前提为匹配的 N11 视频映射、眼变换与模型几何。
+  Reset 150 mm 后点击 Save 可将无补偿的基准显示设为当前结果。仅加载本版本
+  重新保存的快照。应用前提为匹配的 N11 视频映射、眼变换与模型几何。
 - 沉浸画面裁掉精确标定重映射中不存在有效源像素的区域（加载
   `/api/head-immersive-validity.png`，由系统 ROS Python + OpenCV
   从已选标定 map 生成）。不改变有效像素方向、视场、相机外参或画面比例，
@@ -97,8 +94,9 @@ ROS_DOMAIN_ID 应与本体、桌面 GUI 一致，由部署环境设置。
 
 ## F1：与 RViz 共用 TF 的 N11 静态显示实验
 
-保持现有 L7R GLB、62 mm 名义基座布局、R17、N11 和已保存的 ALIGN ABCDE
-快照。更新代码后重新构建 WebXR（不重新导出模型，不重编 ROS 工作空间），
+保持现有 L7R GLB、R17、N11、F1 TF/WSS 协议及 GLB 名义身份（62 mm）。
+F1 在服务端仅对显示基座重设 150 mm；旧 ALIGN 快照不再生效，从无补偿的
+150 mm 开始重新编辑。更新代码后重新构建 WebXR（不重新导出模型，不重编 ROS 工作空间），
 重启原 HTTPS 4443 后端。关闭之前的沉浸会话，同一头显依次打开：
 
 - F0：`https://<本体地址>:4443/`（原有浏览器 FK 路线，默认）。
@@ -117,8 +115,8 @@ L7R 模型。以同一 JointState 源时间戳查询 head_base_link 到 head_yaw
 检查 `https://<本体地址>:4443/api/vr-arm-pose-status`：F1 页面打开时
 `clients` 应大于 0，`tf_ready` 为 true，`display_status` 为
 `ready (static comparison)`；`ros_base_mm` 为运行时 ROS 基座间距，
-`display_base_mm` 为当前显示布局（自由微调后不必等于选定基准），
-`selected_base_mm` 为 62/150 mm 选定基准。
+`display_base_mm` 为当前显示布局（自由微调后不必等于 150 mm），
+`selected_base_mm` 固定为 150 mm。
 新版 API 的 `spacing_protocol` 为 2，`display_source` 为 nominal、editing、
 compare 或 saved，`alignment_revision` 与 WSS ALIGN ACK 对应。F1 面板 Actual
 从已接收的 F1 帧基座矩阵计算，并在该帧与当前 ALIGN ACK 一致后允许 Save；
@@ -127,7 +125,7 @@ compare 或 saved，`alignment_revision` 与 WSS ALIGN ACK 对应。F1 面板 Ac
 ROS 集成模型的升降滑台左右基座固定 joint origin 为 X±75 mm、
 Y=145.55 mm、Z=25 mm；头固定基座为 (0,140,100) mm。
 独立 IK URDF 使用本体原点至 link0 的 Y±31 mm、Z=735 mm；
-沉浸显示保留集成模型双基座中点和安装方向，选择 62 或 150 mm 不改变 J1～J7
+F1 显示保留双基座中点和安装方向，150 mm 参考间距不改变 J1～J7
 及工具运动学、ROS TF 或控制。
 F1 与 F0 均使用当前反馈作静态 N11 对比，不声明图像曝光与 ROS 已同步，
 不得将可视化配准用于安全避障；动态跟随误差需另行测量。

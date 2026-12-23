@@ -25,7 +25,7 @@ const alignmentAxes = ["x", "y", "z", "rx", "ry", "rz"] as const;
 const alignmentStepAxes = [...alignmentAxes, "j7"] as const;
 const alignmentModes = ["A", "B", "C", "D", "E"] as const;
 const alignmentSides = ["left", "right"] as const;
-const alignmentSpacings = [62, 150] as const;
+const alignmentSpacings = [150] as const;
 
 function alignmentButtonColor(id: string) {
 	if (id.startsWith("alignment-mode-")) return id === `alignment-mode-${alignment.mode}` ? 0x50665d : 0x44535f;
@@ -568,7 +568,7 @@ export class PanelSystem extends createSystem({
 		text("alignment-dock-text", alignment.open ? "CLOSE" : state.teleopResumePending ? "回中" : "ALIGN");
         const f1 = GlobalRefs.immersiveRobot?.tfMode === true;
         const rendered = alignment.f1Display;
-        const baseMm = a?.baseSpacingMm ?? 62;
+        const baseMm = a?.baseSpacingMm ?? 150;
         const synced = !f1 || (rendered !== null && rendered.source === (a?.bypass ? "compare" : "editing") &&
             rendered.revision === a?.revision &&
             rendered.baseSpacingMm === baseMm && a?.distanceMm !== undefined &&
@@ -579,7 +579,7 @@ export class PanelSystem extends createSystem({
                 a?.dirty ? "Unsaved changes | motion paused" : "STATIC ONLY | motion paused")));
         const actual = f1 ? rendered?.distanceMm : a?.distanceMm;
         text("alignment-spacing", `Actual: ${actual?.toFixed(2) ?? "--"} mm | Base: ${baseMm} mm`);
-		text("alignment-bypass-text", a?.bypass ? "Show edited" : baseMm === 62 ? "Compare N11" : "Compare 150 mm");
+		text("alignment-bypass-text", a?.bypass ? "Show edited" : "Compare N11");
 		text("alignment-restore-distance-text", `Restore ${baseMm} mm`);
 		for (const mm of alignmentSpacings) {
 			const id = `alignment-spacing-${mm}`;
@@ -597,7 +597,7 @@ export class PanelSystem extends createSystem({
 		properties("alignment-end-info", {display: endMode ? "flex" : "none"});
 		properties("alignment-row-j7", {display: endMode ? "flex" : "none"});
 		text("alignment-label-j7", `J7 wrist (°)  ${end?.wristDeg.toFixed(0) ?? "--"}`);
-		text("alignment-reset-text", endMode ? "Reset this tool" : baseMm === 62 ? "Reset N11" : "Reset 150 mm");
+		text("alignment-reset-text", endMode ? "Reset this tool" : "Reset 150 mm");
 		for (const axis of alignmentAxes) {
 			const allowed = alignment.mode !== "B" || ["x", "ry", "rz"].includes(axis);
 			properties(`alignment-row-${axis}`, {display: allowed ? "flex" : "none"});

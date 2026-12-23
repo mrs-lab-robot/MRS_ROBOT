@@ -28,15 +28,12 @@
     </Container>
     <Container width="100%" height="44" flex-shrink="0" flex-direction="row" gap="10" align-items="center" justify-content="center">
       <Text width="180" font-size="20" color="#e5edf0" text="Base spacing"></Text>
-      <Container id="alignment-spacing-62" width="182" height="40" flex-shrink="0" background-color="#44535f" border-radius="10" align-items="center" justify-content="center">
-        <Text font-size="20" color="#e5edf0" text="62 mm"></Text>
-      </Container>
       <Container id="alignment-spacing-150" width="182" height="40" flex-shrink="0" background-color="#44535f" border-radius="10" align-items="center" justify-content="center">
         <Text font-size="20" color="#e5edf0" text="150 mm"></Text>
       </Container>
     </Container>
     <Container width="100%" height="24" flex-shrink="0" align-items="center">
-      <Text id="alignment-spacing" font-size="20" color="#e5edf0" text="Actual: -- | Base: 62 mm"></Text>
+      <Text id="alignment-spacing" font-size="20" color="#e5edf0" text="Actual: -- | Base: 150 mm"></Text>
     </Container>
     <Container id="alignment-base-info" width="100%" height="46" flex-shrink="0" flex-direction="column" gap="2">
       <Text id="alignment-left" font-size="20" color="#e5edf0" text="L --"></Text>
@@ -137,13 +134,13 @@
     </Container>
     <Container width="100%" height="48" flex-shrink="0" flex-direction="row" gap="10" align-items="center" justify-content="center">
       <Container id="alignment-restore_distance" width="182" height="44" flex-shrink="0" background-color="#44535f" border-radius="10" align-items="center" justify-content="center">
-        <Text id="alignment-restore-distance-text" font-size="20" color="#e5edf0" text="Restore 62 mm"></Text>
+        <Text id="alignment-restore-distance-text" font-size="20" color="#e5edf0" text="Restore 150 mm"></Text>
       </Container>
       <Container id="alignment-restore_layout" width="182" height="44" flex-shrink="0" background-color="#44535f" border-radius="10" align-items="center" justify-content="center">
         <Text font-size="20" color="#e5edf0" text="Restore layout"></Text>
       </Container>
       <Container id="alignment-reset" width="182" height="44" flex-shrink="0" background-color="#44535f" border-radius="10" align-items="center" justify-content="center">
-        <Text id="alignment-reset-text" font-size="20" color="#e5edf0" text="Reset N11"></Text>
+        <Text id="alignment-reset-text" font-size="20" color="#e5edf0" text="Reset 150 mm"></Text>
       </Container>
     </Container>
     <Container width="100%" height="52" flex-shrink="0" flex-direction="row" gap="10" align-items="center" justify-content="center">

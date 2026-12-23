@@ -16,10 +16,10 @@ SIDES = ("left", "right")
 REGISTRATION_KEYS = ("videoCalibrationId", "leftHeadFromRectifiedEyeGL",
                      "rightHeadFromRectifiedEyeGL")
 MAX_UNDO = 100
-BASE_SPACINGS_MM = (62, 150)
-DEFAULT_SPACING_MM = 62
-SPACING_SCHEMA = 2
-DISTANCE = DEFAULT_SPACING_MM / 1000  # GLB identity, independent of selected display spacing
+DEFAULT_SPACING_MM = 150
+SPACING_SCHEMA = 2  # Unchanged F1 wire protocol.
+SNAPSHOT_SCHEMA = 2  # Start clean; older saved ALIGN corrections are not loaded.
+DISTANCE = .062  # Existing GLB handshake identity, NOT the displayed base spacing.
 TOLERANCE = .0001
 
 
@@ -91,8 +91,8 @@ def midpoint(poses):
 
 
 def check_spacing(value):
-    if type(value) is not int or value not in BASE_SPACINGS_MM:
-        raise ValueError("Select 62 mm or 150 mm")
+    if type(value) is not int or value != DEFAULT_SPACING_MM:
+        raise ValueError("Base reference is 150 mm")
 
 
 def with_spacing(poses, spacing_mm, nominal):
@@ -176,7 +176,6 @@ class AlignmentSession:
         self.poses = None
         self.endpoints = nominal_endpoints()
         self.base_spacing_mm = DEFAULT_SPACING_MM
-        self.needs_spacing_save = False
         self.locked = False
         self.bypass = False
         self.identity = None
@@ -236,22 +235,18 @@ class AlignmentSession:
 
     def _read_saved(self, path, identity):
         data = json.loads(path.read_text())
-        if (not isinstance(data, dict) or data.get("schema") != 1 or
+        if (not isinstance(data, dict) or data.get("schema") != SNAPSHOT_SCHEMA or
                 data.get("identity") != identity or type(data.get("locked")) is not bool):
-            raise ValueError("Saved profile does not match N11")
+            raise ValueError("Previous ALIGN snapshot ignored; start from the 150 mm reference")
         check_nominal(data.get("nominal"))
         self._validate(data.get("poses"))
         data.setdefault("endpoints", nominal_endpoints())
         check_endpoints(data["endpoints"])
-        # Earlier snapshots could declare a 62 mm reference yet retain an
-        # old 150+ mm absolute layout. Normalize once to the selected reference
-        # (62 by default); keep all other pose components and tool offsets.
-        # New snapshots allow unrestricted edits after choosing the spacing.
-        data["_legacy_spacing"] = data.get("spacing_schema") != SPACING_SCHEMA
-        data.setdefault("base_spacing_mm", DEFAULT_SPACING_MM)
-        check_spacing(data["base_spacing_mm"])
-        if data["_legacy_spacing"]:
-            data["poses"] = with_spacing(data["poses"], data["base_spacing_mm"], data["nominal"])
+        # Accept only saves from this clean 150 mm session generation.
+        # Leave the old file untouched until an explicit new Save.
+        if data.get("spacing_schema") != SPACING_SCHEMA:
+            raise ValueError("Previous ALIGN spacing schema ignored")
+        check_spacing(data.get("base_spacing_mm"))
         data["locked"] = False
         return data
 
@@ -265,7 +260,6 @@ class AlignmentSession:
     def restore_applied(self, calibration=None):
         """Restore the last explicit save for rendering when ALIGN is closed."""
         self.applied = None
-        self.needs_spacing_save = False
         path = self.directory / "applied.json"
         if not path.exists():
             return
@@ -273,7 +267,6 @@ class AlignmentSession:
             identity, registration = calibration or calibration_identity()
             data = self._read_saved(path, identity)
             self.applied = self._display_snapshot(data, registration)
-            self.needs_spacing_save = data["_legacy_spacing"]
             return data
         except (ValueError, TypeError, KeyError, AttributeError, OSError, OverflowError) as exc:
             LOGGER.warning("Default model alignment ignored: %s", exc)
@@ -283,17 +276,13 @@ class AlignmentSession:
         history = []
         if isinstance(entries, list):
             for entry in entries[-MAX_UNDO:]:
-                if not isinstance(entry, list) or len(entry) not in (2, 3, 4) or type(entry[1]) is not bool:
+                if not isinstance(entry, list) or len(entry) != 4 or type(entry[1]) is not bool:
                     continue
-                poses, locked = entry[:2]
-                endpoints = entry[2] if len(entry) >= 3 else nominal_endpoints()
-                spacing_mm = entry[3] if len(entry) == 4 else DEFAULT_SPACING_MM
+                poses, locked, endpoints, spacing_mm = entry
                 try:
                     self._validate(poses)
                     check_endpoints(endpoints)
                     check_spacing(spacing_mm)
-                    if len(entry) != 4:
-                        poses = with_spacing(poses, spacing_mm, saved["nominal"])
                 except (ValueError, TypeError, OverflowError):
                     continue
                 history.append((poses, False, endpoints, spacing_mm))
@@ -330,11 +319,8 @@ class AlignmentSession:
                 self.endpoints = copy.deepcopy(saved["endpoints"])
                 self.base_spacing_mm = saved["base_spacing_mm"]
                 self.history = self._saved_history(saved)
-                if self.needs_spacing_save:
-                    self.message = f"Restored {self.base_spacing_mm} mm; Save to keep"
             else:
                 self.applied = None
-                self.needs_spacing_save = False
                 self.base_spacing_mm = DEFAULT_SPACING_MM
                 self.poses = self.reference()
                 self.endpoints = nominal_endpoints()
@@ -411,7 +397,7 @@ class AlignmentSession:
             self._replace(with_spacing(self.poses, self.base_spacing_mm, self.nominal), bypass=False)
         elif action == "restore_layout":
             # Preserve current midpoint and left orientation, restore the
-            # selected baseline's relative mounting layout (62 or 150 mm).
+            # 150 mm reference mounting layout.
             reference = self.reference()
             center = midpoint(self.poses)
             r = relative_rotation(self.poses["left"], reference["left"])
@@ -426,14 +412,13 @@ class AlignmentSession:
             # Do not silently save an older state if the selection is pending.
             if data.get("expected_revision", self.revision) != self.revision or data.get("expected_spacing_mm", self.base_spacing_mm) != self.base_spacing_mm:
                 raise ValueError("Alignment changed; check current spacing and Save again")
-            snapshot = {"schema": 1, "profile": "N11", "identity": identity,
+            snapshot = {"schema": SNAPSHOT_SCHEMA, "profile": "N11", "identity": identity,
                         "nominal": self.nominal, "poses": self.poses, "locked": self.locked,
                         "history": self.history, "endpoints": self.endpoints,
                         "base_spacing_mm": self.base_spacing_mm, "spacing_schema": SPACING_SCHEMA}
             applied = self._display_snapshot(snapshot, registration)
             self._write_json(self.directory / "applied.json", snapshot)
             self.applied = applied
-            self.needs_spacing_save = False
             self.bypass = False
             self.message = f"Saved: {distance(self.poses)*1000:.2f} mm | Base {self.base_spacing_mm} mm"
             LOGGER.info("ALIGN saved: base %s mm; actual %.3f mm", self.base_spacing_mm, distance(self.poses)*1000)
@@ -448,11 +433,11 @@ class AlignmentSession:
         if self.active:
             reference = self.reference()
             shown, shown_endpoints, spacing_mm = self.active_display()
-            saved_poses = self.applied["matrices"] if self.applied else self.nominal
+            saved_poses = self.applied["matrices"] if self.applied else reference
             saved_endpoints = self.applied["endpoints"] if self.applied else nominal_endpoints()
             saved_spacing = self.applied["baseSpacingMm"] if self.applied else DEFAULT_SPACING_MM
             dirty = (self.poses != saved_poses or self.endpoints != saved_endpoints
-                     or self.base_spacing_mm != saved_spacing or self.needs_spacing_save)
+                     or self.base_spacing_mm != saved_spacing)
             reply.update(matrices=shown, dirty=dirty, distanceMm=distance(shown) * 1000,
                          baseSpacingMm=spacing_mm,
                          endpoints=shown_endpoints,
