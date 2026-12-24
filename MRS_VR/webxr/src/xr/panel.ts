@@ -93,6 +93,8 @@ export class PanelSystem extends createSystem({
 				for (const id of [...alignmentModes.map(m => `alignment-mode-${m}`), ...alignmentSides.map(s => `alignment-side-${s}`)])
 					document.getElementById(id)?.setProperties({backgroundColor: alignmentButtonColor(id)});
 			};
+			const alignmentGripsHeld = () => alignment.state?.liveArms === true &&
+				(useAppStore.getState().gripValues.left > .5 || useAppStore.getState().gripValues.right > .5);
 			const onClick = (id: string, action: () => void) => {
 				const button = document.getElementById(id);
 				const pressed = new Set<number>();
@@ -105,14 +107,15 @@ export class PanelSystem extends createSystem({
 				};
 				paint();
 				button?.addEventListener("pointerdown", (event) => {
-					if (event.button !== 0) return;
+					if (event.button !== 0 || (id.startsWith("alignment-") && alignmentGripsHeld())) return;
 					pressed.add(event.pointerId);
 					paint(true);
 					event.currentTarget.setPointerCapture(event.pointerId);
 				});
 				button?.addEventListener("pointerup", (event) => {
 					event.currentTarget.releasePointerCapture(event.pointerId);
-					if (event.button === 0 && pressed.delete(event.pointerId)) action();
+					if (event.button === 0 && pressed.delete(event.pointerId) &&
+						(!id.startsWith("alignment-") || !alignmentGripsHeld())) action();
 					paint(pressed.size > 0);
 				});
 				button?.addEventListener("pointercancel", (event) => {
@@ -210,7 +213,7 @@ export class PanelSystem extends createSystem({
                 if (!button) continue;
                 let flash: number | undefined;
                 button.addEventListener("pointerdown", (event) => {
-                    if (event.button !== 0 || !alignment.state?.active || alignment.pending) return;
+                    if (event.button !== 0 || !alignment.state?.active || alignment.pending || alignmentGripsHeld()) return;
                     if (!alignment.command({action: "set_base_spacing", spacing_mm: mm})) return;
                     if (flash !== undefined) window.clearTimeout(flash);
                     button.setProperties({backgroundColor: 0x7e9e8c});
@@ -231,9 +234,19 @@ export class PanelSystem extends createSystem({
 						GlobalRefs.teleopPanelRoot?.immersiveRegistrationVideoReady)
 						alignment.command({action: "step", mode: alignment.mode, side: alignment.side, axis, step});
 				});
-			for (const action of ["bypass", "undo", "reset", "restore_distance", "restore_layout", "save"] as const)
+			onClick("alignment-live_arms", () => {
+				const state = useAppStore.getState();
+				if (!alignment.state?.active || alignment.pending) return;
+				const enabled = !alignment.state.liveArms || state.teleopPaused;
+				if (enabled && (state.robotFeedback.status !== "live" ||
+					!GlobalRefs.teleopPanelRoot?.immersiveRegistrationVideoReady ||
+					!GlobalRefs.immersiveRobot?.tfMode || !alignment.f1Display)) return;
+				alignment.command({action: "live_arms", enabled});
+			});
+			for (const action of ["bypass", "undo", "reset", "restore_distance", "restore_layout", "transfer_left", "save"] as const)
 				onClick(`alignment-${action}`, () => {
 					if (alignment.state?.active) {
+						if (action === "transfer_left" && alignment.state.bypass) return;
 						if (action === "reset" && alignment.mode === "E")
 							alignment.command({action: "reset_endpoint", side: alignment.side});
                         else if (action === "save") {
@@ -546,7 +559,7 @@ export class PanelSystem extends createSystem({
 		if (this.confirmation && this.confirmation.revision !== collection.revision) this.confirmation = null;
 		const display = JSON.stringify([state.connectionStatus, state.connectionError, state.videoStatus,
 			collection, state.collectionPending, state.collectionError, state.cameraConfig,
-			state.robotFeedback, state.poseMode, state.teleopSettings, state.headDisplay.mode, workspace?.mode, workspace?.videoDistance, Boolean(this.drag), state.teleopEngaged, state.teleopPaused, state.teleopResumePending, state.workspaceHidden, this.confirmation, this.exposureState, this.exposureDraft, this.exposureDragging, this.exposureSettingsOpen, this.exposureModalOpen, this.exposurePending, this.exposureMessage, alignment.state, alignment.open, alignment.pending, alignment.mode, alignment.side, alignment.error, alignment.f1Display, workspace?.immersiveRegistrationVideoReady]);
+			state.robotFeedback, state.poseMode, state.teleopSettings, state.headDisplay.mode, workspace?.mode, workspace?.videoDistance, Boolean(this.drag), state.teleopEngaged, state.teleopPaused, state.teleopResumePending, state.gripValues, state.workspaceHidden, this.confirmation, this.exposureState, this.exposureDraft, this.exposureDragging, this.exposureSettingsOpen, this.exposureModalOpen, this.exposurePending, this.exposureMessage, alignment.state, alignment.open, alignment.pending, alignment.mode, alignment.side, alignment.error, alignment.f1Display, workspace?.immersiveRegistrationVideoReady]);
 		if (display === this.lastDisplay) return;
 		this.lastDisplay = display;
 		const properties = (id: string, value: Record<string, unknown>) => {
@@ -562,7 +575,8 @@ export class PanelSystem extends createSystem({
 		const text = (id: string, value: string) => properties(id, { text: value });
 		const connected = state.connectionStatus === "connected";
 		const a = alignment.state;
-		const editing = a?.active === true && !alignment.pending;
+		const gripHeld = a?.liveArms === true && (state.gripValues.left > .5 || state.gripValues.right > .5);
+		const editing = a?.active === true && !alignment.pending && !gripHeld;
 		const live = state.robotFeedback.status === "live" && workspace?.immersiveRegistrationVideoReady === true;
 		properties("alignment-open", {display: !state.workspaceHidden && state.headDisplay.mode === "immersive" ? "flex" : "none"});
 		text("alignment-dock-text", alignment.open ? "CLOSE" : state.teleopResumePending ? "回中" : "ALIGN");
@@ -573,10 +587,16 @@ export class PanelSystem extends createSystem({
             rendered.revision === a?.revision &&
             rendered.baseSpacingMm === baseMm && a?.distanceMm !== undefined &&
             Math.abs(rendered.distanceMm - a.distanceMm) <= .011);
+        const armsLive = a?.liveArms === true && !state.teleopPaused;
+        text("alignment-live-text", armsLive ? "Pause arms" : "Enable arms");
+        properties("alignment-live_arms", {opacity: editing && (armsLive || (live && f1 && synced)) ? 1 : .4,
+            pointerEvents: editing && (armsLive || (live && f1 && synced)) ? "auto" : "none"});
         text("alignment-status", alignment.pending ? "Waiting for robot..." : a?.error ||
-            (a?.active && !synced ? "Waiting for TF display..." : alignment.error ||
-            (!a?.active ? "N11 required" : !live ? "Waiting for live video/joints" :
-                a?.dirty ? "Unsaved changes | motion paused" : "STATIC ONLY | motion paused")));
+            (a?.active && !synced ? "Waiting for TF display..." :
+            !a?.active ? alignment.error || "N11 required" : !live ? "Waiting for live video/joints" :
+            armsLive ? (state.teleopResumePending ? "Release all buttons / center sticks" :
+                gripHeld ? "Arm control | release grips to edit" : "Live arms | hold grip to move") :
+            alignment.error || (a?.dirty ? "Unsaved changes | motion paused" : "Motion paused")));
         const actual = f1 ? rendered?.distanceMm : a?.distanceMm;
         text("alignment-spacing", `Actual: ${actual?.toFixed(2) ?? "--"} mm | Base: ${baseMm} mm`);
 		text("alignment-bypass-text", a?.bypass ? "Show edited" : "Compare N11");
@@ -615,10 +635,11 @@ export class PanelSystem extends createSystem({
 			const available = editing && live && !a?.bypass && (axis !== "j7" || endMode);
 			for (const suffix of ["minus", "plus"]) properties(`alignment-${axis}-${suffix}`, {opacity: available ? 1 : .4, pointerEvents: available ? "auto" : "none"});
 		}
-		for (const action of ["bypass", "undo", "reset", "restore_distance", "restore_layout", "save"]) {
+		for (const action of ["bypass", "undo", "reset", "restore_distance", "restore_layout", "transfer_left", "save"]) {
 			const available = editing && (action !== "undo" || a?.canUndo) &&
-                (action !== "save" || (!a?.bypass && synced));
-			const hidden = endMode && (action === "restore_distance" || action === "restore_layout");
+                (action !== "save" || (!a?.bypass && synced)) &&
+                (action !== "transfer_left" || (!a?.bypass && live && synced));
+			const hidden = endMode && (action === "restore_distance" || action === "restore_layout" || action === "transfer_left");
 			properties(`alignment-${action}`, {display: hidden ? "none" : "flex", opacity: available ? 1 : .4, pointerEvents: available && !hidden ? "auto" : "none"});
 		}
         const exposure = this.exposureState;

@@ -19,6 +19,7 @@ export type AlignmentMode = "A" | "B" | "C" | "D" | "E";
 export type AlignmentAxis = "x" | "y" | "z" | "rx" | "ry" | "rz";
 export type AlignmentState = {
 	active: boolean;
+	liveArms?: boolean;
 	revision: number;
 	error: string | null;
 	message?: string;

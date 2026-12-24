@@ -88,6 +88,7 @@ def create_app(*, udp_host="127.0.0.1", udp_port=5100, frame_timeout=0.4,
         translator = LegacyUdpTranslator()
         alignment = AlignmentSession()
         last_xr_frame = time.monotonic()
+        arms_need_neutral = True
         try:
             alignment.restore_applied()
             alignment_owner["session"] = alignment
@@ -98,14 +99,17 @@ def create_app(*, udp_host="127.0.0.1", udp_port=5100, frame_timeout=0.4,
             while True:
                 remaining = last_xr_frame + frame_timeout - time.monotonic()
                 if remaining <= 0:
+                    arms_need_neutral = True
                     forward(translator.release())
                     remaining = frame_timeout
                 try:
                     raw = await asyncio.wait_for(websocket.receive_text(), timeout=remaining)
                 except asyncio.TimeoutError:
+                    arms_need_neutral = True
                     forward(translator.release())
                     continue
                 if time.monotonic() - last_xr_frame > frame_timeout:
+                    arms_need_neutral = True
                     forward(translator.release())
                 try:
                     message = json.loads(raw)
@@ -114,17 +118,34 @@ def create_app(*, udp_host="127.0.0.1", udp_port=5100, frame_timeout=0.4,
                 if isinstance(message, dict) and message.get("type") == "xr_state":
                     last_xr_frame = time.monotonic()
                 if isinstance(message, dict) and message.get("type") == "model_alignment":
-                    # Single XR owner; no motion datagrams during static alignment.
+                    # Every edit/transition releases motion, then requires fresh neutral input.
+                    arms_need_neutral = True
                     forward(translator.release())
                     error = None
                     try:
-                        alignment.command(message.get("data"))
+                        data = message.get("data")
+                        if (isinstance(data, dict) and data.get("action") == "live_arms"
+                                and data.get("enabled") is True and tf_feedback.current() is None):
+                            raise ValueError("Live arms require fresh F1/F2 TF")
+                        alignment.command(data)
                     except (ValueError, TypeError, KeyError, AttributeError, OSError) as exc:
                         error = str(exc)
+                        alignment.live_arms = False
                     await websocket.send_json({"type": "model_alignment", "data": alignment.reply(error)})
                     continue
                 if alignment.active:
-                    forward(translator.release())
+                    # Keep the static comparison interlock unless explicitly enabled
+                    # by this session. The server independently enforces arm-only
+                    # input and requires fresh TF plus both tracked controllers.
+                    controllers = translator.alignment_controllers(message)
+                    if not alignment.live_arms or tf_feedback.current() is None or controllers is None:
+                        arms_need_neutral = True
+                        forward(translator.release())
+                    elif arms_need_neutral:
+                        if translator.alignment_neutral(controllers):
+                            arms_need_neutral = False
+                    else:
+                        forward(translator.process_alignment_arms(controllers))
                     continue
                 forward(translator.process(message))
                 if isinstance(message, dict) and message.get("type") == "vr_config":

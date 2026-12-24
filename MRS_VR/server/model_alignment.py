@@ -171,6 +171,7 @@ class AlignmentSession:
     def __init__(self, directory=None):
         self.directory = directory or CALIBRATION_ROOT / "model-alignment"
         self.active = False
+        self.live_arms = False  # Session-only; never persisted or restored.
         self.applied = None
         self.nominal = None
         self.poses = None
@@ -299,6 +300,7 @@ class AlignmentSession:
         self.message = ""
         if action == "end":
             self.active = False
+            self.live_arms = False
             return
         if action == "begin":
             if self.active:
@@ -327,13 +329,38 @@ class AlignmentSession:
                 self.locked = False
             self.bypass = False
             self.active = True
+            self.live_arms = False
             return
         if not self.active:
             raise ValueError("Begin alignment first")
         identity, registration = calibration_identity()
         if identity != self.identity:
             raise ValueError("N11 changed; exit and refresh")
-        if action == "step":
+        if action == "live_arms":
+            if type(data.get("enabled")) is not bool:
+                raise ValueError("Invalid live arms option")
+            self.live_arms = data["enabled"]
+            self.message = "Release grips before moving" if self.live_arms else "Motion paused"
+        elif action == "transfer_left":
+            if self.bypass:
+                raise ValueError("Show edited before transferring")
+            # Keep the edited left arm exactly. Apply its global rigid correction
+            # T_L @ inverse(T_L0) to the original right base, not a reflection.
+            # Preserve each arm's independent E (wrist/tool) correction.
+            reference = self.reference()
+            left_r, left_p = unpack(self.poses["left"])
+            left0_r, left0_p = unpack(reference["left"])
+            right0_r, right0_p = unpack(reference["right"])
+            delta_r = mul(left_r, list(zip(*left0_r)))
+            right_r = mul(delta_r, right0_r)
+            right_p = add(left_p, rotate(delta_r, sub(right0_p, left0_p)))
+            right = pack(right_r, right_p)
+            if all(abs(a - b) <= 1e-10 for a, b in zip(right, self.poses["right"])):
+                self.message = "Right already matches left rigid correction"
+            else:
+                self._replace({"left": self.poses["left"], "right": right})
+                self.message = "Left rigid correction applied to right (tools unchanged)"
+        elif action == "step":
             mode, axis, step = data.get("mode"), data.get("axis"), data.get("step")
             if mode not in ("A", "B", "C", "D", "E") or axis not in ("x", "y", "z", "rx", "ry", "rz", "j7") or type(step) is not int or step not in (-1, 1):
                 raise ValueError("Invalid 1 mm/1 deg step")
@@ -427,7 +454,7 @@ class AlignmentSession:
 
     def reply(self, error=None):
         self.revision += 1
-        reply = {"active": self.active, "revision": self.revision, "error": error, "message": self.message if not error else "",
+        reply = {"active": self.active, "liveArms": self.live_arms, "revision": self.revision, "error": error, "message": self.message if not error else "",
                  "locked": self.locked, "bypass": self.bypass, "canUndo": bool(self.history),
                  "applied": self.applied}
         if self.active:

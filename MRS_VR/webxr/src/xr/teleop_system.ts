@@ -8,6 +8,7 @@ import {
 } from "../lib/store";
 import { alignment, type AlignmentState, type AppliedAlignment } from "./model_alignment";
 import { setCameraViewsConfig } from "./camera_views";
+import { GlobalRefs } from "./global_refs";
 import {
 	buildControllerDevice as buildOpenFlexDevice,
 	makeVrConfig,
@@ -43,9 +44,12 @@ export class TeleopSystem extends createSystem({}) {
 				return false;
 			}
 			const session = this.xrManager.getSession();
-			this.alignmentResumeSession = command.action === "end" && resumeOnExit &&
+			const resume = command.action === "end" ? resumeOnExit :
+				command.action === "live_arms" ? command.enabled === true :
+				alignment.state?.liveArms === true && !useAppStore.getState().teleopPaused;
+			this.alignmentResumeSession = resume &&
 				!document.hidden && session?.visibilityState === "visible" ? session : null;
-			// Keep motion paused until a requested exit is acknowledged.
+			// All edits release control and wait for ACK + fresh neutral input.
 			useAppStore.getState().setTeleopPaused(true);
 			this.sendRelease();
 			alignment.pending = true;
@@ -120,8 +124,8 @@ export class TeleopSystem extends createSystem({}) {
 					alignment.receive(message.data as AlignmentState);
 					const session = this.xrManager.getSession();
 					const state = useAppStore.getState();
-					const resume = !alignment.state?.active && !alignment.state?.error &&
-						resumeSession !== null && resumeSession === session &&
+					const resume = (!alignment.state?.active || alignment.state.liveArms === true) &&
+						!alignment.state?.error && resumeSession !== null && resumeSession === session &&
 						session?.visibilityState === "visible" && !document.hidden &&
 						!state.workspaceHidden && state.headDisplay.mode === "immersive";
 					if (!alignment.state?.active) {
@@ -209,6 +213,7 @@ export class TeleopSystem extends createSystem({}) {
 		if (document.hidden || this.xrManager.getSession()?.visibilityState !== "visible") {
 			this.alignmentResumeSession = null;
 			this.sendRelease();
+			if (alignment.blocked) useAppStore.getState().setTeleopPaused(true);
 			useAppStore.getState().setGripValues(0, 0);
 			useAppStore.getState().setTeleopEngaged(false);
 		}
@@ -343,18 +348,33 @@ export class TeleopSystem extends createSystem({}) {
 		const leftGrip = state?.devices.find((device) => device.handedness === "left")?.gamepad?.buttons[1]?.value ?? 0;
 		const rightGrip = state?.devices.find((device) => device.handedness === "right")?.gamepad?.buttons[1]?.value ?? 0;
 		appState.setGripValues(leftGrip, rightGrip);
-		if (alignment.blocked || appState.teleopPaused || appState.workspaceHidden) {
+		const liveArms = alignment.state?.active === true && alignment.state.liveArms === true;
+		const controllers = state?.devices.filter((device) => device.role === "controller") ?? [];
+		if (liveArms && !alignment.pending && !appState.teleopPaused &&
+			(controllers.length !== 2 || appState.headDisplay.mode !== "immersive" ||
+				appState.robotFeedback.status !== "live" ||
+				!GlobalRefs.teleopPanelRoot?.immersiveRegistrationVideoReady || !alignment.f1Display)) {
+			// Losing either controller, video, TF or immersive view stops live arms.
+			// Explicitly re-enable in ALIGN after the failure has cleared.
+			appState.setTeleopPaused(true);
+			alignment.error = "Live input unavailable; enable arms again";
+			return;
+		}
+		if (alignment.pending || (alignment.blocked && !liveArms) || appState.teleopPaused || appState.workspaceHidden) {
 			appState.setTeleopEngaged(false);
 			return;
 		}
 		if (appState.teleopResumePending) {
-			const controllers = state?.devices.filter((device) => device.role === "controller") ?? [];
 			const neutral = controllers.length === 2 && controllers.every((device) =>
 				device.gamepad?.buttons.every((button) => !button.pressed && button.value < 0.1) &&
 				device.gamepad.axes.every((axis) => Math.abs(axis) < 0.1));
-			if (neutral) useAppStore.setState({ teleopResumePending: false });
-			appState.setTeleopEngaged(false);
-			return;
+			if (!neutral) {
+				appState.setTeleopEngaged(false);
+				return;
+			}
+			useAppStore.setState({ teleopResumePending: false });
+			// The server arm-only gate must also receive this neutral frame.
+			if (!liveArms) return;
 		}
 		appState.setTeleopEngaged(isEitherGripEngaged(leftGrip, rightGrip));
 

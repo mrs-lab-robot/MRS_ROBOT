@@ -94,6 +94,52 @@ class LegacyUdpTranslator:
                 datagrams.extend(self._neutral_hand(hand, now_ns))
         return datagrams
 
+    def alignment_controllers(self, message):
+        """Validate both tracked controllers before permitting arm-only input."""
+        if not isinstance(message, dict) or message.get("type") != "xr_state":
+            return None
+        data = message.get("data")
+        if not isinstance(data, dict) or not isinstance(data.get("devices"), list):
+            return None
+        controllers = {}
+        for device in data["devices"]:
+            if not isinstance(device, dict) or device.get("role") != "controller":
+                continue
+            side = device.get("handedness")
+            if side not in ("left", "right") or side in controllers:
+                return None
+            pose_key = "aimPose" if self.pose_mode == "gripper" else "gripPose"
+            gamepad = device.get("gamepad")
+            if _pose_fields(device.get(pose_key)) is None or not isinstance(gamepad, dict):
+                return None
+            buttons, axes = gamepad.get("buttons"), gamepad.get("axes")
+            if (not isinstance(buttons, list) or len(buttons) < 2
+                    or not isinstance(axes, list)
+                    or not all(isinstance(b, dict) and type(b.get("value")) in (int, float)
+                               and math.isfinite(b["value"]) and 0 <= b["value"] <= 1
+                               and type(b.get("pressed")) is bool for b in buttons)
+                    or not all(type(a) in (int, float) and math.isfinite(a) for a in axes)):
+                return None
+            controllers[side] = device
+        return controllers if set(controllers) == {"left", "right"} else None
+
+    @staticmethod
+    def alignment_neutral(controllers):
+        return all(all(not b["pressed"] and b["value"] < .1 for b in d["gamepad"]["buttons"])
+                   and all(abs(a) < .1 for a in d["gamepad"]["axes"])
+                   for d in controllers.values())
+
+    def process_alignment_arms(self, controllers, *, now_ns=None):
+        """Only grip-held arms and their triggers, no head/base/face buttons.
+        Idle triggers remain available to interact with the editor."""
+        devices = []
+        for side, device in controllers.items():
+            buttons = device["gamepad"]["buttons"]
+            if buttons[1]["value"] <= .5:
+                continue
+            devices.append({**device, "gamepad": {"buttons": buttons[:2], "axes": [0, 0]}})
+        return self.process({"type": "xr_state", "data": {"devices": devices}}, now_ns=now_ns)
+
     @staticmethod
     def _pose_packet(label, pose, now_ns):
         return f"{label} {' '.join(_fmt(value) for value in pose)} {now_ns}"
