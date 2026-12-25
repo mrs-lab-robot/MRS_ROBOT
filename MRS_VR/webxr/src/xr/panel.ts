@@ -195,7 +195,7 @@ export class PanelSystem extends createSystem({
 				const nominal = GlobalRefs.immersiveRobot?.alignmentGeometry();
 				const config = getHeadImmersiveConfig();
 				if (!nominal || !config.calibration?.videoReady) {
-					alignment.error = "Select N11, restart video, refresh";
+					alignment.error = "Select calibration, restart video, refresh";
 					return;
 				}
 				alignment.command({action: "begin", nominal, registration: config.registration});
@@ -593,13 +593,15 @@ export class PanelSystem extends createSystem({
             pointerEvents: editing && (armsLive || (live && f1 && synced)) ? "auto" : "none"});
         text("alignment-status", alignment.pending ? "Waiting for robot..." : a?.error ||
             (a?.active && !synced ? "Waiting for TF display..." :
-            !a?.active ? alignment.error || "N11 required" : !live ? "Waiting for live video/joints" :
+            !a?.active ? alignment.error || "Calibration required" : !live ? "Waiting for live video/joints" :
             armsLive ? (state.teleopResumePending ? "Release all buttons / center sticks" :
                 gripHeld ? "Arm control | release grips to edit" : "Live arms | hold grip to move") :
             alignment.error || (a?.dirty ? "Unsaved changes | motion paused" : "Motion paused")));
         const actual = f1 ? rendered?.distanceMm : a?.distanceMm;
         text("alignment-spacing", `Actual: ${actual?.toFixed(2) ?? "--"} mm | Base: ${baseMm} mm`);
-		text("alignment-bypass-text", a?.bypass ? "Show edited" : "Compare N11");
+		const profile = getHeadImmersiveConfig().calibration?.profile;
+		text("alignment-title", profile && profile.length <= 8 ? `${profile} MODEL ALIGNMENT` : "MODEL ALIGNMENT");
+		text("alignment-bypass-text", a?.bypass ? "Show edited" : profile && profile.length <= 8 ? `Compare ${profile}` : "Compare baseline");
 		text("alignment-restore-distance-text", `Restore ${baseMm} mm`);
 		for (const mm of alignmentSpacings) {
 			const id = `alignment-spacing-${mm}`;

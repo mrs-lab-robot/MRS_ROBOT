@@ -3,9 +3,6 @@ import json
 from pathlib import Path
 import re
 
-from fastapi import APIRouter, HTTPException
-from fastapi.responses import FileResponse, JSONResponse
-
 CACHE = Path(__file__).resolve().parents[1] / ".runtime" / "f2-models"
 ASSETS = ("openflex-robot-immersive.glb", "openflex-gripper-immersive.glb")
 
@@ -25,6 +22,8 @@ def active_manifest():
 
 
 def create_f2_model_router():
+    from fastapi import APIRouter, HTTPException
+    from fastapi.responses import FileResponse, JSONResponse
     router = APIRouter()
 
     @router.get("/api/vr-f2-model")

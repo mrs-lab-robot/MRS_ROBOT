@@ -1,4 +1,4 @@
-"""F1/F2: read-only TF display poses in head_base_link with saved N11 ALIGN.
+"""F1/F2: read-only TF display poses in head_base_link with saved per-calibration ALIGN.
 F2 loads visual geometry exported from the running robot_description.
 Rigid transforms are row-major, in metres; no controller or ROS publisher.
 """
@@ -48,7 +48,7 @@ def compact(matrix):
 def display_poses(sample, bases, endpoints, registration):
     """Rebase measured arm-relative TF without independently evaluating FK.
     E acts about the measured Link7 joint axis, then the local hand frame.
-    Camera registration uses the same TF sample and the N11 eye extrinsics.
+    Camera registration uses the same TF sample and the selected eye extrinsics.
     """
     head = sample["head"]
     yaw = math.degrees(sample["yaw"])
@@ -88,7 +88,9 @@ class ArmTfFeedback:
         self.received = -math.inf
         self.pose_source = "F2"
         self.model_id = None
-        self.detail = "Open WebXR with N11 (F2 default)"
+        self.calibration_profile = None
+        self.calibration_identity = None
+        self.detail = "Open WebXR with a selected calibration (F2 default)"
         self.display_status = "idle"
         self.display_base_mm = None
         self.selected_base_mm = None
@@ -117,7 +119,9 @@ class ArmTfFeedback:
         self.received = -math.inf
         self.pose_source = "F2"
         self.model_id = None
-        self.detail = "Open WebXR with N11 (F2 default)"
+        self.calibration_profile = None
+        self.calibration_identity = None
+        self.detail = "Open WebXR with a selected calibration (F2 default)"
         self.display_status = "idle"
         self.display_base_mm = None
         self.selected_base_mm = None
@@ -171,7 +175,8 @@ class ArmTfFeedback:
 
     def status(self):
         sample = self.current()
-        return {"source": self.pose_source, "model_id": self.model_id, "mode": "N11 static comparison only",
+        return {"source": self.pose_source, "model_id": self.model_id, "mode": "static comparison only",
+                "calibration_profile": self.calibration_profile, "calibration_identity": self.calibration_identity,
                 "clients": self.clients, "tf_ready": sample is not None,
                 "tf_stamp_us": sample["stamp_us"] if sample else None,
                 "tf_age_ms": round((time.monotonic() - self.received + self.sample["source_age_s"])*1000, 1) if self.sample else None,
@@ -192,12 +197,14 @@ class F1Display:
         self.registration = None
         self.identity = None
         self.saved = None
-        self.error = "Waiting for N11 GLB geometry"
+        self.error = "Waiting for calibrated GLB geometry"
 
     def setup(self, data):
         self.model_id = None
         self.nominal = None
         self.reference_bases = None
+        self.registration = None
+        self.identity = None
         try:
             identity, registration = calibration_identity()
             if self.source == "F2":
@@ -206,9 +213,9 @@ class F1Display:
                     raise ValueError("F2 runtime model missing or changed; prepare models and refresh WebXR")
                 self.model_id = manifest["model_id"]
             if registration.get("headLink") != HEAD_LINK:
-                raise ValueError("F1/F2 require the N11 head_yaw_link registration")
+                raise ValueError("F1/F2 require head_yaw_link registration")
             if any(data.get("registration", {}).get(key) != registration.get(key) for key in REGISTRATION_KEYS):
-                raise ValueError("N11 registration changed; refresh WebXR")
+                raise ValueError("Calibration registration changed; refresh WebXR")
             nominal = data.get("nominal")
             check_nominal(nominal)
             for side in SIDES:
@@ -228,6 +235,8 @@ class F1Display:
 
     def snapshot(self, tf, alignment):
         tf.pose_source, tf.model_id = self.source, self.model_id
+        tf.calibration_profile = self.registration["calibrationProfile"] if self.registration else None
+        tf.calibration_identity = self.identity
         def result(status, detail):
             tf.display_status = detail
             tf.display_base_mm = None
@@ -263,6 +272,7 @@ class F1Display:
         tf.selected_base_mm = spacing_mm
         tf.display_source = source
         tf.alignment_revision = alignment.revision if alignment is not None else None
-        poses.update(selected_base_mm=spacing_mm, display_source=source,
+        poses.update(calibration_profile=tf.calibration_profile, calibration_identity=self.identity,
+                     selected_base_mm=spacing_mm, display_source=source,
                      alignment_revision=tf.alignment_revision, spacing_protocol=SPACING_SCHEMA)
         return poses

@@ -41,18 +41,18 @@ ROS_DOMAIN_ID 应与本体、桌面 GUI 一致，由部署环境设置。
 
 正常 WebXR 可加载本机导出的标定 YAML；在仓库根目录使用
 `bash scripts/select-vr-calibration.sh A` 选择方案。
-首次启用需重启头部图传并刷新头显页面；同一双目标定下切换 A～E 只需刷新页面。
+首次启用需重启头部图传并刷新头显页面；同一双目标定下切换头眼方案只需退出旧沉浸会话、选择方案并刷新页面。
 采集、导出和比较步骤见 [VR 标定文件交付](../docs/vr_calibration_outputs.md)。
 
 虚拟环境、node_modules、构建缓存、机器配置、证书、私钥、数据集、
 运行日志和临时备份副本不属于代码备份。本次整合保留原有运行逻辑；
 源码与当前部署网页的重新构建一致性需另外验证。
 
-## N11 沉浸式虚实模型微调（静态实验）
+## 多头眼标定方案的沉浸式虚实模型微调（静态实验）
 
 在仓库根目录选用 `bash scripts/select-vr-calibration.sh N11`（如有多个 N11
 文件，请传入具体 YAML 路径），重启头部图传及 WebXR 后端。重新构建 WebXR，
-在原 HTTPS 4443 页面进入沉浸模式，使用底部 **ALIGN** 按钮。必须有对应 N11
+在原 HTTPS 4443 页面进入沉浸模式，使用底部 **ALIGN** 按钮。必须有已选方案对应的
 视频映射及注册模型，且实际关节反馈和视频有效才能逐步调节。
 
 - 本体 WSS `/ws` 接收 `model_alignment` 指令并返回两条 link0 的绝对
@@ -71,17 +71,19 @@ ROS_DOMAIN_ID 应与本体、桌面 GUI 一致，由部署环境设置。
 - Base spacing 仅保留 150 mm，点击恢复实际显示间距，保留当前中点、连线
   方向、两臂朝向与 E 补偿。A/B/C/D/E 编辑仍不限幅，Actual 显示实际间距，
   Base 为 150 mm。Restore 恢复 150 mm，Restore layout 恢复相对布局；
-  Reset 恢复 150 mm 基准及原始末端。Compare N11 显示未补偿的 150 mm 基准，
+  Reset 恢复 150 mm 基准及原始末端。Compare N11（或当前方案） 显示未补偿的 150 mm 基准，
   保存前先 Show edited。Undo 回退最近一步。保存文件使用新的 schema=3，
   之前的 ALIGN 快照、补偿和撤回记录不再加载，也不自动改写旧文件。
   新版 Save 后的自由微调不会在重启时被重置。F0/F1/F2 共用编辑器。
-- A/B/C/D/E 共用一套编辑结果与撤回记录，Compare N11 仅切换预览，
+- A/B/C/D/E 共用一套编辑结果与撤回记录，Compare N11（或当前方案） 仅切换预览，
   同时暂时旁路基座及末端显示补偿并显示选定基准。
-  打开 ALIGN 时载入上次保存的显示补偿。Save 原子更新本体
-  `.runtime/head-calibration/model-alignment/applied.json` 并立即应用，退出、
-  重连及重启后继续使用。Undo 回退最近一次编辑；回退后的结果需再次 Save。
+  打开 ALIGN 时载入当前标定的上次保存补偿。N11 继续使用原有
+  `.runtime/head-calibration/model-alignment/applied.json`，其他方案使用
+  `.runtime/head-calibration/model-alignment/profiles/<完整 YAML 的 SHA256>/applied.json`。
+  Save 原子更新本体对应文件并立即应用，退出、重连及重启后继续使用。
+  改变方案不会把 N11 补偿带入其他方案，也不会覆盖其文件；新方案初次使用从 150 mm 未补偿基准开始。Undo 回退最近一次编辑；回退后的结果需再次 Save。
   Reset 150 mm 后点击 Save 可将无补偿的基准显示设为当前结果。仅加载本版本
-  重新保存的快照。应用前提为匹配的 N11 视频映射、眼变换与模型几何。
+  重新保存的快照。应用前提为匹配的完整标定身份、视频映射、眼变换与模型几何。
 - 沉浸画面裁掉精确标定重映射中不存在有效源像素的区域（加载
   `/api/head-immersive-validity.png`，由系统 ROS Python + OpenCV
   从已选标定 map 生成）。不改变有效像素方向、视场、相机外参或画面比例，
@@ -101,7 +103,7 @@ ROS_DOMAIN_ID 应与本体、桌面 GUI 一致，由部署环境设置。
   不改变原有控制速度、FK、IK 或关节限位。动态图像曝光与 TF 时间同步
   仍需另行验收，模型不用于安全避障。
 
-## F2：与 RViz 共用运行时 URDF 和 TF（默认 N11）
+## F2：与 RViz 共用运行时 URDF 和 TF（支持多套头眼标定）
 
 在本体已经启动 robot_state_publisher、/tf、/tf_static、/joint_states 后，
 从仓库根目录执行：
@@ -122,12 +124,14 @@ F2 用系统 ROS Python 从正在运行的 robot_state_publisher 读取实际
 如已有独立的模型导出 Python 环境，设置 `MRS_VR_MODEL_PYTHON`。
 不能读取运行时模型或 L7R 文件时明确报错，不发布新缓存。
 
-保持 N11、R17、ABCDE 编辑、TF/WSS 帧协议、相机和控制链路不变。更新代码后
+保留现有 R17、ABCDE 编辑、TF/WSS 传输、相机和控制链路。更新代码后
 重新构建 WebXR，重启正常 HTTPS 4443 后端，退出旧沉浸会话并刷新页面：
 
-- N11 普通入口 `https://<本体地址>:4443/` 即 F2；也可显式使用 `?arm_pose=F2`。
+- 已选用以 head_yaw_link 为参考的有效标定 YAML 时，普通入口
+  `https://<本体地址>:4443/` 即 F2；也可显式使用 `?arm_pose=F2`。
+  N11～N15 及其他符合相同格式的已导出方案均适用，不需要重新标定双目或导出模型。
 - `?arm_pose=F1` 使用已有离线 L7R GLB 和同一 TF 路线。
-- `?arm_pose=F0` 保留原浏览器 FK 对照；其他标定配置仍使用原路线。
+- `?arm_pose=F0` 保留原浏览器 FK 对照；off 时保留默认非标定显示。
 - F2 缓存不存在或资源不可用时明确降级至 F1（浏览器日志与状态 API），
   不是 F2 验收成功；三个显示入口均以 150 mm 为未编辑基准。
   旧名义布局已移除，旧 schema 快照不再加载，文件保留至首次新 Save。
@@ -137,14 +141,35 @@ F1/F2 在本体端以同一 JointState 源时间戳查询 head_base_link 至 hea
 ALIGN/E 补偿及左右眼相对 head_base_link 的变换；头显只更新已加载的显示节点，
 依照最新眼位渲染，面板与腕部窗保持原路线。不传双眼渲染视频，不在逐帧路径导出 GLB。
 150 mm 为两个 link0 原点的显示基准，而非第一关节中心间距；原有 A/B/C/D 自由微调
-仍可改变实际显示距离。Compare N11、Reset/Restore 回到 150 mm，Save 保存实际编辑结果，
+仍可改变实际显示距离。Compare N11（或当前方案）、Reset/Restore 回到 150 mm，Save 保存实际编辑结果，
 不是每次重进都强制清零。ROS 全部运动学、控制、TCP 与 URDF 保持原样。
 
 检查 `/api/vr-f2-model` 的 ready=true、source=robot_description、
-base_spacing_mm=150 及 model_id；进入 N11 沉浸模式后检查
+base_spacing_mm=150 及 model_id；进入所选方案沉浸模式后检查
 `/api/vr-arm-pose-status`：source=F2、model_id 与前一接口一致、clients>0、
-tf_ready=true、display_status=ready (static comparison)。
+tf_ready=true、display_status=ready (static comparison)，
+calibration_profile 为实际加载的方案、calibration_identity 为该完整 YAML 的 SHA256 身份。
 未编辑时 display_base_mm=150、selected_base_mm=150；ros_base_mm 为实际测量 TF 距离。
 ALIGN 初始 Actual=150.00、Base=150，编辑、Compare、Save、Exit、重新连接
 都以同一套服务端状态绘制。若 TF 缺失或过期，则隐藏配准双臂，不静默退回 F0。
-仍为 N11 静态比较实验，不声明图像曝光与 ROS 已同步，不用于安全避障。
+仍为静态比较实验，不声明图像曝光与 ROS 已同步，不用于安全避障。
+
+### 固定 F2 比较头眼解算方法
+
+使用本体既有 YAML（不随代码提交），先退出旧沉浸会话并释放控制。
+从仓库根目录查看可用配置：
+
+```bash
+bash scripts/select-vr-calibration.sh --list
+bash scripts/select-vr-calibration.sh N11
+```
+
+N11 Tsai、N12 Park、N13 Stereo joint LS、N14 Axis correction joint LS、
+N15 Axis correction Huber 使用支撑件修复后同一 81/20 采集会话及双目映射；
+N14/N15 的头轴修正随各自 YAML 在本体 TF 的头眼变换中计算。
+依次选择 N12、N13、N14、N15，并每次刷新同一 `?arm_pose=F2` 入口。
+如某个 ID 有多份 YAML，选择明确路径。只有更换双目映射或 videoReady=false
+时才需要重启头部图传；更换头眼参数不需要重新导出 GLB 或构建前端。
+切换期间不要继续遥操作，也不要在旧页面保存 ALIGN。保持本体和头部静止，
+首先用 ALIGN 的 Compare 当前方案查看未补偿基准；再单独调节并 Save。
+返回 N11 时恢复相同 N11 YAML 对应的原有保存结果。

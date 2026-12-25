@@ -3,7 +3,7 @@ import { ImmersiveArmAppearance } from "./immersive_arm_appearance";
 import { ImmersiveArmSilhouette } from "./immersive_arm_silhouette";
 import { selectMovingArmMeshes } from "./immersive_arm_visibility";
 import { ArticulatedRobot } from "./robot_feedback";
-import { getHeadDisplayConfig, getHeadImmersiveConfig, getArmPoseMode, getRuntimeModelId } from "./head_display_config";
+import { getHeadDisplayConfig, getHeadImmersiveConfig, getArmPoseMode, getRuntimeModelId, supportsCalibratedArmPose } from "./head_display_config";
 import { readStereoRegistration, readRigidMatrix, eyeWorldPosition, registeredModelWorld, headAxisCorrection, type StereoRegistration } from "./stereo_registration";
 import { JointHistory } from "./joint_history";
 import { alignment, alignmentDisplay, type ArmMatrices, type Endpoints } from "./model_alignment";
@@ -149,7 +149,7 @@ export class ImmersiveRobot {
 	}
 
 	alignmentGeometry(): ArmMatrices | null {
-		return this.staticComparison && this.stereo && getHeadImmersiveConfig().calibration?.profile === "N11"
+		return this.staticComparison && this.stereo && supportsCalibratedArmPose()
 			? this.nominalBases : null;
 	}
 
@@ -157,11 +157,7 @@ export class ImmersiveRobot {
 		const nominal = this.alignmentGeometry();
 		if (!this.tfMode || !nominal || this.tfNodes.size !== 2) return null;
 		const registration = getHeadImmersiveConfig().registration;
-		return { type: "f1_setup", data: { nominal, model_id: getRuntimeModelId(), registration: {
-			videoCalibrationId: registration.videoCalibrationId,
-			leftHeadFromRectifiedEyeGL: registration.leftHeadFromRectifiedEyeGL,
-			rightHeadFromRectifiedEyeGL: registration.rightHeadFromRectifiedEyeGL,
-		} } };
+		return { type: "f1_setup", data: { nominal, model_id: getRuntimeModelId(), registration } };
 	}
 
 	private receiveTfFrame(frame: any) {
@@ -174,7 +170,11 @@ export class ImmersiveRobot {
 			}
 		};
 		if (frame?.status !== "ready" || this.tfNodes.size !== 2) {
-			fail(frame?.detail || "Waiting for F1 / N11 / TF feedback");
+			fail(frame?.detail || "Waiting for calibrated TF feedback");
+			return;
+		}
+		if (frame.calibration_identity !== getHeadImmersiveConfig().registration.calibrationIdentity) {
+			fail("Calibration changed; refresh WebXR");
 			return;
 		}
 		const left = readRigidMatrix(frame.eyeFromBase?.left);
@@ -208,7 +208,7 @@ export class ImmersiveRobot {
 		this.tfReceivedAt = performance.now();
 		if (this.tfStatus !== "ready") {
 			this.tfStatus = "ready";
-			console.info("[MRS_VR] F1 TF ready (static N11)", frame.stamp_us,
+			console.info("[MRS_VR] TF ready (static comparison)", this.poseMode, frame.calibration_profile, frame.stamp_us,
 				"ROS base mm:", frame.ros_base_mm, "display base mm:", frame.display_base_mm);
 		}
 	}
@@ -373,7 +373,7 @@ export class ImmersiveRobot {
 	}
 
 	private updateTfEyes(head: Object3D, reference: Matrix4 | undefined, pose: XRViewerPose | undefined, fresh: boolean) {
-		// Never show F0 in place of F1. Only the measured static N11 path is
+		// Never show F0 in place of F1/F2. Only static calibrated TF is
 		// supported; exposure/ROS clock synchronization is still unverified.
 		this.model.visible = false;
 		const eyes = this.tfEyes;

@@ -13,6 +13,9 @@ def arm_base(x):
 def start_alignment(tmp_path, monkeypatch):
     registration = {
         "videoCalibrationId": "map",
+        "headLink": "head_yaw_link",
+        "calibrationIdentity": "cal", "calibrationProfile": "N11",
+        "axisTiltDeg": 0, "axisDisplacementMm": 0,
         "leftHeadFromRectifiedEyeGL": arm_base(-0.03),
         "rightHeadFromRectifiedEyeGL": arm_base(0.03),
     }

@@ -1,7 +1,7 @@
 <Container width="680" height="900" overflow="hidden">
   <Container id="panel-content" width="100%" height="100%" overflow="hidden" border-radius="20" padding="22" gap="8" background-color="#26343e" border-color="#637780" border-width="1" flex-direction="column">
     <Container width="100%" height="52" flex-shrink="0" flex-direction="row" gap="10" align-items="center" justify-content="space-between">
-      <Text width="330" font-size="28" color="#e5edf0" text="N11 MODEL ALIGNMENT"></Text>
+      <Text id="alignment-title" width="330" font-size="28" color="#e5edf0" text="MODEL ALIGNMENT"></Text>
       <Container id="alignment-close" width="184" height="44" flex-shrink="0" background-color="#44535f" border-radius="10" align-items="center" justify-content="center">
         <Text font-size="20" color="#e5edf0" text="Exit + Resume"></Text>
       </Container>
@@ -126,7 +126,7 @@
     </Container>
     <Container width="100%" height="48" flex-shrink="0" flex-direction="row" gap="10" align-items="center" justify-content="center">
       <Container id="alignment-bypass" width="182" height="44" flex-shrink="0" background-color="#44535f" border-radius="10" align-items="center" justify-content="center">
-        <Text id="alignment-bypass-text" font-size="20" color="#e5edf0" text="Compare N11"></Text>
+        <Text id="alignment-bypass-text" font-size="20" color="#e5edf0" text="Compare baseline"></Text>
       </Container>
       <Container id="alignment-undo" width="182" height="44" flex-shrink="0" background-color="#44535f" border-radius="10" align-items="center" justify-content="center">
         <Text font-size="20" color="#e5edf0" text="Undo"></Text>

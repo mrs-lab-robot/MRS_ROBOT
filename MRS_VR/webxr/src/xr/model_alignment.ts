@@ -5,6 +5,8 @@ export type ArmMatrices = Record<ArmSide, number[]>;
 export type Endpoints = Record<ArmSide, {wristDeg: number; gripper: number[]}>;
 type AlignmentRegistration = {
 	videoCalibrationId: string;
+	calibrationIdentity?: string;
+	calibrationProfile?: string;
 	leftHeadFromRectifiedEyeGL: number[] | null;
 	rightHeadFromRectifiedEyeGL: number[] | null;
 };
@@ -80,7 +82,9 @@ export function alignmentDisplay(nominal: ArmMatrices, registration: AlignmentRe
 	// including the 150 mm reference and zero endpoint offsets.
 	if (alignment.state?.active) return alignment.state;
 	const applied = alignment.applied;
-	if (!applied || applied.registration.videoCalibrationId !== registration.videoCalibrationId) return undefined;
+	if (!applied || applied.registration.videoCalibrationId !== registration.videoCalibrationId ||
+		applied.registration.calibrationIdentity !== registration.calibrationIdentity ||
+		applied.registration.calibrationProfile !== registration.calibrationProfile) return undefined;
 	for (const key of ["leftHeadFromRectifiedEyeGL", "rightHeadFromRectifiedEyeGL"] as const) {
 		if (!sameMatrix(applied.registration[key], registration[key], 0)) return undefined;
 	}

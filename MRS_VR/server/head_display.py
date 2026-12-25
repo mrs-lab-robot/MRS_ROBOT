@@ -6,10 +6,10 @@ from pathlib import Path
 
 if __package__:
     from .calibration_config import (selected_calibration, calibration_label,
-                                     select_calibration, list_calibrations)
+                                     registration_for_calibration, select_calibration, list_calibrations)
 else:
     from calibration_config import (selected_calibration, calibration_label,
-                                    select_calibration, list_calibrations)
+                                    registration_for_calibration, select_calibration, list_calibrations)
 
 CONFIG_PATH = Path(__file__).resolve().parents[1] / 'config' / 'head-display.json'
 IMMERSIVE_CONFIG_PATH = CONFIG_PATH.with_name('head-immersive.json')
@@ -33,7 +33,7 @@ def load_head_immersive_config():
     selected = selected_calibration()
     if selected:
         calibration, _ = selected
-        config['registration'].update(calibration['registration'])
+        config['registration'].update(registration_for_calibration(calibration))
         config['registration'].update(enabled=True, mode='static-comparison')
         # Keep timestampClock=unverified: static comparison uses current feedback.
         config['calibration'] = calibration_label(calibration)
@@ -67,7 +67,7 @@ def lens_ros_arguments():
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--ros-args', action='store_true')
-    parser.add_argument('--calibration', metavar='A|B|C|D|E|YAML|off',
+    parser.add_argument('--calibration', metavar='PROFILE|YAML|off',
                         help='Select a YAML for static comparison in normal WebXR')
     parser.add_argument('--list-calibrations', action='store_true')
     args = parser.parse_args()

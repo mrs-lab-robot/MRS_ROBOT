@@ -7,22 +7,31 @@ export type HeadImmersiveConfig = Omit<typeof immersiveDefaults, "registration">
 		mode?: "static-comparison";
 		axisTiltDeg?: number;
 		axisDisplacementMm?: number;
+		calibrationIdentity?: string;
+		calibrationProfile?: string;
 	};
 	calibration?: { profile: string; method: string; mode: string; status: string; videoReady: boolean };
 };
 let config: HeadDisplayConfig = defaults;
 let immersiveConfig: HeadImmersiveConfig = immersiveDefaults;
 
-// The N11 normal entry uses F2. F1/F0 are explicit comparison routes only.
+// A selected head_yaw_link calibration uses F2 by default; F1/F0 remain comparison routes.
 export type ArmPoseMode = "F0" | "F1" | "F2";
 let armPoseMode: ArmPoseMode = "F0";
 let runtimeModelId: string | null = null;
 export const getArmPoseMode = () => armPoseMode;
 export const getRuntimeModelId = () => runtimeModelId;
+export function supportsCalibratedArmPose() {
+    const r = immersiveConfig.registration;
+    const profile = immersiveConfig.calibration?.profile;
+    return !!profile && r.mode === "static-comparison" &&
+        r.headLink === "head_yaw_link" && r.calibrationProfile === profile &&
+        typeof r.calibrationIdentity === "string" && /^[a-f0-9]{64}$/.test(r.calibrationIdentity);
+}
 export async function loadArmPoseMode() {
     const requested = new URLSearchParams(window.location.search).get("arm_pose");
     runtimeModelId = null;
-    armPoseMode = immersiveConfig.calibration?.profile === "N11"
+    armPoseMode = supportsCalibratedArmPose()
         ? (requested === "F0" || requested === "F1" ? requested : "F2")
         : "F0";
     if (armPoseMode === "F2") {

@@ -2,19 +2,19 @@
 No ROS publisher or IK dependency. Matrices are row-major rigid transforms.
 """
 import copy
-import hashlib
 import json
 import logging
 import math
 import os
 import tempfile
 
-from .calibration_config import CALIBRATION_ROOT, selected_calibration
+from .calibration_config import CALIBRATION_ROOT, registration_for_calibration, selected_calibration
 
 LOGGER = logging.getLogger(__name__)
 SIDES = ("left", "right")
 REGISTRATION_KEYS = ("videoCalibrationId", "leftHeadFromRectifiedEyeGL",
-                     "rightHeadFromRectifiedEyeGL")
+                     "rightHeadFromRectifiedEyeGL", "headLink", "axisTiltDeg",
+                     "axisDisplacementMm", "calibrationIdentity", "calibrationProfile")
 MAX_UNDO = 100
 DEFAULT_SPACING_MM = 150
 SPACING_SCHEMA = 2  # Unchanged F1 wire protocol.
@@ -134,10 +134,10 @@ def shifted(m, axis, step, pivot):
 
 def calibration_identity():
     selected = selected_calibration()
-    if not selected or selected[0]["profile_id"] != "N11":
-        raise ValueError("Select N11 and restart video before alignment")
-    config = selected[0]
-    return hashlib.sha256(json.dumps(config, sort_keys=True).encode()).hexdigest(), config["registration"]
+    if not selected or selected[0]["registration"].get("headLink") != "head_yaw_link":
+        raise ValueError("Select a head_yaw_link calibration and restart video before alignment")
+    registration = registration_for_calibration(selected[0])
+    return registration["calibrationIdentity"], registration
 
 
 def check_nominal(nominal):
@@ -258,14 +258,21 @@ class AlignmentSession:
                 "endpoints": data["endpoints"], "baseSpacingMm": data["base_spacing_mm"],
                 "registration": {key: registration[key] for key in REGISTRATION_KEYS}}
 
+    def _applied_path(self, identity, registration):
+        # Keep the user's existing N11 save (schema and identity unchanged).
+        # All other YAML identities have isolated saves, including Undo history.
+        if registration["calibrationProfile"] == "N11":
+            return self.directory / "applied.json"
+        return self.directory / "profiles" / identity / "applied.json"
+
     def restore_applied(self, calibration=None):
-        """Restore the last explicit save for rendering when ALIGN is closed."""
+        """Restore the last explicit save for this calibration when ALIGN is closed."""
         self.applied = None
-        path = self.directory / "applied.json"
-        if not path.exists():
-            return
         try:
             identity, registration = calibration or calibration_identity()
+            path = self._applied_path(identity, registration)
+            if not path.exists():
+                return
             data = self._read_saved(path, identity)
             self.applied = self._display_snapshot(data, registration)
             return data
@@ -309,7 +316,7 @@ class AlignmentSession:
             # Check the exact eye transforms and video mapping loaded by this renderer.
             if any(data.get("registration", {}).get(key) != registration.get(key)
                    for key in REGISTRATION_KEYS):
-                raise ValueError("N11 changed; refresh WebXR")
+                raise ValueError("Calibration changed; refresh WebXR")
             nominal = data.get("nominal")
             check_nominal(nominal)
             self.nominal = copy.deepcopy(nominal)
@@ -335,7 +342,7 @@ class AlignmentSession:
             raise ValueError("Begin alignment first")
         identity, registration = calibration_identity()
         if identity != self.identity:
-            raise ValueError("N11 changed; exit and refresh")
+            raise ValueError("Calibration changed; exit and refresh")
         if action == "live_arms":
             if type(data.get("enabled")) is not bool:
                 raise ValueError("Invalid live arms option")
@@ -439,12 +446,12 @@ class AlignmentSession:
             # Do not silently save an older state if the selection is pending.
             if data.get("expected_revision", self.revision) != self.revision or data.get("expected_spacing_mm", self.base_spacing_mm) != self.base_spacing_mm:
                 raise ValueError("Alignment changed; check current spacing and Save again")
-            snapshot = {"schema": SNAPSHOT_SCHEMA, "profile": "N11", "identity": identity,
+            snapshot = {"schema": SNAPSHOT_SCHEMA, "profile": registration["calibrationProfile"], "identity": identity,
                         "nominal": self.nominal, "poses": self.poses, "locked": self.locked,
                         "history": self.history, "endpoints": self.endpoints,
                         "base_spacing_mm": self.base_spacing_mm, "spacing_schema": SPACING_SCHEMA}
             applied = self._display_snapshot(snapshot, registration)
-            self._write_json(self.directory / "applied.json", snapshot)
+            self._write_json(self._applied_path(identity, registration), snapshot)
             self.applied = applied
             self.bypass = False
             self.message = f"Saved: {distance(self.poses)*1000:.2f} mm | Base {self.base_spacing_mm} mm"

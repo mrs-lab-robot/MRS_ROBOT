@@ -52,6 +52,15 @@ def selected_calibration():
     return read_calibration(PROJECT_ROOT / selection['yaml'])
 
 
+def registration_for_calibration(config):
+    """The existing snapshot identity binds the complete selected YAML, including axis correction."""
+    return {**config['registration'],
+            'calibrationIdentity': hashlib.sha256(json.dumps(config, sort_keys=True).encode()).hexdigest(),
+            'calibrationProfile': config['profile_id'],
+            'axisTiltDeg': config['registration'].get('axisTiltDeg', 0),
+            'axisDisplacementMm': config['registration'].get('axisDisplacementMm', 0)}
+
+
 def calibration_label(config):
     return {'profile': config['profile_id'], 'method': config['method'],
             'mode': 'static-comparison', 'status': config['status']}
