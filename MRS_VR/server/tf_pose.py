@@ -45,17 +45,52 @@ def compact(matrix):
     return [round(v, 9) for v in matrix]
 
 
+def axis_pose(axis, angle, position):
+    x, y, z = scale(axis, 1 / math.hypot(*axis))
+    c, s = math.cos(angle), math.sin(angle)
+    d = 1 - c
+    return pack([[c + x*x*d, x*y*d - z*s, x*z*d + y*s],
+                 [y*x*d + z*s, c + y*y*d, y*z*d - x*s],
+                 [z*x*d - y*s, z*y*d + x*s, c + z*z*d]], position)
+
+
+def corrected_head(sample, registration):
+    """Display only. The nominal chain is Rx(pitch) Rz(yaw), in metres and radians."""
+    head, yaw = sample["head"], sample["yaw"]
+    extra = registration.get("v44Extra")
+    if extra:
+        # The third rotation column is independent of yaw. Use the same TF stamp.
+        pitch = math.atan2(-head[6], head[10])
+        params = extra["params"]
+        if extra["kind"] == 8:
+            a, b, dy, dz, e, f, dx, uy = params
+            x, y, z, i, j, k = extra["origins"]
+            nominal = product(axis_pose([1, 0, 0], pitch, [x, y, z]),
+                              axis_pose([0, 0, 1], yaw, [i, j, k]))
+            fitted = product(axis_pose([1, a, b], pitch, [x, y + dy, z + dz]),
+                             axis_pose([e, f, 1], yaw, [i + dx, j + uy, k]))
+            return product(head, product(inverse(nominal), fitted))
+
+    degrees = math.degrees(yaw)
+    correction = product(product(product(turn("z", -degrees),
+        pack(rotation("x", 0), [0, registration.get("axisDisplacementMm", 0) / 1000, 0])),
+        turn("y", registration.get("axisTiltDeg", 0))), turn("z", degrees))
+    head = product(head, correction)
+    if not extra:
+        return head
+    # Kind 9 adds a local rotation vector and translation after the axis correction.
+    basis = (math.sin(yaw), 1 - math.cos(yaw), math.sin(pitch), 1 - math.cos(pitch))
+    delta = [sum(t * params[6*j + k] for j, t in enumerate(basis)) for k in range(6)]
+    angle = math.hypot(*delta[:3])
+    return product(head, axis_pose(delta[:3] if angle else [1, 0, 0], angle, delta[3:]))
+
+
 def display_poses(sample, bases, endpoints, registration):
     """Rebase measured arm-relative TF without independently evaluating FK.
     E acts about the measured Link7 joint axis, then the local hand frame.
     Camera registration uses the same TF sample and the selected eye extrinsics.
     """
-    head = sample["head"]
-    yaw = math.degrees(sample["yaw"])
-    correction = product(product(product(turn("z", -yaw),
-        pack(rotation("x", 0), [0, registration.get("axisDisplacementMm", 0) / 1000, 0])),
-        turn("y", registration.get("axisTiltDeg", 0))), turn("z", yaw))
-    head = product(head, correction)
+    head = corrected_head(sample, registration)
     eyes = {side: compact(inverse(product(head, registration[f"{side}HeadFromRectifiedEyeGL"])))
             for side in SIDES}
     links = {}

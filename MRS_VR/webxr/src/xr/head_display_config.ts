@@ -5,6 +5,7 @@ export type HeadDisplayConfig = typeof defaults;
 export type HeadImmersiveConfig = Omit<typeof immersiveDefaults, "registration"> & {
 	registration: typeof immersiveDefaults.registration & {
 		mode?: "static-comparison";
+		v44Extra?: { kind: 8 | 9 };
 		axisTiltDeg?: number;
 		axisDisplacementMm?: number;
 		calibrationIdentity?: string;
@@ -34,6 +35,9 @@ export async function loadArmPoseMode() {
     armPoseMode = supportsCalibratedArmPose()
         ? (requested === "F0" || requested === "F1" ? requested : "F2")
         : "F0";
+    if (armPoseMode === "F0" && immersiveConfig.registration.v44Extra) {
+        throw new Error("This calibration requires the TF display path. Open ?arm_pose=F2.");
+    }
     if (armPoseMode === "F2") {
         try {
             const response = await fetch("/api/vr-f2-model", {cache: "no-store"});

@@ -173,3 +173,17 @@ N14/N15 的头轴修正随各自 YAML 在本体 TF 的头眼变换中计算。
 切换期间不要继续遥操作，也不要在旧页面保存 ALIGN。保持本体和头部静止，
 首先用 ALIGN 的 Compare 当前方案查看未补偿基准；再单独调节并 Save。
 返回 N11 时恢复相同 N11 YAML 对应的原有保存结果。
+
+### V4.4 静态头眼方案对照
+
+沿用上面的 F2 准备、构建及检查流程。机器专属 YAML 和映射留在本体，
+通过 `bash scripts/select-vr-calibration.sh /path/to/profile.yaml` 选择。
+先退出沉浸模式并释放控制。切换映射时重启头部图传，每次切换都刷新
+`?arm_pose=F2`。对照时确认 `display_source=nominal`，不要混入 ALIGN 编辑。
+
+可选的 `registration.v44Extra` 供 F1/F2 显示使用。M8/M18 的 kind 8 使用
+名义 pitch、yaw 两个关节原点（origins，共 6 个数，单位 m）及 8 个轴向与轴心修正参数。
+M9/M19 的 kind 9 在原有轴修正后叠加 4 组局部旋转向量和位移（共 24 个参数，
+按 sin(yaw)、1−cos(yaw)、sin(pitch)、1−cos(pitch) 排列，每组先 rad 后 m）。
+仅适用于 Rx(pitch) Rz(yaw) 头部链。带此字段的配置不能用于 F0 或旧版服务端。
+不带该字段的方案继续使用原变换。此修正仅影响显示，不写入 TF 或机器人控制。

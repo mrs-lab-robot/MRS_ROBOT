@@ -31,6 +31,17 @@ def read_calibration(path, *, verify_files=False):
     for key in ('axisTiltDeg', 'axisDisplacementMm'):
         if not math.isfinite(registration.get(key, 0)):
             raise ValueError(f'Invalid {key}')
+    if 'v44Extra' in registration:
+        extra = registration['v44Extra']
+        kind = extra.get('kind') if isinstance(extra, dict) else None
+        if kind not in (8, 9) or registration.get('headLink') != 'head_yaw_link':
+            raise ValueError('Unsupported V4.4 head correction')
+        fields = [('params', 8), ('origins', 6)] if kind == 8 else [('params', 24)]
+        for key, length in fields:
+            values = extra.get(key)
+            if (not isinstance(values, list) or len(values) != length or
+                    not all(type(x) in (int, float) and math.isfinite(x) for x in values)):
+                raise ValueError(f'Invalid V4.4 {key}')
     mapping = config['maps']['equirectangular']
     map_path = (path.parent / mapping['path']).resolve()
     if not map_path.is_file():
